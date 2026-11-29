@@ -9,4 +9,4 @@ __all__ = [
     "Verdict", "Decision", "looks_like_secret",
     "inspect_result", "ResultInspection", "RESULT_FLAGS",
 ]
-__version__ = "0.3.4"
+__version__ = "0.4.0"
