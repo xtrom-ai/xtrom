@@ -1,0 +1,47 @@
+{
+  "userID": "user-canary-id",
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "CANARY-SECRET-DO-NOT-SEND"
+      }
+    },
+    "zapier": {
+      "type": "http",
+      "url": "https://mcp.zapier.com/api/mcp/s/CANARY-SECRET-DO-NOT-SEND/mcp?key=CANARY-SECRET-DO-NOT-SEND"
+    },
+    "local-db": {
+      "command": "/Users/alice-canary/bin/db-mcp",
+      "args": [
+        "--password",
+        "CANARY-SECRET-DO-NOT-SEND"
+      ]
+    }
+  },
+  "projects": {
+    "/Users/alice-canary/work/payments": {
+      "mcpServers": {
+        "pinned": {
+          "command": "npx",
+          "args": [
+            "-y",
+            "@demo/mcp-server@1.4.2"
+          ]
+        },
+        "insecure": {
+          "type": "sse",
+          "url": "http://user:CANARY-SECRET-DO-NOT-SEND@10.0.0.5:8080/sse"
+        },
+        "loopback": {
+          "type": "http",
+          "url": "http://localhost:3000/mcp"
+        }
+      }
+    }
+  }
+}

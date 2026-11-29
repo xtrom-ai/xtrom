@@ -1,0 +1,12 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: textarea
+    attributes: { label: What happened, description: "What you ran, what you expected, what you got." }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Version, description: "e.g. xtrom-sdk 0.5.3, @xtrom-ai/sdk 0.7.1, gateway image digest" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Logs or output, description: "Redact anything secret. Xtrom never needs your tool arguments to debug.", render: text }

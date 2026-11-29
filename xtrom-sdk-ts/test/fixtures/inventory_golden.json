@@ -1,0 +1,175 @@
+{
+ "fingerprint": "589f1725907c5b82e549fa4000c9a5cc217b16271b69aadc7063de654de9c2a5",
+ "home": "inventory-home",
+ "hooked": [
+  "claude"
+ ],
+ "inventory": {
+  "agents": [
+   {
+    "agent": "claude",
+    "hooked": true
+   },
+   {
+    "agent": "codex",
+    "hooked": false
+   },
+   {
+    "agent": "cursor",
+    "hooked": false
+   },
+   {
+    "agent": "gemini",
+    "hooked": false
+   }
+  ],
+  "servers": [
+   {
+    "agent": "claude",
+    "launcher": "npx",
+    "name": "github",
+    "notes": [
+     "secret_env",
+     "unpinned_package"
+    ],
+    "package": "@modelcontextprotocol/server-github",
+    "scope": "user",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "claude",
+    "host": "http://10.0.0.5:8080",
+    "name": "insecure",
+    "notes": [
+     "plain_http",
+     "remote"
+    ],
+    "scope": "project",
+    "transport": "sse",
+    "where": "remote"
+   },
+   {
+    "agent": "claude",
+    "launcher": "db-mcp",
+    "name": "local-db",
+    "notes": [],
+    "scope": "user",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "claude",
+    "host": "http://localhost:3000",
+    "name": "loopback",
+    "notes": [],
+    "scope": "project",
+    "transport": "http",
+    "where": "remote"
+   },
+   {
+    "agent": "claude",
+    "launcher": "npx",
+    "name": "pinned",
+    "notes": [],
+    "package": "@demo/mcp-server@1.4.2",
+    "scope": "project",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "claude",
+    "host": "https://mcp.zapier.com",
+    "name": "zapier",
+    "notes": [
+     "remote"
+    ],
+    "scope": "user",
+    "transport": "http",
+    "where": "remote"
+   },
+   {
+    "agent": "codex",
+    "launcher": "docker",
+    "name": "docs",
+    "notes": [],
+    "package": "ghcr.io/demo/docs-mcp:2.1.0",
+    "scope": "user",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "codex",
+    "launcher": "docker",
+    "name": "latest",
+    "notes": [
+     "unpinned_package"
+    ],
+    "package": "ghcr.io/demo/tools-mcp",
+    "scope": "user",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "cursor",
+    "launcher": "uvx",
+    "name": "fetch",
+    "notes": [
+     "unpinned_package"
+    ],
+    "package": "mcp-server-fetch",
+    "scope": "user",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "cursor",
+    "host": "https://mcp.linear.app",
+    "name": "linear",
+    "notes": [
+     "remote",
+     "static_auth"
+    ],
+    "scope": "user",
+    "transport": "http",
+    "where": "remote"
+   },
+   {
+    "agent": "gemini",
+    "host": "https://search.example.com",
+    "name": "search",
+    "notes": [
+     "remote"
+    ],
+    "scope": "user",
+    "transport": "http",
+    "where": "remote"
+   },
+   {
+    "agent": "vscode",
+    "launcher": "pipx",
+    "name": "py-tool",
+    "notes": [
+     "secret_env"
+    ],
+    "package": "demo-mcp==0.3.1",
+    "scope": "user",
+    "transport": "stdio",
+    "where": "local"
+   },
+   {
+    "agent": "vscode",
+    "host": "https://vs.example.com",
+    "name": "vs-remote",
+    "notes": [
+     "remote"
+    ],
+    "scope": "user",
+    "transport": "http",
+    "where": "remote"
+   }
+  ]
+ },
+ "note": "Local inventory oracle (docs/design/LOCAL-INVENTORY.md): built by xtrom_sdk.local.inventory from inventory-home with platform=linux and only claude hooked. The TS SDK must reproduce it exactly.",
+ "platform": "linux"
+}

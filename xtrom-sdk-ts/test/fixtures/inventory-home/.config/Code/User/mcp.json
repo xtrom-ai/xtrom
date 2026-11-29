@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "py-tool": {
+      "command": "pipx",
+      "args": [
+        "run",
+        "demo-mcp==0.3.1"
+      ],
+      "env": {
+        "DEMO_TOKEN": "CANARY-SECRET-DO-NOT-SEND"
+      }
+    }
+  }
+}

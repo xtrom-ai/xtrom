@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine-core", "crates/engine-taint", "crates/engine-fuzz", "crates/engine-bundle", "crates/engine-inspect"]
+
+[workspace.package]
+version      = "0.1.0"
+edition      = "2021"
+rust-version = "1.78"
+license      = "Apache-2.0"
+authors      = ["Xtrom, Inc."]
+repository   = "https://github.com/xtrom-ai/xtrom"
+
+# Deny anything that would violate our product invariants
+# (see docs/reference/PRODUCT.md + scripts/check_invariants.py).
+[workspace.lints.rust]
+unsafe_code                = "deny"
+unreachable_pub            = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic         = { level = "warn", priority = -1 }
+unwrap_used      = "deny"
+expect_used      = "deny"
+panic            = "deny"
+float_arithmetic = "warn"
+
+[profile.release]
+opt-level     = 3
+lto           = "fat"
+codegen-units = 1
+panic         = "abort"
+strip         = true
+
+[profile.dev]
+opt-level = 0

@@ -1,0 +1,48 @@
+[project]
+name = "xtrom-sdk"
+version = "0.5.3"
+description = "Xtrom SDK — wrap AI-agent tools with runtime enforcement (taint/IFC + policy)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Xtrom" }]
+keywords = ["ai-agents", "security", "prompt-injection", "taint-tracking", "mcp", "guardrails", "llm"]
+dependencies = ["xtrom-engine>=0.3.1"]  # 0.3.1: plans, allowlisted reads and the shared reason wording
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.scripts]
+xtrom = "xtrom_sdk.local.cli:main"
+
+[project.urls]
+Homepage = "https://xtrom.ai"
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Console-driven signed self-update (Phase 2). The SDK core stays urllib-only (zero-dep); ES256
+# manifest verification needs a crypto lib, so it's OPT-IN: `pip install xtrom-sdk[update]`. Without
+# it, auto-apply is disabled and fail-closed (the console still surfaces "update available"). TS needs
+# no extra — it verifies ES256 with the Node stdlib (node:crypto).
+update = ["cryptography>=42"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["xtrom_sdk"]
+
+# Source archive = what builds the wheel: no tests, fixtures, generators or evaluation corpora (held-out sets stay private).
+[tool.hatch.build.targets.sdist]
+only-include = ["xtrom_sdk", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+# Tests live in tests/ and import the package (and the sibling components they exercise) from source.
+testpaths = ["tests"]
+pythonpath = [".", "../xtrom-engine"]

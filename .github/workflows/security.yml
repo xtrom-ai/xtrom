@@ -1,0 +1,96 @@
+name: Security
+# Suppressions are deliberate and reviewable:
+#   secrets → .gitleaks.toml (known-fake test fixtures only)
+#   SAST    → inline `nosemgrep: <rule> -- reason`, .semgrepignore (tests), and the --exclude-rule list below
+#   Go      → inline `#nosec Gxxx -- reason`
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"      # weekly: new advisories against unchanged code
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  SEMGREP_VERSION: "1.180.0"
+  PIP_AUDIT_VERSION: "2.10.1"
+  GOSEC_VERSION: "v2.29.0"
+  GOVULNCHECK_VERSION: "v1.8.0"
+  CARGO_AUDIT_VERSION: "0.22.2"
+
+jobs:
+  secrets:
+    name: secrets (gitleaks, full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - name: install gitleaks (sha256-verified)
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "${GITLEAKS_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" gitleaks && sudo mv gitleaks /usr/local/bin/
+      - run: gitleaks git --no-banner --redact --config .gitleaks.toml .
+
+  sast:
+    name: SAST (semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: pip install "semgrep==${SEMGREP_VERSION}"
+      # Excluded rules, each owned by another gate:
+      #   detected-aws-access-key / detected-private-key → gitleaks, with a fixture allowlist
+      #   go math-random-used → gosec G404, with inline #nosec on the one (jitter) use
+      #   go no-direct-write-to-responsewriter → the gateway is a JSON/MCP API, not an HTML server
+      - run: >-
+          semgrep scan --config p/default --metrics=off --error
+          --exclude-rule generic.secrets.security.detected-aws-access-key-id-value.detected-aws-access-key-id-value
+          --exclude-rule generic.secrets.security.detected-private-key.detected-private-key
+          --exclude-rule go.lang.security.audit.crypto.math_random.math-random-used
+          --exclude-rule go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
+          .
+
+  go:
+    name: Go (gosec + govulncheck)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: xtrom-gateway } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: xtrom-gateway/go.mod, cache-dependency-path: xtrom-gateway/go.sum }
+      - run: |
+          go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+      # G104 (unchecked error) only flags Close()/Flush() on finished responses; go vet and -race own correctness.
+      - run: gosec -quiet -exclude=G104 ./...
+      - run: govulncheck ./...
+
+  rust:
+    name: Rust (cargo audit)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: xtrom-engine-rs } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned
+        with: { toolchain: stable }
+      - run: cargo install cargo-audit --version "${CARGO_AUDIT_VERSION}" --locked
+      - run: cargo audit --deny warnings
+
+  deps:
+    name: dependency CVEs (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: pip install "pip-audit==${PIP_AUDIT_VERSION}"
+      # The Python SDK's runtime deps including opt-in extras, read from its pyproject (the TypeScript SDK has
+      # no runtime dependencies; scripts/check_packages.py enforces that).
+      - run: python3 scripts/sdk_audit_requirements.py > /tmp/sdk-requirements.txt && pip-audit --strict -r /tmp/sdk-requirements.txt

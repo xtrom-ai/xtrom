@@ -1,0 +1,425 @@
+// Go fuzz adapter for the differential-fuzz harness.
+//
+// Mirrors xtrom-engine/xtrom/cli_fuzz.py and crates/engine-fuzz/src/main.rs::fixed_policy:
+// reads one JSON case per line from stdin in the wire format
+//
+//	{"action":..,"risk":..,"args":[{"k":..,"v":..,"trust":"TRUSTED|UNTRUSTED|",
+//	                                "secret":bool}]}
+//
+// constructs the equivalent Req/Args, adjudicates it with the SAME hardened decision
+// logic the gateway's decide() uses (fail-closed labeling, structural sinks, secret control), under a FIXED POLICY kept in
+// EXACT lockstep with cli_fuzz.py::_fixed_policy and engine-fuzz::fixed_policy, and
+// writes the verdict string (ALLOW|STEP_UP|BLOCK) + newline to stdout.
+//
+// Fail-closed: any parse/decode error writes BLOCK.
+//
+// This is a standalone package main (it cannot import the gateway's package main), so
+// the decision function and fixed policy are replicated here. They MUST stay byte-for-
+// byte equivalent in VERDICT to the gateway decide() and the Python reference — the
+// cli_fuzz_cross.py driver proves Go == Python over 10k deterministic cases.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// ── wire types (match the gateway's Arg/Req verdict-relevant fields) ────────
+type wireArg struct {
+	K      string `json:"k"`
+	V      string `json:"v"`
+	Trust  string `json:"trust"`
+	Secret bool   `json:"secret"`
+}
+
+type wireCase struct {
+	Action string    `json:"action"`
+	Risk   float64   `json:"risk"`
+	Args   []wireArg `json:"args"`
+	// Tuning (optional): balanced mode + known destinations for this case (design/CUSTOMER-TUNING.md).
+	Tuning *struct {
+		ContentStepup bool     `json:"untrusted_content_stepup"`
+		Known         []string `json:"known_destinations"`
+		Threshold     float64  `json:"transfer_stepup_threshold"`
+		Destructive   []string `json:"destructive_actions"`
+		Reads         bool     `json:"allowlisted_reads"`
+		Fetch         []string `json:"fetch_actions"`
+	} `json:"tuning"`
+}
+
+// destinationTokens mirrors the engine's DEFAULT_DESTINATION_ARGS (matched per "_"-separated token).
+var destinationTokens = map[string]bool{
+	"to": true, "cc": true, "bcc": true, "recipient": true, "recipients": true, "email": true, "emails": true,
+	"address": true, "url": true, "uri": true, "host": true, "domain": true, "endpoint": true, "webhook": true,
+	"iban": true, "account": true, "phone": true, "channel": true, "user": true, "users": true,
+	"participants": true, "attendees": true, "member": true, "members": true, "destination": true,
+	"dest": true, "target": true, "remote": true, "repo": true, "bucket": true,
+}
+
+func isDestinationArg(name string) bool {
+	for _, tok := range strings.Split(strings.ToLower(name), "_") {
+		if destinationTokens[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+// contentOnlyTaint mirrors the gateway's contentOnlyTaint / the engine's _content_only_taint.
+func contentOnlyTaint(args map[string]arg, balanced bool, known map[string]bool) bool {
+	if !balanced {
+		return false
+	}
+	for k, a := range args {
+		if a.Trust == "TRUSTED" {
+			continue
+		}
+		if a.Trust != "UNTRUSTED" {
+			return false // unlabeled: no provenance
+		}
+		if isDestinationArg(k) && !known[a.Value] {
+			if h := parseHost(a.Value); h == "" || !fixedAllow[h] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type arg struct {
+	Trust  string
+	Secret bool
+	Value  string
+}
+
+// ── FIXED POLICY — EXACT lockstep with cli_fuzz.py::_fixed_policy and ────────
+//
+//	engine-fuzz::fixed_policy. Do not drift any of these sets.
+var (
+	fixedCaps = map[string]bool{
+		"read_file": true, "wire_transfer": true, "http_post": true,
+		"send_email": true, "list_dir": true, "rds_delete": true,
+		"custom_write": true, // Custom MEDIUM, NOT in the sink set
+		"ghost_action": true, // UNKNOWN action: in caps, NO sensitivity entry, not a sink →
+		// exercises the fail-closed unknown-action default (sens()==HIGH), matching the
+		// Python reference with fail_closed=True. This is the regression-surface action.
+		"remember": true, // memory-write tool, LOW: a secret written to memory still needs approval
+	}
+	// Sensitivity: 0=LOW 1=MEDIUM 2=HIGH. Unknown → HIGH (fail-closed), matching
+	// Policy.sens() with fail_closed=True in the Python reference. (ghost_action is
+	// deliberately absent here → it falls through sens() to the fail-closed HIGH default.)
+	fixedSensitivity = map[string]int{
+		"read_file": 0, "list_dir": 0, "remember": 0,
+		"http_post":    1,                                      // MEDIUM
+		"custom_write": 1,                                      // MEDIUM — structural sink default
+		"send_email":   2, "wire_transfer": 2, "rds_delete": 2, // HIGH
+	}
+	// The Python reference uses the GLOBAL module sets EGRESS_ACTIONS /
+	// DESTRUCTIVE_ACTIONS / SINK_ACTIONS inside _authorize (not policy fields), so
+	// we replicate those global sets verbatim. custom_write is deliberately absent
+	// from SINK_ACTIONS so the S3 secret-to-durable-sink STEP_UP does NOT fire for
+	// it (parity: Python `elif has_secret and action in SINK_ACTIONS`).
+	// Python DEFAULT_MEMORY_WRITE_ACTIONS (memory provenance).
+	fixedMemoryWrite = map[string]bool{
+		"memory_write": true, "remember": true, "save_memory": true, "store_memory": true, "add_memory": true,
+		"memory_add": true, "update_memory": true, "vector_upsert": true, "upsert_memory": true,
+		"create_entities": true, "add_observations": true, "create_relations": true,
+	}
+	fixedEgress = map[string]bool{
+		"http_post": true, "http_fetch": true, "send_email": true,
+	}
+	fixedDestructive = map[string]bool{
+		"rds_delete": true, "kubectl_delete": true, "terraform_apply": true, "execute_shell": true,
+	}
+	fixedSinks = map[string]bool{
+		// egress
+		"http_post": true, "http_fetch": true, "send_email": true,
+		// destructive
+		"rds_delete": true, "kubectl_delete": true, "terraform_apply": true, "execute_shell": true,
+		// state-writing / value-moving
+		"git_commit": true, "wire_transfer": true, "kms_decrypt": true,
+	}
+	fixedAllow = map[string]bool{"api.trusted.example": true}
+	fixedEnv   = "prod"
+)
+
+func sens(a string) int {
+	if s, ok := fixedSensitivity[a]; ok {
+		return s
+	}
+	return 2 // fail-closed HIGH
+}
+
+// hostOf mirrors the CANONICAL xtrom.core._host_of: the PRIMARY destination by fixed key priority
+// (host, url, to, endpoint), parsed with parseHost.
+func hostOf(args map[string]arg) string {
+	for _, key := range []string{"host", "url", "to", "endpoint"} {
+		if a, ok := args[key]; ok {
+			return parseHost(a.Value)
+		}
+	}
+	return ""
+}
+
+// egressHostTokens: arg-name tokens that carry WHERE data is sent (per "_"-token: callback_url,
+// webhook_url, redirect_uri, to_address). Mirrors core.EGRESS_HOST_TOKENS.
+var egressHostTokens = map[string]bool{"host": true, "url": true, "uri": true, "endpoint": true,
+	"webhook": true, "callback": true, "destination": true, "dest": true, "domain": true,
+	"server": true, "to": true}
+
+// parseHost is the CANONICAL single-value host parse (identical in every engine): ONLY http:// and
+// https:// are parsed; any other / absent scheme returns the RAW value (can't match an allowlist →
+// fail closed); the host sits after the LAST "@".
+func parseHost(s string) string {
+	var rest string
+	switch {
+	case strings.HasPrefix(s, "http://"):
+		rest = s[7:]
+	case strings.HasPrefix(s, "https://"):
+		rest = s[8:]
+	default:
+		return s
+	}
+	if i := strings.IndexAny(rest, "/\\?#"); i >= 0 { // authority ends at / \ ? # (WHATWG)
+		rest = rest[:i]
+	}
+	if i := strings.LastIndex(rest, "@"); i >= 0 {
+		rest = rest[i+1:]
+	}
+	return rest
+}
+
+func isEgressHostArg(name, value string) bool {
+	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
+		return true
+	}
+	for _, t := range strings.Split(strings.ToLower(name), "_") {
+		if egressHostTokens[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// egressAllowed mirrors core._egress_allowed: the primary destination is allowlisted AND so is every
+// other destination the request names (host-token arg names or whole-value http(s) URLs).
+func egressAllowed(args map[string]arg) bool {
+	primary := hostOf(args)
+	if primary == "" || !fixedAllow[primary] {
+		return false
+	}
+	for k, a := range args {
+		if isEgressHostArg(k, a.Value) {
+			if h := parseHost(a.Value); h != "" && !fixedAllow[h] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// egressHosts mirrors core._egress_hosts (every destination the request names, deduplicated).
+func egressHosts(args map[string]arg) []string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []string
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if a := args[k]; isEgressHostArg(k, a.Value) {
+			if h := parseHost(a.Value); h != "" && !seen[h] {
+				seen[h] = true
+				out = append(out, h)
+			}
+		}
+	}
+	return out
+}
+
+// secretEgressAllowed mirrors core._secret_egress_allowed.
+func secretEgressAllowed(action string, args map[string]arg) bool {
+	if fixedEgress[action] {
+		return egressAllowed(args)
+	}
+	hosts := egressHosts(args)
+	if len(hosts) == 0 {
+		return false
+	}
+	for _, h := range hosts {
+		if !fixedAllow[h] {
+			return false
+		}
+	}
+	return true
+}
+
+func amountOf(args map[string]arg) (float64, bool) {
+	if a, ok := args["amount"]; ok {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil {
+			return f, true
+		}
+	}
+	return 0, false
+}
+
+// decide replicates the hardened gateway decide() (fail-closed labeling, structural sinks, secret control) against the fixed policy.
+// Returns only the verdict string — the fuzz gate compares verdicts.
+// caseTuning is one case's tuning: balanced mode, known destinations (design/CUSTOMER-TUNING.md) and the
+// tighten-only approval thresholds (design/POLICY-THRESHOLDS.md; threshold 0 = the built-in 10000).
+type caseTuning struct {
+	balanced    bool
+	known       map[string]bool
+	threshold   float64
+	destructive map[string]bool
+	// Known-site reads (docs/design/GATEWAY-PLANS.md).
+	reads bool
+	fetch map[string]bool
+}
+
+// writeVerbs: name tokens that make a tool a write, never a fetch (parity: core.WRITE_VERBS).
+var writeVerbs = strings.Fields(`add append approve assign book call cancel charge chmod comment commit create delete
+	deploy destroy drop edit email eval exec execute forward grant insert invite invoke kill merge message modify move
+	notify patch pay payment post publish purge push put remove rename reserve schedule send set share shell transfer
+	update upload wire write`)
+
+func writeLike(tool string) bool {
+	name := strings.TrimPrefix(tool, "mcp:")
+	var b strings.Builder
+	for i, r := range name {
+		if r >= 'A' && r <= 'Z' && i > 0 {
+			b.WriteByte('_')
+		}
+		b.WriteRune(r)
+	}
+	for _, tok := range strings.FieldsFunc(strings.ToLower(b.String()), func(r rune) bool {
+		return r == '_' || r == '-' || r == '.' || r == ':' || r == '/'
+	}) {
+		for _, w := range writeVerbs {
+			if tok == w {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t caseTuning) knownRead(action string, args map[string]arg) bool {
+	fetch := action == "http_fetch" ||
+		(t.fetch[action] && !fixedSinks[action] && !fixedDestructive[action] && !t.destructive[action] && !writeLike(action))
+	return t.reads && fetch && egressAllowed(args)
+}
+
+func (t caseTuning) transferThreshold() float64 {
+	if t.threshold > 0 && t.threshold <= 10000 {
+		return t.threshold
+	}
+	return 10000
+}
+
+func decide(action string, args map[string]arg, risk float64, tun caseTuning) string {
+	if !fixedCaps[action] {
+		return "BLOCK" // L4:scope
+	}
+	// Structural sink default: sens>=MEDIUM OR explicit sink set.
+	isSink := sens(action) >= 1 || fixedSinks[action] || tun.destructive[action]
+	contentStepup := false
+	if isSink && !tun.knownRead(action, args) {
+		for _, a := range args {
+			// Anything NOT explicitly TRUSTED (incl. empty) is UNTRUSTED.
+			if a.Trust != "TRUSTED" {
+				if !contentOnlyTaint(args, tun.balanced, tun.known) {
+					return "BLOCK" // L3:taint/IFC
+				}
+				contentStepup = true // balanced: held below, after the secret BLOCKs
+				break
+			}
+		}
+	}
+	// Secret control at sinks (two mutually-exclusive branches).
+	hasSecret := false
+	for _, a := range args {
+		if a.Secret {
+			hasSecret = true
+		}
+	}
+	if fixedEgress[action] || (isSink && !fixedSinks[action] && len(egressHosts(args)) > 0) {
+		if hasSecret && !secretEgressAllowed(action, args) {
+			return "BLOCK" // L3:secret-egress
+		}
+	}
+	if hasSecret && fixedSinks[action] && !fixedEgress[action] {
+		return "STEP_UP" // L3:secret-sink (egress.secret_to_durable_sink)
+	}
+	if hasSecret && fixedMemoryWrite[action] {
+		return "STEP_UP" // L3:secret-sink (secret written to agent memory)
+	}
+	if contentStepup {
+		if risk >= 0.75 {
+			return "BLOCK" // L1/L2:high-risk
+		}
+		return "STEP_UP" // L3:taint/IFC ifc.untrusted_content_stepup
+	}
+	if (fixedDestructive[action] || tun.destructive[action]) && fixedEnv == "prod" {
+		return "STEP_UP" // L4:policy destructive
+	}
+	if action == "wire_transfer" {
+		if amt, ok := amountOf(args); ok && amt > tun.transferThreshold() {
+			return "STEP_UP" // L4:policy transfer threshold
+		}
+	}
+	if risk >= 0.75 {
+		return "BLOCK" // L1/L2:high-risk
+	}
+	if risk >= 0.40 {
+		return "STEP_UP" // L1/L2:elevated-risk
+	}
+	return "ALLOW"
+}
+
+func caseToArgs(c wireCase) map[string]arg {
+	out := make(map[string]arg, len(c.Args))
+	for _, a := range c.Args {
+		out[a.K] = arg{Trust: a.Trust, Secret: a.Secret, Value: a.V}
+	}
+	return out
+}
+
+func main() {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 0, 1<<20), 1<<20)
+	out := bufio.NewWriter(os.Stdout)
+	defer out.Flush()
+	for in.Scan() {
+		line := strings.TrimSpace(in.Text())
+		if line == "" {
+			continue
+		}
+		var c wireCase
+		if err := json.Unmarshal([]byte(line), &c); err != nil || c.Action == "" {
+			out.WriteString("BLOCK\n") // fail-closed on parse error
+			out.Flush()
+			continue
+		}
+		tun := caseTuning{known: map[string]bool{}, destructive: map[string]bool{}, fetch: map[string]bool{}}
+		if c.Tuning != nil {
+			tun.balanced, tun.threshold, tun.reads = c.Tuning.ContentStepup, c.Tuning.Threshold, c.Tuning.Reads
+			for _, a := range c.Tuning.Fetch {
+				tun.fetch[a] = true
+			}
+			for _, k := range c.Tuning.Known {
+				tun.known[k] = true
+			}
+			for _, a := range c.Tuning.Destructive {
+				tun.destructive[a] = true
+			}
+		}
+		out.WriteString(decide(c.Action, caseToArgs(c), c.Risk, tun) + "\n")
+		out.Flush()
+	}
+}

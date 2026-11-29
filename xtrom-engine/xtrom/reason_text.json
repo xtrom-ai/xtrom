@@ -1,0 +1,30 @@
+{
+  "_comment": "Plain-English sentence for each decision reason code. The one source: the Python CLI reads it, the TypeScript SDK and the console carry copies that tests keep equal to it.",
+  "reasons": {
+    "policy.allow": "Within policy",
+    "scope.deny": "Action is outside the agent's policy scope",
+    "ifc.untrusted_to_sink": "Untrusted data reached a sensitive argument",
+    "ifc.untrusted_content_stepup": "Untrusted content reached this action — needs approval",
+    "ifc.context_tainted_stepup": "Sensitive action after untrusted input in this session",
+    "egress.secret_non_allowlisted": "A secret was headed to a host not on the allowlist",
+    "egress.secret_to_durable_sink": "A secret was headed into durable storage — needs approval",
+    "policy.destructive_prod_stepup": "Destructive action in production — needs approval",
+    "policy.transfer_threshold_stepup": "Transfer above the approval threshold",
+    "risk.high_block": "Behavioural risk score over the block threshold",
+    "risk.elevated_stepup": "Elevated behavioural risk — needs approval",
+    "fail_closed": "Enforcement error — failed closed",
+    "plan.planned_call": "Planned from the user's request; untrusted data only filled planned fields",
+    "ifc.allowlisted_read": "Read of an allowlisted site; untrusted content only chose which page",
+    "approval.allowance": "Covered by an earlier approval",
+    "local.tamper_protected": "Tried to change Xtrom's own files or settings",
+    "local.env_override": "Tried to set an Xtrom environment override",
+    "local.shell_startup": "Tried to edit a shell startup file",
+    "local.self_manage": "Tried to reinstall, remove or reconnect Xtrom",
+    "local.settings_change": "Tried to change the coding agent's hook settings",
+    "local.fail_safe_state": "Session state unreadable — asked to be safe",
+    "local.browser_credentials": "Touched a site's cookies or storage",
+    "local.browser_secret_entry": "Typed a secret into a web page",
+    "local.browser_secret_upload": "Uploaded a credential file to a web page",
+    "context.tainted": "Sensitive action after untrusted input in this session"
+  }
+}

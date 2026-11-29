@@ -1,0 +1,16 @@
+[package]
+name    = "engine-fuzz"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+
+[[bin]]
+name = "engine-fuzz"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+engine-core  = { path = "../engine-core" }
+engine-taint = { path = "../engine-taint" }

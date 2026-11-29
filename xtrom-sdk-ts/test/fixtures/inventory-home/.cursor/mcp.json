@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "linear": {
+      "url": "https://mcp.linear.app/sse",
+      "headers": {
+        "Authorization": "Bearer CANARY-SECRET-DO-NOT-SEND"
+      }
+    },
+    "fetch": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ]
+    }
+  }
+}

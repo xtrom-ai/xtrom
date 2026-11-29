@@ -1,0 +1,10 @@
+{
+  "mcp": {
+    "servers": {
+      "vs-remote": {
+        "type": "http",
+        "url": "https://vs.example.com/mcp"
+      }
+    }
+  }
+}

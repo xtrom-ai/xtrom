@@ -1,0 +1,225 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "xtrom-gateway.fullname" . }}
+  labels:
+    {{- include "xtrom-gateway.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  {{- with .Values.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "xtrom-gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "xtrom-gateway.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}{{- toYaml . | nindent 8 }}{{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.controlPlane.enrollmentToken }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}{{- toYaml . | nindent 8 }}{{- end }}
+    spec:
+      serviceAccountName: {{ include "xtrom-gateway.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ include "xtrom-gateway.image" (list $ .Values.image "image") | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "xtrom-gateway.fullname" . }}
+          env:
+            # Stable, unique per pod — the control plane tracks instances by it (instance caps, liveness).
+            - name: XTROM_INSTANCE_ID
+              valueFrom:
+                fieldRef: { fieldPath: metadata.name }
+            - name: XTROM_SHUTDOWN_DELAY_MS
+              value: {{ .Values.shutdownDelayMs | quote }}
+            - name: XTROM_REPLICAS
+              value: {{ .Values.replicaCount | quote }}
+            - name: XTROM_INGEST_SPOOL_DIR
+              value: /var/lib/xtrom/spool
+            - name: XTROM_INGEST_SPOOL_MAX_MB
+              value: {{ .Values.ingestSpool.maxMB | quote }}
+            {{- if .Values.sessionStore.existingSecret }}
+            - name: XTROM_SESSION_STORE_URL
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.sessionStore.existingSecret | quote }}, key: url }
+            - name: XTROM_SESSION_STORE_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.sessionStore.existingSecret | quote }}, key: key }
+            {{- else if gt (int .Values.replicaCount) 1 }}
+            {{- fail "replicaCount > 1 needs sessionStore.existingSecret: replicas must share session state, or content read through one pod could be sent through another (docs/design/GATEWAY-FLEET.md)" }}
+            {{- end }}
+            {{- if .Values.controlPlane.enrollmentToken }}
+            - name: XTROM_ENROLLMENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "xtrom-gateway.fullname" . }}-enrollment
+                  key: XTROM_ENROLLMENT_TOKEN
+            {{- end }}
+            {{- if .Values.inboundAuth.existingSecret }}
+            - name: XTROM_INBOUND_TOKENS_FILE
+              value: /etc/xtrom/inbound/tokens
+            {{- else if or .Values.inboundAuth.idp.issuer .Values.inboundAuth.idp.managed .Values.inboundAuth.allowUnauthenticated }}
+            {{- else }}
+            {{- fail "callers must authenticate: set inboundAuth.existingSecret or inboundAuth.idp.issuer (design/GATEWAY-INBOUND-AUTH.md). Set inboundAuth.allowUnauthenticated=true only to run without it." }}
+            {{- end }}
+            {{- if .Values.inboundAuth.idp.managed }}
+            {{- if or .Values.inboundAuth.idp.issuer (not .Values.controlPlane.policyVerifyKey) }}
+            {{- fail "inboundAuth.idp.managed needs controlPlane.policyVerifyKey and no inboundAuth.idp.issuer" }}
+            {{- end }}
+            - name: XTROM_INBOUND_IDP
+              value: "managed"
+            {{- end }}
+            {{- if .Values.agentcoreHook }}
+            {{- if and (not .Values.inboundAuth.allowUnauthenticated) (not .Values.agentcoreHookCaller) }}
+            {{- fail "agentcoreHook needs agentcoreHookCaller: the identity of the interceptor's caller token" }}
+            {{- end }}
+            - name: XTROM_AGENTCORE_HOOK
+              value: "1"
+            - name: XTROM_AGENTCORE_HOOK_CALLER
+              value: {{ .Values.agentcoreHookCaller | quote }}
+            {{- end }}
+            {{- with .Values.inboundAuth.idp }}
+            {{- if .issuer }}
+            {{- if not (and .audience .jwksUrl .agents) }}
+            {{- fail "inboundAuth.idp needs audience, jwksUrl and at least one entry in agents" }}
+            {{- end }}
+            - name: XTROM_INBOUND_ISSUER
+              value: {{ .issuer | quote }}
+            - name: XTROM_INBOUND_AUDIENCE
+              value: {{ .audience | quote }}
+            - name: XTROM_INBOUND_JWKS_URL
+              value: {{ .jwksUrl | quote }}
+            - name: XTROM_INBOUND_MAP
+              value: {{ $pairs := list }}{{ range $client, $agent := .agents }}{{ $pairs = append $pairs (printf "%s=%s" $client $agent) }}{{ end }}{{ join "," $pairs | quote }}
+            {{- if .claim }}
+            - name: XTROM_INBOUND_CLAIM
+              value: {{ .claim | quote }}
+            {{- end }}
+            {{- if .publicUrl }}
+            - name: XTROM_PUBLIC_URL
+              value: {{ .publicUrl | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if and .Values.inboundAuth.allowUnauthenticated (not .Values.inboundAuth.existingSecret) (not .Values.inboundAuth.idp.issuer) (not .Values.inboundAuth.idp.managed) }}
+            - name: XTROM_INBOUND_AUTH
+              value: "off"
+            {{- end }}
+            {{- if .Values.detector.enabled }}
+            # fuse the in-pod advisory detector (localhost — same netns). Fail-safe: if it's down the
+            # gateway treats risk as 0.0 and keeps enforcing on the deterministic engine alone.
+            - name: XTROM_DETECTOR_URL
+              value: "http://127.0.0.1:{{ .Values.detector.port }}"
+            {{- end }}
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          # /readyz fails as soon as shutdown starts, so endpoints drop the pod before it stops serving.
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            # The last verified signed policy, so a container restarted during an Xtrom outage keeps enforcing
+            # it within its signed offline window (docs/design/OUTAGE-RESILIENCE.md). The root fs stays read-only.
+            - name: policy-state
+              mountPath: /var/lib/xtrom
+            # Undelivered decisions, durable across restarts and outages (ingest_spool.go). A shared
+            # ReadWriteMany claim lets a surviving pod deliver what a removed pod left behind.
+            - name: ingest-spool
+              mountPath: /var/lib/xtrom/spool
+          {{- if .Values.inboundAuth.existingSecret }}
+            - name: inbound-tokens
+              mountPath: /etc/xtrom/inbound
+              readOnly: true
+          {{- end }}
+        {{- if .Values.detector.enabled }}
+        # Edition 3 ML advisory sidecar — scores risk the gateway fuses fail-safe (advisory, never the
+        # block decision). Pulls its model live from the control plane ("model pushed as config") with
+        # the same enrollment token; no model is baked in that needs a redeploy.
+        - name: detector
+          image: {{ include "xtrom-gateway.image" (list $ .Values.detector.image "detector.image") | quote }}
+          imagePullPolicy: {{ .Values.detector.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: detector
+              containerPort: {{ .Values.detector.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "xtrom-gateway.fullname" . }}   # XTROM_CONTROL_PLANE_URL + XTROM_TENANT
+          env:
+            - name: PORT
+              value: "{{ .Values.detector.port }}"
+            {{- if .Values.controlPlane.enrollmentToken }}
+            - name: XTROM_ENROLLMENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "xtrom-gateway.fullname" . }}-enrollment
+                  key: XTROM_ENROLLMENT_TOKEN
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: detector }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.detector.resources | nindent 12 }}
+        {{- end }}
+      volumes:
+        - name: policy-state
+          emptyDir: { sizeLimit: 8Mi }   # survives container restarts in the pod, not a reschedule
+        - name: ingest-spool
+        {{- if .Values.ingestSpool.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.ingestSpool.existingClaim | quote }}
+        {{- else }}
+          emptyDir: { sizeLimit: {{ .Values.ingestSpool.sizeLimit | quote }} }   # pod lifetime only
+        {{- end }}
+      {{- if .Values.inboundAuth.existingSecret }}
+        - name: inbound-tokens
+          secret:
+            secretName: {{ .Values.inboundAuth.existingSecret | quote }}
+            items: [{ key: tokens, path: tokens }]
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.topologySpreadConstraints }}
+      topologySpreadConstraints: {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+      {{- else if .Values.defaultTopologySpread }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "xtrom-gateway.selectorLabels" . | nindent 14 }}
+      {{- end }}

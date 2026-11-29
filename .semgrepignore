@@ -1,0 +1,11 @@
+# Paths Semgrep (security.yml) skips. Tests and fixtures deliberately contain attack payloads and fake
+# credentials; built files are generated.
+**/node_modules/
+**/dist/
+**/test/
+**/tests/
+**/test_*.py
+**/*_test.py
+**/*_test.go
+**/*.test.js
+**/*.test.ts

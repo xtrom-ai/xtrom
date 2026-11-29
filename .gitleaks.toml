@@ -1,0 +1,47 @@
+# Gitleaks config for the public repository (exported from the main repo by scripts/export_oss.py).
+# Default rules + a NARROW allowlist of known-fake fixtures. Every entry says why it is fake.
+# Prefer adding `gitleaks:allow` on the exact line over widening these patterns.
+title = "xtrom-oss"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known-fake detector fixtures and documentation examples"
+paths = [
+  # Detector fixtures: recorded IdP token responses with redacted values.
+  '''(^|/)xtrom-engine/tests/fixtures/idp/[a-z0-9_]+_token\.json$''',
+]
+regexes = [
+  # AWS's own documentation example credentials (never valid).
+  '''AKIAIOSFODNN7EXAMPLE''',
+  '''wJalrXUtnFEMI/K7MDENG''',
+  # Obviously-synthetic test values used across engine/SDK/control-plane tests.
+  '''AKIAABCDEFGHIJKLMNOP''',
+  # Sequential hand-typed AKIA placeholder for the tool-result secret-detector fixtures
+  # (gen_result_golden.py / result_golden.json / SDK + gateway result tests). Not a real key id.
+  '''AKIA0123456789ABCDEF''',
+  '''sk-live0123456789abcdefghij''',
+  '''ASIAJITMINTEDKEY01''',
+  # base64("AKIAIOSFODNN7EXAMPLE1") — chaos test of encoded-secret detection.
+  '''QUtJQUlPU0ZPRE5ON0VYQU1QTEUx''',
+  # Truncated, non-functional key headers in the public attack-replay scenarios.
+  '''b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ(ReplayExampl)?''',
+  # Prose in an engine code comment ("…secret-labeled. Residual: split/chunked secrets…"):
+  # generic-api-key captures "split/chunked" as a pseudo value. It is documentation, not a credential.
+  '''split/chunked''',
+  # Installer tests: a JWT pasted where an enrollment token belongs must be refused. The fixture is
+  # {"alg":"RS256"}.{"sub":"x"} with the literal signature "sig", so it can't verify anywhere.
+  '''eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ4In0\.c2ln''',
+  # JIT ledger test: a made-up session key id that must NOT be attributed to the broker (forgery case).
+  '''ASIAOTHERKEYXXXX01''',
+  # Gateway contract snapshot: `key_fp` is the truncated sha256 fingerprint of the fake key id above, by design
+  # never the key itself (grant events carry no credential).
+  '''69e24e73d4c5468b482988ef63cfacde''',
+  # API edge plan test: a hand-typed hex sequence standing in for the CloudFront origin-verify secret.
+  '''0123456789abcdef0123456789abcdef0123456789abcdef''',
+]
+stopwords = [
+  # localStorage key name, not a credential.
+  "xtrom_nav_collapsed_v2",
+]

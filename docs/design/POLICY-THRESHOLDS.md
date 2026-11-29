@@ -1,0 +1,85 @@
+# Approval thresholds every customer can set
+
+Status: design, 2026-11-16.
+
+## The problem
+
+Two of the engine's holds are fixed in code, identically in Python, TypeScript, Go and Rust: a `wire_transfer`
+above **10,000** asks a person (`policy.transfer_threshold_stepup`), and four **destructive** tools (`rds_delete`,
+`kubectl_delete`, `terraform_apply`, `execute_shell`) ask a person in a `prod` policy
+(`policy.destructive_prod_stepup`). A customer whose finance team approves anything over 1,000, or whose own
+`drop_table` / `delete_bucket` tools are as destructive as `rds_delete`, can't say so. Every other policy setting
+is per policy and signed; these two should be too.
+
+## Rule: tighten only
+
+A policy may make these holds stricter, never looser than the built-in default:
+
+- **Transfer threshold:** a number above 0 and at most 10,000. A transfer whose `amount` is above it asks a person.
+  The default, and the most a policy may set, is 10,000.
+- **Extra destructive tools:** tool names added to the built-in four. In a `prod` policy, a call to any of them asks
+  a person, and each is a sink (untrusted data reaching it is gated like any other write). The built-in four
+  can't be removed.
+
+Loosening the built-ins stays a code change: it would make the published guarantees depend on configuration.
+
+## Behaviour (all four engines)
+
+Unchanged order of checks. Where the engines test `action in DESTRUCTIVE` they test
+`action in DESTRUCTIVE ∪ policy.destructive_actions`, and where they test `amount > 10000` they test
+`amount > policy.transfer_stepup_threshold`. Sink classification includes the policy's destructive tools.
+Reason codes and layers are unchanged, so dashboards, allowances and replays need no new vocabulary.
+
+## The policy bundle
+
+Two fields, always present, in bundle `schema_version` 2:
+
+- `transfer_stepup_threshold`: number, `0 < n ≤ 10000`, default `10000`.
+- `destructive_actions`: sorted list of unique tool names (the policy capability name shape), at most 200,
+  default `[]`.
+
+No schema bump: both fields only tighten, so a gateway that predates them and ignores them stays exactly as safe
+as before; it just doesn't apply the stricter setting until it is upgraded. `schemas/policy/bundle.json` lists
+them; the examples validate in CI.
+
+## Fleet layers
+
+The effective setting is the strictest of the agent's exception, its profile and the workspace:
+threshold = the lowest set; destructive tools = the union, each labelled with where it came from.
+
+## Governance
+
+Lowering the threshold or adding a destructive tool is a tightening. Raising the threshold or removing an added
+tool loosens, so it is a widening: `tampering.policy_widened` names it, and it follows the publish path of any
+other widening (preview, replay, approval where the workspace requires it). Break-glass may only tighten.
+
+## Console journey
+
+Policy Studio, in the policy editor and the profile editor, a section **Approvals** under the capabilities:
+
+- **Ask a person for transfers above** `[ 10,000 ]` — a number field. Help text: "Wire transfers above this amount
+  wait for approval. 10,000 is the most this can be." A value above 10,000 or at most 0 shows an inline error and
+  can't be saved.
+- **Also ask before these tools run in production** — chips of added tool names, each removable, and an input
+  with **Add** (same pattern as known destinations). Help text: "Added to the built-in destructive tools
+  (rds_delete, kubectl_delete, terraform_apply, execute_shell), which always ask in production." The built-ins
+  are listed as fixed, not removable, so the screen never implies they can be turned off.
+
+Saving shows the same preview and replay as any policy change: which recent decisions would now ask a person.
+Nothing that was visible before moves or disappears.
+
+## Replaying a lower threshold (2026-11-16)
+
+Decisions don't carry the amount. Every engine records `amount_band` instead (target signals, pinned by
+`xtrom-engine/target_golden.json`): `lt_100 | lt_500 | lt_1k | lt_2500 | lt_5k | le_10k | gt_10k`. Replay
+settles a transfer from its band when the whole band is above or within the limit, and counts the rest
+(a band the limit falls inside, or an event from an engine that predates bands) in `totals.amount_unknown`
+with the `amount_at_most_threshold` assumption, rather than guessing.
+
+## Done when
+
+- Python, TypeScript, Go and Rust agree on golden vectors that set both fields; the gateway enforces both from
+  the signed bundle; an older gateway ignoring them still verifies the bundle.
+- The control plane validates both (tighten-only), composes them across fleet layers, flags loosening as a
+  widening, and replays a change.
+- Policy Studio edits both in the policy and profile editors.

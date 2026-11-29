@@ -1,0 +1,5 @@
+{
+  "issuer": "https://xtrom.auth0.example/",
+  "token_endpoint": "https://xtrom.auth0.example/oauth/token",
+  "jwks_uri": "https://xtrom.auth0.example/.well-known/jwks.json"
+}

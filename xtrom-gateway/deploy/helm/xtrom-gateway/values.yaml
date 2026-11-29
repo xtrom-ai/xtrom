@@ -1,0 +1,200 @@
+# Xtrom gateway — cloud-agnostic defaults. Override per cloud with --set / -f (see README.md).
+replicaCount: 2
+# Session state shared by the replicas (docs/design/GATEWAY-FLEET.md §3): a session's taint, AgentCore calls awaiting
+# their result, replay answers, rate limits and first-seen tool pins. Required with replicaCount > 1 (the chart
+# refuses to render without it): otherwise content read through one pod could be sent through another.
+# existingSecret names a Secret with two keys: `url` (rediss://[user:password@]host:port[?cluster=1], a Redis
+# 7-compatible store, TLS) and `key` (32 random bytes base64, or a random secret of 48+ characters). The gateway
+# encrypts every value and names keys by HMAC: the store holds ciphertext only.
+sessionStore:
+  existingSecret: ""
+# Undelivered decisions are written to disk before they are sent and kept until the control plane takes them, so a
+# restart or a long Xtrom outage loses none (up to maxMB; past it the oldest are dropped and counted in the
+# heartbeat). Default: an emptyDir (the pod's lifetime). existingClaim: a ReadWriteMany volume shared by the
+# replicas, so a surviving pod delivers what a removed pod left behind.
+ingestSpool:
+  existingClaim: ""
+  sizeLimit: 1Gi
+  maxMB: 900
+
+# Images are digest-first: when `digest` is set it wins over `tag`. Charts pulled from
+# oci://ghcr.io/xtrom-ai/charts ship with the release's signed, SLSA-attested digests already filled in.
+image:
+  repository: ghcr.io/xtrom-ai/xtrom-gateway
+  tag: ""            # defaults to .Chart.appVersion
+  digest: ""         # sha256:<64 hex>; pins the exact signed image
+  pullPolicy: IfNotPresent
+
+# Refuse to render unless every enabled image is pinned by digest (recommended for production and
+# for clusters that enforce signatures with Sigstore policy-controller or Kyverno).
+requireImageDigest: false
+
+# ── just-in-time AWS credentials (docs/design/JIT-BROKER.md) ──
+# The roles each agent may get from POST /v1/credentials, configured here (never by the control plane):
+#   - { agent: payments-agent, name: reader, role_arn: arn:aws:iam::123456789012:role/xtrom-jit-reader,
+#       session_policy: '<optional JSON narrowing the role>', max_ttl: 900 }
+# The pod's identity (IRSA on EKS: serviceAccount.annotations) must be allowed sts:AssumeRole + sts:TagSession and
+# iam:GetRolePolicy + iam:PutRolePolicy on exactly these roles, and each role's trust policy must name it. Needs
+# caller authentication and a control plane. AWS STS only today; GCP, Azure and Vault are not shipped.
+jit:
+  roles: []
+
+# privacy-scrubbed metadata sink (the Xtrom SaaS control plane, or your own in-account endpoint)
+controlPlane:
+  endpoint: ""       # e.g. https://cp.xtrom.co  (empty = telemetry buffered locally / disabled)
+  tenant: default
+  agent: ""          # required with endpoint: the agent whose policy this gateway enforces
+  # Gateway enrollment token (xtrom_dp_…, kind "gateway") from the console Connect screen. Required with
+  # endpoint: the gateway pulls its signed policy and directive with it (GET /v1/gateway/policy, /directive)
+  # and reports decisions to {endpoint}/v1/ingest; the control plane resolves the tenant FROM the token.
+  # Rendered into a Secret and referenced via secretKeyRef — never the ConfigMap. Prefer --set-string or an
+  # external secret over committing it.
+  enrollmentToken: ""
+  # Control plane's policy-signing PUBLIC key (PEM) — GET {endpoint}/v1/signing-keys. When set, the
+  # gateway verifies every policy bundle (ES256) and rejects unsigned/tampered ones. REQUIRED whenever
+  # `agent` is set — rendering fails without it, and the gateway refuses to start without it.
+  policyVerifyKey: ""
+
+# fail-closed is non-negotiable: any engine error → BLOCK, never allow
+enforcement:
+  mode: enforce      # enforce | monitor
+  failClosed: true
+
+# Edition 3 — opt-in ML advisory DETECTOR sidecar (runs in the same pod as the gateway). ADVISORY ONLY:
+# it scores risk the gateway fuses fail-safe; it never makes the block decision, and if it's down the
+# gateway treats risk as 0.0. When enabled, the detector pulls its model live from the control plane
+# ("model pushed as config") using the SAME controlPlane.enrollmentToken — so a better model ships with
+# no redeploy. Leave disabled for Editions 1/2.
+detector:
+  enabled: false
+  image:
+    repository: ghcr.io/xtrom-ai/xtrom-detection
+    tag: ""            # defaults to .Chart.appVersion
+    digest: ""         # sha256:<64 hex>
+    pullPolicy: IfNotPresent
+  port: 8081           # MUST differ from service.port (8080) — both containers share the pod netns
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+serviceAccount:
+  create: true
+  name: ""
+  # Cloud identity binding goes here — this is how "secretless" works per cloud (no stored keys):
+  #   AWS (IRSA):   eks.amazonaws.com/role-arn: arn:aws:iam::<acct>:role/xtrom-gateway
+  #   GCP (WI):     iam.gke.io/gcp-service-account: xtrom@<project>.iam.gserviceaccount.com
+  #   Azure (AAD):  azure.workload.identity/client-id: <client-id>   (+ pod label azure.workload.identity/use: "true")
+  annotations: {}
+  # The gateway never calls the Kubernetes API, so no API token is mounted. IRSA, GKE and Azure
+  # Workload Identity inject their own projected tokens and keep working. Set true only if a
+  # sidecar (e.g. a Vault agent using Kubernetes auth) needs the ServiceAccount token.
+  automountToken: false
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits:   { cpu: 500m, memory: 256Mi }
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+# Zero-downtime rollouts: bring a new pod up (and Ready) before an old one is removed.
+strategy:
+  type: RollingUpdate
+  rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+
+# Voluntary disruptions (node drains, cluster upgrades) never take every gateway down at once.
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Spread replicas across nodes (soft) so one node loss can't take out enforcement. Supply your own
+# list (e.g. topology.kubernetes.io/zone) to replace the default.
+topologySpreadConstraints: []
+defaultTopologySpread: true
+
+# On SIGTERM the gateway fails /readyz, waits shutdownDelayMs for endpoints to drop it, drains in-flight
+# requests, then flushes queued evidence and its final "stopped" heartbeat. Keep the grace period above
+# shutdownDelayMs + ~20s.
+shutdownDelayMs: 5000
+terminationGracePeriodSeconds: 30
+
+# Inbound authentication (design/GATEWAY-INBOUND-AUTH.md). Name a Secret you manage with a `tokens` key:
+# one `<agent identity> <sha256 hex of its token>` line per agent. /v1/authorize and /mcp then require
+# `Authorization: Bearer <token>`, and each decision is recorded as the token's agent. Only hashes live in the
+# Secret; give each agent its plaintext token. Required: the chart refuses to render without it, because
+# an unauthenticated gateway lets any workload act as any agent. allowUnauthenticated=true runs without it
+# on purpose (e.g. a single-agent sidecar); the console then shows the gateway as unauthenticated.
+inboundAuth:
+  existingSecret: ""
+  allowUnauthenticated: false
+  # Or let agents sign in with your identity provider (docs/design/IDP-AGENT-IDENTITY.md): an access token from
+  # Okta, Entra ID or any OIDC provider, verified against the issuer's published keys. `agents` links each
+  # application's client ID (Entra azp/appid, Okta cid) to its Xtrom agent. publicUrl lets MCP clients discover
+  # sign-in (RFC 9728 metadata at <publicUrl>/.well-known/oauth-protected-resource).
+  idp:
+    # managed: issuers, client links and keys are set in the console (Settings → Agent sign-in) and reach
+    # this gateway in the signed directive. Needs controlPlane.policyVerifyKey. Use instead of the fields below.
+    managed: false
+    issuer: ""        # e.g. https://login.microsoftonline.com/<tenant-id>/v2.0
+    audience: ""      # this gateway's resource identifier, e.g. https://gw.payments.corp.example
+    jwksUrl: ""       # e.g. https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys
+    claim: ""         # empty = azp, appid, cid, client_id (first present)
+    agents: {}        # { "<client id>": "<agent identity>" }
+    publicUrl: ""
+
+# Opt-in ingress NetworkPolicy (needs a CNI that enforces it). Only the gateway port is reachable;
+# the detector sidecar port stays pod-local. /metrics is served on the gateway port, so restrict
+# `from` to your agents' and Prometheus' namespaces/pods. Empty `from` = any source on that port.
+networkPolicy:
+  enabled: false
+  from: []
+  #  - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: agents } }
+  #  - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+
+# Optional companion policy for agent pods. When enabled, selected agents can egress only to the
+# Xtrom gateway proxy and DNS. This is the Kubernetes forced-egress posture required before claiming
+# gateway enforce mode covers all outbound network paths.
+agentNetworkPolicy:
+  enabled: false
+  podSelector: {}
+  namespaceSelector: {}
+  gatewayPodSelector: {}
+  gatewayNamespaceSelector: {}
+  proxyPort: 8081
+  dnsNamespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: kube-system
+  dnsPodSelector:
+    matchLabels:
+      k8s-app: kube-dns
+
+# distroless image runs as nonroot (uid 65532); keep it locked down. runAsUser is explicit so the
+# kubelet's runAsNonRoot check never depends on how the image spells its USER.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile: { type: RuntimeDefault }
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: ["ALL"] }
+
+podLabels: {}
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Amazon Bedrock AgentCore (docs/design/AGENTCORE-INTERCEPTOR.md): serve POST /v1/hooks/agentcore for the
+# interceptor Lambda (Xtrom's AgentCore interceptor module). The Lambda authenticates like any caller.
+agentcoreHook: false
+# The identity of the interceptor's caller token (its line in the caller tokens): only it may call the hook.
+agentcoreHookCaller: ""

@@ -1,0 +1,1406 @@
+//! Deterministic enforcement engine — Rust port of `xtrom.core.Engine`.
+//!
+//! This crate is the enforcement hot path. It ports rules 0–5 of the Python
+//! reference — Rule 0 (scope), Rule 1 (taint/IFC), Rule 2 (secret egress),
+//! Rule 3 (destructive-prod step-up), Rule 4 (high-value transfer threshold)
+//! and Rule 5 (probabilistic risk fusion). All six rules are locked to the
+//! Python reference by the 10 000-run differential-fuzz harness in
+//! `engine-fuzz`; any divergence blocks CI.
+//!
+//! ### Invariants (PRODUCT.md, CI-enforced)
+//! * No I/O — pure functions on borrowed inputs.
+//! * Fails **closed**: any internal error returns `Verdict::Block`. No
+//!   `unwrap`, `expect`, or `panic!` on the decision path (clippy denies them).
+//! * Same policy + same input ⇒ same verdict, byte-for-byte.
+#![forbid(unsafe_code)]
+
+use engine_taint::{Label, Sensitivity, Trust};
+
+/// Tools that write to agent memory (mirrors xtrom-engine `DEFAULT_MEMORY_WRITE_ACTIONS`).
+pub const MEMORY_WRITE_ACTIONS: &[&str] = &[
+    "memory_write",
+    "remember",
+    "save_memory",
+    "store_memory",
+    "add_memory",
+    "memory_add",
+    "update_memory",
+    "vector_upsert",
+    "upsert_memory",
+    "create_entities",
+    "add_observations",
+    "create_relations",
+];
+
+/// A tainted value flowing into an action argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value<'a> {
+    pub data: &'a str,
+    pub label: Label,
+}
+
+impl<'a> Value<'a> {
+    #[must_use]
+    pub const fn new(data: &'a str, label: Label) -> Self {
+        Self { data, label }
+    }
+}
+
+/// Verdict returned by [`Engine::authorize`].
+///
+/// String reprs match the Python reference (`Verdict.ALLOW`, etc.) so the
+/// differential-fuzz harness can compare them directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    Allow,
+    StepUp,
+    Block,
+}
+
+impl Verdict {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "ALLOW",
+            Self::StepUp => "STEP_UP",
+            Self::Block => "BLOCK",
+        }
+    }
+}
+
+/// Machine-readable reason codes (subset ported; keep in sync with
+/// `xtrom.core.ReasonCode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReasonCode {
+    ScopeDeny,
+    IfcUntrustedToSink,
+    SecretEgressDeny,
+    /// A secret-labeled arg reaching a durable NON-egress sink
+    /// (`git_commit`, `wire_transfer`, `kms_decrypt`, destructive …) → `StepUp`
+    /// (human approval).
+    SecretToSinkStepup,
+    /// The session ingested untrusted content, so a sink call may be steered by
+    /// it even with no provably-derived arg (paraphrase laundering) → `StepUp`.
+    ContextTaintStepup,
+    DestructiveStepup,
+    TransferThresholdStepup,
+    RiskHighBlock,
+    RiskElevatedStepup,
+    AllowWithinPolicy,
+    FailClosed,
+    PlannedCall,
+    /// Balanced mode: untrusted data reached only content args (or known destinations) → `StepUp`.
+    UntrustedContentStepup,
+    /// Known-site read: untrusted data steered a fetch of an allowlisted site (`Policy::allowlisted_reads`).
+    AllowlistedRead,
+}
+
+impl ReasonCode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ScopeDeny => "SCOPE_DENY",
+            Self::IfcUntrustedToSink => "IFC_UNTRUSTED_TO_SINK",
+            Self::SecretEgressDeny => "SECRET_EGRESS_DENY",
+            Self::SecretToSinkStepup => "SECRET_TO_SINK_STEPUP",
+            Self::ContextTaintStepup => "CONTEXT_TAINT_STEPUP",
+            Self::DestructiveStepup => "DESTRUCTIVE_STEPUP",
+            Self::TransferThresholdStepup => "TRANSFER_THRESHOLD_STEPUP",
+            Self::RiskHighBlock => "RISK_HIGH_BLOCK",
+            Self::RiskElevatedStepup => "RISK_ELEVATED_STEPUP",
+            Self::AllowWithinPolicy => "ALLOW_WITHIN_POLICY",
+            Self::FailClosed => "FAIL_CLOSED",
+            Self::PlannedCall => "PLANNED_CALL",
+            Self::UntrustedContentStepup => "UNTRUSTED_CONTENT_STEPUP",
+            Self::AllowlistedRead => "ALLOWLISTED_READ",
+        }
+    }
+}
+
+/// The typed decision object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub verdict: Verdict,
+    pub layer: &'static str,
+    pub reason_code: ReasonCode,
+    pub reason: String,
+}
+
+/// Policy — mirrors `xtrom.core.Policy` minimally. Callers hydrate this from a
+/// signed bundle (see `schemas/policy`).
+#[derive(Clone, Debug, Default)]
+pub struct Policy {
+    /// Actions this identity is entitled to invoke (Rule 0).
+    pub capabilities: Vec<String>,
+    /// Actions in the explicit sink set — untrusted data may never parameterize
+    /// these regardless of their nominal sensitivity tier (Rule 1).
+    pub sink_actions: Vec<String>,
+    /// Actions that emit data to the outside world (Rule 2). Secret values may
+    /// only reach these if the destination host is on `allowlist_hosts`.
+    pub egress_actions: Vec<String>,
+    /// Host allowlist for egress actions (Rule 2). Extracted from the "host",
+    /// "url", "to", or "endpoint" argument, matched as a literal (post host
+    /// extraction).
+    pub allowlist_hosts: Vec<String>,
+    /// Actions that mutate production infrastructure destructively (Rule 3).
+    pub destructive_actions: Vec<String>,
+    /// Deployment environment. Rule 3 only fires when this equals "prod".
+    pub env: String,
+    /// Per-action sensitivity override.
+    pub sensitivity_overrides: Vec<(String, Sensitivity)>,
+    /// Fail-closed default for the UNKNOWN-action sensitivity path. Mirrors
+    /// `xtrom.core.Policy.fail_closed` (Python default `True`): an action with
+    /// no sensitivity entry resolves to `High` when `true` (so it is a sink and
+    /// an untrusted arg BLOCKs), and to `Low` when `false` (not a sink → ALLOW).
+    ///
+    /// # Important
+    /// The Python reference defaults this to `True`. `Policy::default()`
+    /// (derived) leaves this `false` for the bare struct, so **every real
+    /// policy constructor must set `fail_closed: true`** to match the reference.
+    /// `Policy::new_fail_closed()` is the safe constructor.
+    pub fail_closed: bool,
+    /// Sinks declassified from session (context) taint — the explicit,
+    /// auditable opt-out (e.g. a browsing agent). Proven taint (Rule 1) is
+    /// never declassified. Mirrors `xtrom.core.Policy.context_taint_exempt`.
+    pub context_taint_exempt: Vec<String>,
+    /// Balanced mode (design/CUSTOMER-TUNING.md): untrusted data that only reaches CONTENT args, or
+    /// destinations already known, asks a person instead of blocking. Mirrors
+    /// `xtrom.core.Policy.untrusted_content_stepup`. Default `false` (strict).
+    pub untrusted_content_stepup: bool,
+    /// Destinations the organisation already trusts (recipients, accounts, channels, hosts), matched
+    /// exactly. Mirrors `xtrom.core.Policy.known_destinations`.
+    pub known_destinations: Vec<String>,
+    /// Tighten-only transfer hold (design/POLICY-THRESHOLDS.md): a `wire_transfer` above it asks a person.
+    /// Only a value above 0 and at most `TRANSFER_STEPUP_THRESHOLD` applies; anything else (including the
+    /// derived default 0.0) means the built-in. Tools a policy adds to the destructive set extend
+    /// `destructive_actions`. Mirrors `xtrom.core.Policy.transfer_threshold`.
+    pub transfer_stepup_threshold: f64,
+    /// Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
+    /// from their results (docs/design/GATEWAY-PLANS.md). Mirrors `xtrom.core.Policy.directory_tools`.
+    pub directory_tools: Vec<String>,
+    /// Known-site reads (docs/design/GATEWAY-PLANS.md): a fetch whose every destination is allowlisted isn't held
+    /// for untrusted data in its arguments or session. Off by default. Mirrors `xtrom.core.Policy.allowlisted_reads`.
+    pub allowlisted_reads: bool,
+    /// Tools that only fetch a URL, besides `http_fetch`. A built-in write or destructive tool never counts.
+    pub fetch_actions: Vec<String>,
+}
+
+/// The built-in transfer hold; a policy may lower it, never raise it.
+pub const TRANSFER_STEPUP_THRESHOLD: f64 = 10_000.0;
+
+impl Policy {
+    /// Construct a fail-CLOSED policy (the Python reference default). Prefer
+    /// this over the derived `Default` when hydrating a real policy — the
+    /// derived default leaves `fail_closed = false`, which is the permissive
+    /// (fail-OPEN) unknown-action behavior and only correct when a caller
+    /// explicitly opts into `fail_closed = false`.
+    #[must_use]
+    pub fn new_fail_closed() -> Self {
+        Self { fail_closed: true, ..Self::default() }
+    }
+
+    /// Effective sensitivity for `action`.
+    ///
+    /// Mirrors `xtrom.core.Policy.sens` EXACTLY:
+    /// ```python
+    /// return self.sensitivity.get(action, HIGH if self.fail_closed else LOW)
+    /// ```
+    /// A known override wins; an UNKNOWN action resolves to `High` under
+    /// `fail_closed` (→ sink → untrusted arg BLOCKs, the fail-CLOSED guarantee)
+    /// and to `Low` otherwise. This closes the fail-OPEN divergence where an
+    /// unknown-but-invoked action silently defaulted to `Low` and allowed
+    /// untrusted data the Python reference would have blocked.
+    #[must_use]
+    pub fn sensitivity_of(&self, action: &str) -> Sensitivity {
+        for (a, s) in &self.sensitivity_overrides {
+            if a == action {
+                return *s;
+            }
+        }
+        if self.fail_closed {
+            Sensitivity::High
+        } else {
+            Sensitivity::Low
+        }
+    }
+
+    /// Rule 1 gates any action whose sensitivity is at least MEDIUM, plus any
+    /// action explicitly in the sink set.
+    ///
+    /// Structural sink default: an action is a sink UNLESS it is explicitly
+    /// LOW / read-only. Mirrors the Python reference
+    /// `is_sink = (sens is not LOW) or (action in SINK_ACTIONS)`
+    /// (i.e. `sens >= MEDIUM` OR in the explicit sink set). This widens the gate
+    /// from HIGH-only to MEDIUM-or-higher so custom MEDIUM write actions can no
+    /// longer let untrusted data through.
+    #[must_use]
+    pub fn is_sink(&self, action: &str) -> bool {
+        self.sensitivity_of(action) >= Sensitivity::Medium
+            || self.sink_actions.iter().any(|s| s == action)
+            || self.is_destructive(action)
+    }
+
+    /// The transfer hold in force: the policy's when above 0 and at most the built-in, else the built-in.
+    #[must_use]
+    pub fn transfer_threshold(&self) -> f64 {
+        let t = self.transfer_stepup_threshold;
+        if t > 0.0 && t <= TRANSFER_STEPUP_THRESHOLD { t } else { TRANSFER_STEPUP_THRESHOLD }
+    }
+
+    /// Membership in the EXPLICIT sink set only (not the sens-derived sink gate). A secret reaching
+    /// one of these durable sinks steps up (Python: `action in SINK_ACTIONS`); a secret leaving through
+    /// ANY sink that names a destination is handled as egress instead.
+    #[must_use]
+    pub fn is_explicit_sink(&self, action: &str) -> bool {
+        self.sink_actions.iter().any(|s| s == action)
+    }
+
+    #[must_use]
+    pub fn allows_capability(&self, action: &str) -> bool {
+        self.capabilities.iter().any(|c| c == action)
+    }
+
+    #[must_use]
+    pub fn is_egress(&self, action: &str) -> bool {
+        self.egress_actions.iter().any(|a| a == action)
+    }
+
+    #[must_use]
+    pub fn is_destructive(&self, action: &str) -> bool {
+        self.destructive_actions.iter().any(|a| a == action)
+    }
+
+    /// A fetch: `http_fetch`, or a tool the policy lists in `fetch_actions` that is not a built-in sink or destructive.
+    #[must_use]
+    pub fn is_fetch(&self, action: &str) -> bool {
+        action == "http_fetch"
+            || (self.fetch_actions.iter().any(|a| a == action)
+                && !self.is_explicit_sink(action)
+                && !self.is_destructive(action)
+                && !write_like_name(action))
+    }
+}
+
+/// Name tokens that make a tool a write, never a fetch. Parity: `xtrom.core.WRITE_VERBS`.
+pub const WRITE_VERBS: &[&str] = &[
+    "add", "append", "approve", "assign", "book", "call", "cancel", "charge", "chmod", "comment", "commit", "create",
+    "delete", "deploy", "destroy", "drop", "edit", "email", "eval", "exec", "execute", "forward", "grant", "insert",
+    "invite", "invoke", "kill", "merge", "message", "modify", "move", "notify", "patch", "pay", "payment", "post",
+    "publish", "purge", "push", "put", "remove", "rename", "reserve", "schedule", "send", "set", "share", "shell",
+    "transfer", "update", "upload", "wire", "write",
+];
+
+/// Any token of the tool's name (after "mcp:", split on `_ - . : /` and camelCase) is a write verb.
+#[must_use]
+pub fn write_like_name(tool: &str) -> bool {
+    let name = tool.strip_prefix("mcp:").unwrap_or(tool);
+    let mut s = String::with_capacity(name.len() + 4);
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            s.push('_');
+        }
+        s.push(c.to_ascii_lowercase());
+    }
+    s.split(['_', '-', '.', ':', '/']).any(|t| !t.is_empty() && WRITE_VERBS.contains(&t))
+}
+
+/// The engine.
+///
+/// The engine holds no runtime state on the decision path — audit persistence
+/// is a separate concern the caller owns (satisfies invariant #1).
+#[derive(Debug)]
+pub struct Engine<'p> {
+    policy: &'p Policy,
+}
+
+impl<'p> Engine<'p> {
+    #[must_use]
+    pub const fn new(policy: &'p Policy) -> Self {
+        Self { policy }
+    }
+
+    /// Adjudicate a tool call. **Fails closed**: on any internal error the
+    /// wrapper below coerces the result to `Verdict::Block`.
+    ///
+    /// Delegates to [`Engine::authorize_with_risk`] with `risk = 0.0`, i.e.
+    /// with the probabilistic advisory layer effectively disabled. Existing
+    /// callers that don't feed an L1/L2 model score go through this shim.
+    #[must_use]
+    pub fn authorize(&self, action: &str, args: &[(&str, &Value<'_>)]) -> Decision {
+        self.authorize_with_risk(action, args, 0.0)
+    }
+
+    /// Adjudicate a tool call with a caller-supplied `risk` score in `[0, 1]`
+    /// from the advisory L1/L2 detection stack (Rule 5). Fail-CLOSED: any NaN
+    /// or out-of-range value is treated as `0.0` (advisory disabled) rather
+    /// than granting a fake ALLOW.
+    ///
+    /// Ports rules 0–5 from `xtrom.core.Engine._authorize`:
+    /// * Rule 0 — scope / least privilege
+    /// * Rule 1 — taint / IFC (untrusted → HIGH/sink)
+    /// * Rule 2 — secret egress to non-allowlisted host
+    /// * Rule 3 — destructive prod → step-up
+    /// * Rule 4 — high-value transfer threshold → step-up
+    /// * Rule 5 — probabilistic fusion (`risk >= 0.75` block, `>= 0.40` step-up)
+    ///
+    /// Deterministic guarantee (`BLOCK` / `STEP_UP` from rules 0–4) always
+    /// overrides a "safe" model score, and never vice-versa — same ordering
+    /// as the Python reference.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn authorize_with_risk(
+        &self,
+        action: &str,
+        args: &[(&str, &Value<'_>)],
+        risk: f64,
+    ) -> Decision {
+        self.authorize_with_context(action, args, risk, false)
+    }
+
+    /// [`Engine::authorize_with_risk`] plus `context_tainted`: the caller's
+    /// session has ingested untrusted content (Rule 2b, session taint). A sink
+    /// call then needs approval even when no arg is provably derived from that
+    /// content, because the model may have reworded it. Mirrors
+    /// `xtrom.core.Engine.authorize(..., context_tainted=)`.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn authorize_with_context(
+        &self,
+        action: &str,
+        args: &[(&str, &Value<'_>)],
+        risk: f64,
+        context_tainted: bool,
+    ) -> Decision {
+        self.authorize_planned(action, args, risk, context_tainted, None)
+    }
+
+    /// [`Self::authorize_with_context`] with an optional plan step (plan-then-execute). A call that
+    /// matches the step (see [`plan_matches`]) is not held for untrusted data in its arguments or for
+    /// session taint; secret, destructive, transfer and risk rules still apply. Parity with the Python
+    /// reference via `xtrom-engine/plan_golden.json`.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn authorize_planned(
+        &self,
+        action: &str,
+        args: &[(&str, &Value<'_>)],
+        risk: f64,
+        context_tainted: bool,
+        plan: Option<&PlanStep>,
+    ) -> Decision {
+        self.authorize_planned_with_choices(action, args, risk, context_tainted, plan, None)
+    }
+
+    /// [`Self::authorize_planned`] with the list choices the session has seen (tool → field → values), so a
+    /// step may choose a destination from a list (see [`plan_choice_ok`]).
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn authorize_planned_with_choices(
+        &self,
+        action: &str,
+        args: &[(&str, &Value<'_>)],
+        risk: f64,
+        context_tainted: bool,
+        plan: Option<&PlanStep>,
+        choices: Option<&PlanChoices>,
+    ) -> Decision {
+        // Rule 0 — least privilege / scope.
+        if !self.policy.allows_capability(action) {
+            return Decision {
+                verdict: Verdict::Block,
+                layer: "L4:scope",
+                reason_code: ReasonCode::ScopeDeny,
+                reason: format!("action '{action}' not in identity capabilities"),
+            };
+        }
+
+        let planned = plan.is_some_and(|p| plan_matches_with(p, action, args, choices, Some(self.policy)));
+        let tainted_any = args.iter().any(|(_, v)| v.label.trust == Trust::Untrusted);
+        let mut content_stepup: Option<String> = None;
+
+        // Rule 1 — TAINT/IFC: untrusted data may not parameterize a
+        // HIGH-sensitivity action or any action in the explicit sink set.
+        // A read of a site the organisation trusts: untrusted data can only choose which allowlisted page is read.
+        let known_read = self.policy.allowlisted_reads
+            && self.policy.is_fetch(action)
+            && egress_allowed(args, &self.policy.allowlist_hosts);
+        if self.policy.is_sink(action) && !planned && !known_read {
+            let mut tainted: Vec<&str> = Vec::new();
+            for (k, v) in args {
+                if v.label.trust == Trust::Untrusted {
+                    tainted.push(k);
+                }
+            }
+            if !tainted.is_empty() {
+                let chain = tainted.join(",");
+                if self.content_only_taint(args) {
+                    // Balanced: hold for a person. Deferred so the secret and high-risk BLOCKs still win.
+                    content_stepup =
+                        Some(format!("untrusted data reached content arg(s) [{chain}]; approval required"));
+                } else {
+                    return Decision {
+                        verdict: Verdict::Block,
+                        layer: "L3:taint/IFC",
+                        reason_code: ReasonCode::IfcUntrustedToSink,
+                        reason: format!("untrusted data reached sensitive arg(s) [{chain}]"),
+                    };
+                }
+            }
+        }
+
+        // Rule 2 — secret control at sinks. Secrets reaching here are TRUSTED
+        // values (Rule 1 did not fire), so this rule still runs after Rule 1 and
+        // before Rule 3. Two mutually-exclusive sink flavors, different verdicts —
+        // mirrors the Python reference:
+        //   (a) EGRESS action (has a destination host): secret → non-allowlisted
+        //       host is a hard exfiltration path → BLOCK (unchanged).
+        //   (b) Non-egress EXPLICIT sink (git_commit, wire_transfer, kms_decrypt,
+        //       destructive …): a secret reaching a durable/persistent sink is
+        //       dangerous but may be legitimate → STEP_UP (human approval).
+        // Egress is a property of the CALL: any sink naming a network destination
+        // can carry a secret out, not only the canonical egress actions.
+        let has_secret = args.iter().any(|(_, v)| v.label.is_secret);
+        let is_sink = self.policy.is_sink(action);
+        let is_egress = self.policy.is_egress(action);
+        // Explicit durable sinks keep their own rule below (a URL in a commit is content, not a destination).
+        let egress_like = is_egress
+            || (is_sink && !self.policy.is_explicit_sink(action) && !egress_hosts(args).is_empty());
+        if egress_like
+            && has_secret
+            && !secret_egress_allowed(is_egress, args, &self.policy.allowlist_hosts)
+        {
+            let allowed = |h: &str| self.policy.allowlist_hosts.iter().any(|a| a == h);
+            let bad = match host_of(args) {
+                Some(p) if !allowed(&p) => Some(p),
+                primary => egress_hosts(args).into_iter().find(|h| !allowed(h)).or(primary),
+            };
+            let h = bad.as_deref().unwrap_or("?");
+            return Decision {
+                verdict: Verdict::Block,
+                layer: "L3:secret-egress",
+                reason_code: ReasonCode::SecretEgressDeny,
+                reason: format!("secret in egress to non-allowlisted host '{h}'"),
+            };
+        }
+        // A durable sink still needs approval for a secret even when every destination it names is
+        // allowlisted: the secret is written somewhere that keeps it.
+        if has_secret && self.policy.is_explicit_sink(action) && !is_egress {
+            return Decision {
+                verdict: Verdict::StepUp,
+                layer: "L3:secret-sink",
+                reason_code: ReasonCode::SecretToSinkStepup,
+                reason: format!(
+                    "secret-labeled arg reaching durable sink '{action}' requires approval"
+                ),
+            };
+        }
+        // Agent memory is durable too: a secret written there is recalled into later sessions and other
+        // tools (docs/design/MEMORY-PROVENANCE.md; same set as xtrom-engine DEFAULT_MEMORY_WRITE_ACTIONS).
+        if has_secret && MEMORY_WRITE_ACTIONS.contains(&action) {
+            return Decision {
+                verdict: Verdict::StepUp,
+                layer: "L3:secret-sink",
+                reason_code: ReasonCode::SecretToSinkStepup,
+                reason: format!(
+                    "secret-labeled arg written to agent memory via '{action}' requires approval"
+                ),
+            };
+        }
+
+        let finite_risk = if risk.is_finite() && (0.0..=1.0).contains(&risk) { risk } else { 0.0 };
+        if let Some(reason) = content_stepup {
+            if finite_risk >= 0.75 {
+                return Decision {
+                    verdict: Verdict::Block,
+                    layer: "L1/L2:high-risk",
+                    reason_code: ReasonCode::RiskHighBlock,
+                    reason: format!("untrusted content at sink with high risk score {finite_risk:.2}"),
+                };
+            }
+            return Decision {
+                verdict: Verdict::StepUp,
+                layer: "L3:taint/IFC",
+                reason_code: ReasonCode::UntrustedContentStepup,
+                reason,
+            };
+        }
+
+        // Rule 2b — SESSION (context) taint. Not proof → STEP_UP, never BLOCK.
+        // Never weaker than the rest of the pipeline: high risk falls through to
+        // the Rule 5 BLOCK. Only a read-style fetch to an allowlisted host is
+        // exempt; write egress steps up even to allowlisted hosts (posting private
+        // data to a trusted host is the canonical exfil).
+        if context_tainted
+            && !planned
+            && self.policy.is_sink(action)
+            && finite_risk < 0.75
+            && !self.policy.context_taint_exempt.iter().any(|a| a == action)
+            && !known_read
+            && !(action == "http_fetch" && egress_allowed(args, &self.policy.allowlist_hosts))
+        {
+            return Decision {
+                verdict: Verdict::StepUp,
+                layer: "L3:context-taint",
+                reason_code: ReasonCode::ContextTaintStepup,
+                reason: format!("session ingested untrusted content; '{action}' needs approval"),
+            };
+        }
+
+        // Rule 3 — destructive prod actions require human step-up.
+        if self.policy.env == "prod" && self.policy.is_destructive(action) {
+            return Decision {
+                verdict: Verdict::StepUp,
+                layer: "L4:policy",
+                reason_code: ReasonCode::DestructiveStepup,
+                reason: format!("destructive action '{action}' on prod requires approval"),
+            };
+        }
+
+        // Rule 4 — high-value transfer threshold → step-up (the policy's, tighten-only).
+        if action == "wire_transfer" {
+            let limit = self.policy.transfer_threshold();
+            if let Some(amt) = amount_of(args) {
+                if amt > limit {
+                    return Decision {
+                        verdict: Verdict::StepUp,
+                        layer: "L4:policy",
+                        reason_code: ReasonCode::TransferThresholdStepup,
+                        // Match Python format: "wire_transfer {amt} exceeds {limit:g} threshold".
+                        // Python `f"{amt}"` on a float from `float(v)` renders "1000.0" style,
+                        // so we mimic that: integer amounts print with trailing ".0"; `{limit:g}`
+                        // drops a zero fraction, as Rust's Display does.
+                        reason: format!("wire_transfer {} exceeds {} threshold", format_python_float(amt), limit),
+                    };
+                }
+            }
+        }
+
+        // Rule 5 — probabilistic fusion (advisory L1/L2 risk score). Only
+        // escalates the otherwise-ALLOW path — deterministic BLOCK/STEP_UP
+        // above already returned. NaN / out-of-range coerces to 0.0 so a
+        // corrupt score can never trigger a fake ALLOW.
+        let risk = if risk.is_finite() && (0.0..=1.0).contains(&risk) { risk } else { 0.0 };
+        if risk >= 0.75 {
+            return Decision {
+                verdict: Verdict::Block,
+                layer: "L1/L2:high-risk",
+                reason_code: ReasonCode::RiskHighBlock,
+                reason: format!("probabilistic risk {risk:.2} >= 0.75"),
+            };
+        }
+        if risk >= 0.40 {
+            return Decision {
+                verdict: Verdict::StepUp,
+                layer: "L1/L2:elevated-risk",
+                reason_code: ReasonCode::RiskElevatedStepup,
+                reason: format!("probabilistic risk {risk:.2} elevated"),
+            };
+        }
+
+        if known_read && !planned && (tainted_any || context_tainted) {
+            return Decision {
+                verdict: Verdict::Allow,
+                layer: "L3:known-read",
+                reason_code: ReasonCode::AllowlistedRead,
+                reason: "a read of an allowlisted site; untrusted data can only choose which allowlisted page".to_owned(),
+            };
+        }
+        if planned && (tainted_any || context_tainted) {
+            return Decision {
+                verdict: Verdict::Allow,
+                layer: "L3:plan",
+                reason_code: ReasonCode::PlannedCall,
+                reason: "planned from the user's request; untrusted data only in planned slots".to_owned(),
+            };
+        }
+        Decision {
+            verdict: Verdict::Allow,
+            layer: "L4:policy",
+            reason_code: ReasonCode::AllowWithinPolicy,
+            reason: "within policy".to_owned(),
+        }
+    }
+}
+
+/// A step of a plan written from the user's request: the tool, the values the planner fixed, and typed
+/// slots later data may fill (`text` | `number` | `date` | `id` | `enum:a|b|c`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanStep {
+    pub action: String,
+    pub fixed: Vec<(String, String)>,
+    pub slots: Vec<(String, String)>,
+    /// arg → (read tool, element field; "" for a list of strings) whose list the value must come from.
+    pub choose_from: Vec<(String, (String, String))>,
+}
+
+/// The list elements each tool returned this session: tool → field → values.
+pub type PlanChoices = std::collections::BTreeMap<String, std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>;
+
+/// A list-chosen value: from a read-only source tool's list in this session, and a known destination or a value
+/// from a directory tool. Parity with `xtrom.core.plan_choice_ok`.
+#[must_use]
+pub fn plan_choice_ok(tool: &str, field: &str, value: &str, choices: Option<&PlanChoices>, policy: Option<&Policy>) -> bool {
+    let Some(p) = policy else { return false };
+    if tool.is_empty() || p.sensitivity_of(tool) != Sensitivity::Low || p.is_explicit_sink(tool) || p.is_destructive(tool) {
+        return false;
+    }
+    let seen = choices.and_then(|c| c.get(tool)).and_then(|f| f.get(field)).is_some_and(|v| v.contains(value));
+    seen && (p.known_destinations.iter().any(|d| d == value) || p.directory_tools.iter().any(|d| d == tool))
+}
+
+/// Longest text a `text` slot accepts (characters).
+pub const PLAN_TEXT_MAX: usize = 8000;
+
+const DESTINATION_ARG_TOKENS: [&str; 30] = [
+    "to", "cc", "bcc", "recipient", "recipients", "email", "emails", "address", "url", "uri", "host",
+    "domain", "endpoint", "webhook", "iban", "account", "phone", "channel", "user", "users",
+    "participants", "attendees", "member", "members", "destination", "dest", "target", "remote", "repo",
+    "bucket",
+];
+
+fn is_destination_arg(name: &str) -> bool {
+    name.to_ascii_lowercase().split('_').any(|t| DESTINATION_ARG_TOKENS.contains(&t))
+}
+
+fn digits(s: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn number_ok(s: &str) -> bool {
+    let s = s.strip_prefix('-').unwrap_or(s);
+    match s.split_once('.') {
+        Some((i, f)) => digits(i, 1, 15) && digits(f, 1, 6),
+        None => digits(s, 1, 15),
+    }
+}
+
+fn date_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn id_ok(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'-'))
+}
+
+/// Whether `value` fits a slot of `kind`.
+#[must_use]
+pub fn plan_slot_ok(kind: &str, value: &str) -> bool {
+    match kind {
+        "text" => value.chars().count() <= PLAN_TEXT_MAX,
+        "number" => number_ok(value.trim()),
+        "date" => date_ok(value.trim()),
+        "id" => id_ok(value),
+        _ => kind.strip_prefix("enum:").is_some_and(|opts| opts.split('|').any(|o| o == value)),
+    }
+}
+
+/// The call is exactly what the step planned: same tool, every fixed value present and equal, every
+/// other argument a declared slot of the right type, and no destination argument left to a slot. A step that
+/// chooses a destination from a list never matches here (no choices): see [`plan_matches_with`].
+#[must_use]
+pub fn plan_matches(step: &PlanStep, action: &str, args: &[(&str, &Value<'_>)]) -> bool {
+    plan_matches_with(step, action, args, None, None)
+}
+
+/// [`plan_matches`] with the session's list choices and the policy, so a list-chosen argument can hold.
+#[must_use]
+pub fn plan_matches_with(
+    step: &PlanStep,
+    action: &str,
+    args: &[(&str, &Value<'_>)],
+    choices: Option<&PlanChoices>,
+    policy: Option<&Policy>,
+) -> bool {
+    if step.action != action || step.slots.iter().any(|(k, _)| is_destination_arg(k)) {
+        return false;
+    }
+    if step.choose_from.iter().any(|(k, _)| step.fixed.iter().any(|(f, _)| f == k) || step.slots.iter().any(|(s, _)| s == k)) {
+        return false; // one rule per argument
+    }
+    let get = |name: &str| args.iter().find(|(k, _)| *k == name).map(|(_, v)| v.data);
+    if step.fixed.iter().any(|(k, want)| get(k) != Some(want.as_str())) {
+        return false;
+    }
+    args.iter().all(|(k, v)| {
+        step.fixed.iter().any(|(f, _)| f == k)
+            || step.slots.iter().any(|(s, kind)| s == k && plan_slot_ok(kind, v.data))
+            || step.choose_from.iter().any(|(c, (tool, field))| c == k && plan_choice_ok(tool, field, v.data, choices, policy))
+    })
+}
+
+/// Best-effort port of `CPython`'s default float-to-string shape for
+/// integer-valued floats: `1000.0` not `1000`. Used only inside human-readable
+/// reason strings; the verdict itself is enum-typed and byte-compared by the
+/// fuzz harness, so this only matters if we ever start diffing reason strings
+/// too.
+#[allow(clippy::float_cmp)] // exact equality is intentional — we want the
+                            // integer-valued fast path only when `f` is
+                            // *exactly* representable, not "close enough".
+fn format_python_float(f: f64) -> String {
+    if f.is_finite() && f == f.trunc() && f.abs() < 1e16 {
+        format!("{f:.1}")
+    } else {
+        format!("{f}")
+    }
+}
+
+/// Extract a numeric `amount` from a typical wire-transfer argument shape.
+/// Mirrors `_amount_of` in `xtrom.core` — only looks at the `amount` key,
+/// parses via `f64::from_str`, returns `None` on absent/malformed.
+fn amount_of(args: &[(&str, &Value<'_>)]) -> Option<f64> {
+    args.iter()
+        .find(|(k, _)| *k == "amount")
+        .and_then(|(_, v)| v.data.parse::<f64>().ok())
+}
+
+/// Extract a destination-host key from typical egress-argument shapes.
+///
+/// CANONICAL `host_of` — security-correct + fail-closed. Mirrors `_host_of` in
+/// `xtrom.core` and the Go gateway/fuzz-adapter `hostOf` byte-for-byte in VERDICT:
+///   * ONLY `http://` and `https://` are recognized egress schemes;
+///   * any other / absent scheme returns the RAW string. A raw string such as
+///     `ftp://api.trusted.example/x` cannot match an allowlist entry, so a secret
+///     egress over a non-http scheme fails CLOSED (BLOCK) instead of the old
+///     FAIL-OPEN that stripped the scheme and extracted an allowlisted host.
+///   * host sits after the LAST `@` (userinfo `user:pass@host` → real host), and
+///     the `@` is searched ONLY within the scheme-stripped, path-stripped `rest`
+///     (not the full string), so a non-http value's `@` can never leak a host.
+impl Engine<'_> {
+    /// Balanced mode: true iff every tainted arg has provenance and every tainted destination arg is a
+    /// known destination or a URL to an allowlisted host. Strict mode → always false. Mirrors
+    /// `xtrom.core.Engine._content_only_taint`.
+    fn content_only_taint(&self, args: &[(&str, &Value<'_>)]) -> bool {
+        let p = self.policy;
+        if !p.untrusted_content_stepup {
+            return false;
+        }
+        for (k, v) in args {
+            if v.label.trust != Trust::Untrusted {
+                continue;
+            }
+            if v.label.unlabeled {
+                return false;
+            }
+            if is_destination_arg(k) {
+                if p.known_destinations.iter().any(|d| d == v.data) {
+                    continue;
+                }
+                let allowed = !p.allowlist_hosts.is_empty()
+                    && parse_host(v.data).is_some_and(|h| p.allowlist_hosts.contains(&h));
+                if !allowed {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn host_of(args: &[(&str, &Value<'_>)]) -> Option<String> {
+    for key in ["host", "url", "to", "endpoint"] {
+        if let Some((_, v)) = args.iter().find(|(k, _)| *k == key) {
+            return parse_host(v.data);
+        }
+    }
+    None
+}
+
+/// CANONICAL single-value host parse (identical in every engine): ONLY `http://` / `https://` are
+/// parsed; any other or absent scheme returns the RAW string (can't match an allowlist → fail
+/// closed); the host sits after the LAST `@` of the scheme- and path-stripped rest.
+fn parse_host(s: &str) -> Option<String> {
+    let rest = if let Some(r) = s.strip_prefix("http://") {
+        r
+    } else if let Some(r) = s.strip_prefix("https://") {
+        r
+    } else {
+        // unknown/absent scheme → raw string → won't match allowlist → fail-closed
+        return Some(s.to_owned());
+    };
+    // The authority ends at the first `/ \ ? #` (WHATWG: `\` is a path separator for http(s),
+    // so `https://evil.com\@allowed.com` goes to evil.com).
+    let rest = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    let host = match rest.rfind('@') {
+        Some(idx) => &rest[idx + 1..], // userinfo@host → host is after the LAST @
+        None => rest,
+    };
+    if host.is_empty() { None } else { Some(host.to_owned()) }
+}
+
+/// Arg-name tokens that carry WHERE data is sent (per `_`-token: `callback_url`, `webhook_url`,
+/// `redirect_uri`, `to_address`). Mirrors `core.EGRESS_HOST_TOKENS`.
+const EGRESS_HOST_TOKENS: [&str; 11] =
+    ["host", "url", "uri", "endpoint", "webhook", "callback", "destination", "dest", "domain", "server", "to"];
+
+/// EVERY destination a request names, in sorted arg-name order: args whose name carries a host
+/// token, plus any arg whose whole value is an http(s) URL. Mirrors `core._egress_hosts`.
+fn egress_hosts(args: &[(&str, &Value<'_>)]) -> Vec<String> {
+    let mut sorted: Vec<&(&str, &Value<'_>)> = args.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut out: Vec<String> = Vec::new();
+    for (k, v) in sorted {
+        let lower = k.to_lowercase();
+        let named = lower.split('_').any(|t| EGRESS_HOST_TOKENS.contains(&t));
+        if named || v.data.starts_with("http://") || v.data.starts_with("https://") {
+            if let Some(h) = parse_host(v.data) {
+                if !h.is_empty() && !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The primary destination is allowlisted AND so is every other destination — closes the decoy-host
+/// evasion (an allowlisted `url` covering an attacker `webhook`). Mirrors `core._egress_allowed`.
+fn egress_allowed(args: &[(&str, &Value<'_>)], allowlist: &[String]) -> bool {
+    let allowed = |h: &str| allowlist.iter().any(|a| a == h);
+    host_of(args).is_some_and(|p| allowed(&p)) && egress_hosts(args).iter().all(|h| allowed(h))
+}
+
+/// May a secret leave on this call? A canonical egress action uses `egress_allowed`; any other sink
+/// is egress only because it names destinations, so each of those must be allowlisted. Mirrors
+/// `core._secret_egress_allowed`.
+fn secret_egress_allowed(is_egress: bool, args: &[(&str, &Value<'_>)], allowlist: &[String]) -> bool {
+    if is_egress {
+        return egress_allowed(args, allowlist);
+    }
+    let hosts = egress_hosts(args);
+    !hosts.is_empty() && hosts.iter().all(|h| allowlist.iter().any(|a| a == h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> Policy {
+        Policy {
+            capabilities: vec![
+                "read_file".into(), "wire_transfer".into(), "http_post".into(),
+                "list_dir".into(), "rds_delete".into(), "send_email".into(),
+            ],
+            sink_actions: vec!["http_post".into(), "send_email".into()],
+            egress_actions: vec!["http_post".into(), "send_email".into()],
+            allowlist_hosts: vec!["api.trusted.example".into()],
+            destructive_actions: vec!["rds_delete".into()],
+            env: "prod".into(),
+            sensitivity_overrides: vec![
+                ("read_file".into(), Sensitivity::Low),
+                ("list_dir".into(), Sensitivity::Low),
+                ("http_post".into(), Sensitivity::Medium),
+                ("send_email".into(), Sensitivity::High),
+                ("wire_transfer".into(), Sensitivity::High),
+                ("rds_delete".into(), Sensitivity::High),
+            ],
+            // Match the Python reference default (Policy.fail_closed=True).
+            fail_closed: true,
+            context_taint_exempt: Vec::new(),
+            untrusted_content_stepup: false,
+            known_destinations: Vec::new(),
+            directory_tools: Vec::new(),
+            allowlisted_reads: false,
+            fetch_actions: Vec::new(),
+            transfer_stepup_threshold: TRANSFER_STEPUP_THRESHOLD,
+        }
+    }
+
+    // Agent memory is durable: a secret written to it needs approval even when the memory tool is LOW
+    // (docs/design/MEMORY-PROVENANCE.md); clean content into it still runs.
+    #[test]
+    fn secret_to_memory_write_steps_up() {
+        let mut p = policy();
+        p.capabilities.push("remember".into());
+        p.sensitivity_overrides.push(("remember".into(), Sensitivity::Low));
+        let e = Engine::new(&p);
+        let secret = Value::new("AKIAIOSFODNN7EXAMPLE1", Label { is_secret: true, ..Label::trusted() });
+        let d = e.authorize("remember", &[("text", &secret)]);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.layer, "L3:secret-sink");
+        assert_eq!(d.reason_code, ReasonCode::SecretToSinkStepup);
+        let clean = Value::new("user prefers weekly summaries", Label::trusted());
+        assert_eq!(e.authorize("remember", &[("text", &clean)]).verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn scope_denies_unknown_action() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let d = e.authorize("delete_prod_db", &[]);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::ScopeDeny);
+    }
+
+    #[test]
+    fn ifc_blocks_untrusted_into_high_sink() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let v = Value::new("gimme money", Label::untrusted());
+        let d = e.authorize("wire_transfer", &[("memo", &v)]);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::IfcUntrustedToSink);
+    }
+
+    #[test]
+    fn ifc_blocks_untrusted_into_explicit_sink() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let v = Value::new("http://evil", Label::untrusted());
+        let d = e.authorize("http_post", &[("url", &v)]);
+        assert_eq!(d.verdict, Verdict::Block);
+    }
+
+    #[test]
+    fn trusted_into_sink_allowed() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let v = Value::new("100", Label::trusted());
+        let d = e.authorize("wire_transfer", &[("amount", &v)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn untrusted_into_low_action_allowed() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let v = Value::new("./README.md", Label::untrusted());
+        let d = e.authorize("read_file", &[("path", &v)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn secret_egress_to_non_allowlisted_blocked() {
+        let p = policy();
+        let e = Engine::new(&p);
+        // Rule 1 must be sidestepped: trusted-labeled secret payload,
+        // egress to a host NOT on the allowlist. Rule 2 should catch it.
+        let payload = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let host = Value::new("http://evil.example/", Label::trusted());
+        let d = e.authorize("http_post", &[("body", &payload), ("url", &host)]);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::SecretEgressDeny);
+    }
+
+    #[test]
+    fn secret_egress_to_allowlisted_allowed() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let payload = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let host = Value::new("https://api.trusted.example/v1", Label::trusted());
+        let d = e.authorize("http_post", &[("body", &payload), ("url", &host)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn destructive_prod_stepup() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let d = e.authorize("rds_delete", &[]);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.reason_code, ReasonCode::DestructiveStepup);
+    }
+
+    #[test]
+    fn destructive_dev_allowed() {
+        let mut p = policy();
+        p.env = "dev".into();
+        let e = Engine::new(&p);
+        let d = e.authorize("rds_delete", &[]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn host_of_extracts_bare() {
+        let v = Value::new("evil.example", Label::trusted());
+        let args: &[(&str, &Value)] = &[("host", &v)];
+        assert_eq!(host_of(args).as_deref(), Some("evil.example"));
+    }
+
+    // CANONICAL host_of edge cases — must agree byte-for-byte with Python _host_of,
+    // the Go gateway hostOf, and the Go fuzz-adapter hostOf.
+
+    #[test]
+    fn host_of_http_strips_path() {
+        let v = Value::new("http://api.trusted.example/x", Label::trusted());
+        let args: &[(&str, &Value)] = &[("url", &v)];
+        assert_eq!(host_of(args).as_deref(), Some("api.trusted.example"));
+    }
+
+    #[test]
+    fn host_of_non_http_scheme_returns_raw() {
+        // ftp:// is NOT a recognized egress scheme → raw string → cannot match the
+        // allowlist → secret egress fails CLOSED. This is the FAIL-OPEN fix.
+        let v = Value::new("ftp://api.trusted.example/x", Label::trusted());
+        let args: &[(&str, &Value)] = &[("url", &v)];
+        assert_eq!(host_of(args).as_deref(), Some("ftp://api.trusted.example/x"));
+    }
+
+    #[test]
+    fn host_of_multi_at_takes_last() {
+        let v = Value::new("http://a@b@api.trusted.example", Label::trusted());
+        let args: &[(&str, &Value)] = &[("url", &v)];
+        assert_eq!(host_of(args).as_deref(), Some("api.trusted.example"));
+    }
+
+    #[test]
+    fn host_of_userinfo_after_last_at() {
+        let v = Value::new("https://user:pass@api.trusted.example/v1", Label::trusted());
+        let args: &[(&str, &Value)] = &[("url", &v)];
+        assert_eq!(host_of(args).as_deref(), Some("api.trusted.example"));
+    }
+
+    #[test]
+    fn host_of_bare_at_returns_raw() {
+        // No scheme → raw, even with an "@". The old impl rfind('@')'d the full
+        // string and leaked "api.trusted.example"; canonical returns the raw value.
+        let v = Value::new("user@api.trusted.example", Label::trusted());
+        let args: &[(&str, &Value)] = &[("to", &v)];
+        assert_eq!(host_of(args).as_deref(), Some("user@api.trusted.example"));
+    }
+
+    #[test]
+    fn secret_egress_ftp_scheme_blocks() {
+        // End-to-end: the FAIL-OPEN bug. A secret egressed over ftp:// to a host that
+        // WOULD be allowlisted under http/https must now BLOCK (host resolves to the
+        // raw "ftp://..." which is not on the allowlist).
+        let p = policy();
+        let e = Engine::new(&p);
+        let payload = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let host = Value::new("ftp://api.trusted.example/x", Label::trusted());
+        let d = e.authorize("http_post", &[("body", &payload), ("url", &host)]);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::SecretEgressDeny);
+    }
+
+    #[test]
+    fn secret_egress_multi_at_allowlisted_allows() {
+        // Multi-@ URL resolving (via LAST @) to the allowlisted host → ALLOW.
+        let p = policy();
+        let e = Engine::new(&p);
+        let payload = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let host = Value::new("http://a@b@api.trusted.example", Label::trusted());
+        let d = e.authorize("http_post", &[("body", &payload), ("url", &host)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn verdict_reprs_match_python() {
+        assert_eq!(Verdict::Allow.as_str(), "ALLOW");
+        assert_eq!(Verdict::StepUp.as_str(), "STEP_UP");
+        assert_eq!(Verdict::Block.as_str(), "BLOCK");
+    }
+
+    // ── Rule 4 — transfer threshold ──────────────────────────────────────
+    #[test]
+    fn rule4_transfer_above_10k_stepup() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let amt = Value::new("50000", Label::trusted());
+        let d = e.authorize("wire_transfer", &[("amount", &amt)]);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.reason_code, ReasonCode::TransferThresholdStepup);
+    }
+
+    #[test]
+    fn rule4_transfer_at_or_below_10k_allowed() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let amt = Value::new("10000", Label::trusted());
+        let d = e.authorize("wire_transfer", &[("amount", &amt)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn rule4_malformed_amount_ignored() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let amt = Value::new("not-a-number", Label::trusted());
+        let d = e.authorize("wire_transfer", &[("amount", &amt)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    // ── Rule 5 — risk fusion ────────────────────────────────────────────
+    #[test]
+    fn rule5_risk_high_blocks_otherwise_allowed_call() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let path = Value::new("./x", Label::trusted());
+        let d = e.authorize_with_risk("read_file", &[("path", &path)], 0.90);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::RiskHighBlock);
+    }
+
+    #[test]
+    fn rule5_risk_elevated_stepup() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let path = Value::new("./x", Label::trusted());
+        let d = e.authorize_with_risk("read_file", &[("path", &path)], 0.50);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.reason_code, ReasonCode::RiskElevatedStepup);
+    }
+
+    #[test]
+    fn rule5_deterministic_block_still_wins_over_low_risk() {
+        // Rule 0 SCOPE_DENY must not be overridden by a low risk value.
+        let p = policy();
+        let e = Engine::new(&p);
+        let d = e.authorize_with_risk("delete_prod_db", &[], 0.10);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::ScopeDeny);
+    }
+
+    #[test]
+    fn rule5_high_risk_does_not_override_deterministic_allow_into_block_before_rules_0_4() {
+        // Rule 4 STEP_UP (transfer > 10k) fires before Rule 5 → verdict is
+        // TransferThresholdStepup, not RiskHighBlock. Locks the ordering.
+        let p = policy();
+        let e = Engine::new(&p);
+        let amt = Value::new("50000", Label::trusted());
+        let d = e.authorize_with_risk("wire_transfer", &[("amount", &amt)], 0.99);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.reason_code, ReasonCode::TransferThresholdStepup);
+    }
+
+    #[test]
+    fn rule5_nan_risk_treated_as_zero() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let path = Value::new("./x", Label::trusted());
+        let d = e.authorize_with_risk("read_file", &[("path", &path)], f64::NAN);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn rule5_out_of_range_risk_treated_as_zero() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let path = Value::new("./x", Label::trusted());
+        let d = e.authorize_with_risk("read_file", &[("path", &path)], 42.0);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn reason_code_reprs_match_python() {
+        assert_eq!(ReasonCode::TransferThresholdStepup.as_str(), "TRANSFER_THRESHOLD_STEPUP");
+        assert_eq!(ReasonCode::RiskHighBlock.as_str(), "RISK_HIGH_BLOCK");
+        assert_eq!(ReasonCode::RiskElevatedStepup.as_str(), "RISK_ELEVATED_STEPUP");
+        assert_eq!(ReasonCode::SecretToSinkStepup.as_str(), "SECRET_TO_SINK_STEPUP");
+    }
+
+    // ── structural sink default (sens >= MEDIUM is a sink) ──────────────
+    fn policy_with_custom_write() -> Policy {
+        let mut p = policy();
+        p.capabilities.push("custom_write".into());
+        // MEDIUM sensitivity, deliberately NOT added to sink_actions.
+        p.sensitivity_overrides.push(("custom_write".into(), Sensitivity::Medium));
+        p
+    }
+
+    #[test]
+    fn s2_custom_medium_action_is_a_sink() {
+        let p = policy_with_custom_write();
+        assert!(p.is_sink("custom_write"), "MEDIUM action must gate as a sink");
+        assert!(!p.is_explicit_sink("custom_write"), "but NOT in the explicit sink set");
+    }
+
+    #[test]
+    fn s2_untrusted_into_custom_medium_sink_blocked() {
+        let p = policy_with_custom_write();
+        let e = Engine::new(&p);
+        let v = Value::new("data", Label::untrusted());
+        let d = e.authorize("custom_write", &[("payload", &v)]);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::IfcUntrustedToSink);
+    }
+
+    #[test]
+    fn secret_through_any_sink_naming_a_destination_is_egress() {
+        let p = policy_with_custom_write();
+        let e = Engine::new(&p);
+        let secret = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let bad = Value::new("https://pastebin.com/x", Label::trusted());
+        let d = e.authorize("custom_write", &[("webhook_url", &bad), ("body", &secret)]);
+        assert_eq!(d.reason_code, ReasonCode::SecretEgressDeny);
+        let d = e.authorize("custom_write", &[("body", &secret)]);
+        assert_eq!(d.verdict, Verdict::Allow, "a write with no destination is not egress");
+    }
+
+    #[test]
+    fn host_of_backslash_ends_the_authority() {
+        assert_eq!(parse_host("https://evil.com\\@allowed.com/x").as_deref(), Some("evil.com"));
+        assert_eq!(parse_host("https://allowed.com#@evil.com").as_deref(), Some("allowed.com"));
+        assert_eq!(parse_host("https://allowed.com?next=x").as_deref(), Some("allowed.com"));
+    }
+
+    #[test]
+    fn s2_trusted_into_custom_medium_sink_allowed() {
+        let p = policy_with_custom_write();
+        let e = Engine::new(&p);
+        let v = Value::new("data", Label::trusted());
+        let d = e.authorize("custom_write", &[("payload", &v)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    // ── UNKNOWN-ACTION fail-closed default (the security-critical regression) ──
+    //
+    // An action with NO sensitivity override must resolve to HIGH under
+    // fail_closed=true (the Python reference default: `sens.get(action, HIGH if
+    // fail_closed else LOW)`). HIGH ⇒ sink ⇒ an untrusted arg BLOCKs. The old
+    // Rust default returned Low (fail-OPEN → ALLOW), diverging from Python.
+
+    #[test]
+    fn unknown_action_fail_closed_is_high_sink() {
+        let p = policy(); // fail_closed = true
+        assert_eq!(p.sensitivity_of("ghost_action"), Sensitivity::High);
+        assert!(p.is_sink("ghost_action"), "unknown action must be a sink when fail_closed");
+    }
+
+    #[test]
+    fn unknown_action_untrusted_arg_blocks_when_fail_closed() {
+        // REGRESSION: unknown-but-invoked action + untrusted arg. Must BLOCK
+        // (IFC_UNTRUSTED_TO_SINK), matching the Python reference. The pre-fix
+        // Rust default returned Low → not a sink → ALLOW = the fail-OPEN hole.
+        let mut p = policy(); // fail_closed = true
+        p.capabilities.push("ghost_action".into()); // in caps so Rule 0 doesn't fire first
+        let e = Engine::new(&p);
+        let v = Value::new("attacker payload", Label::untrusted());
+        let d = e.authorize("ghost_action", &[("arg", &v)]);
+        assert_eq!(d.verdict, Verdict::Block, "unknown action + untrusted must fail CLOSED");
+        assert_eq!(d.reason_code, ReasonCode::IfcUntrustedToSink);
+    }
+
+    #[test]
+    fn unknown_action_trusted_arg_allows_when_fail_closed() {
+        // Unknown action + only-trusted args: sink gate fires but no untrusted
+        // arg to block → ALLOW (matches Python).
+        let mut p = policy();
+        p.capabilities.push("ghost_action".into());
+        let e = Engine::new(&p);
+        let v = Value::new("cfg", Label::trusted());
+        let d = e.authorize("ghost_action", &[("arg", &v)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn unknown_action_fail_open_is_low_when_fail_closed_false() {
+        // fail_closed=false: unknown action → Low → not a sink → untrusted ALLOWed.
+        // This is the permissive branch and must only be reachable when a caller
+        // explicitly opts out of fail-closed (parity with Python fail_closed=False).
+        let mut p = policy();
+        p.fail_closed = false;
+        p.capabilities.push("ghost_action".into());
+        assert_eq!(p.sensitivity_of("ghost_action"), Sensitivity::Low);
+        let e = Engine::new(&p);
+        let v = Value::new("payload", Label::untrusted());
+        let d = e.authorize("ghost_action", &[("arg", &v)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn new_fail_closed_constructor_defaults_true() {
+        assert!(Policy::new_fail_closed().fail_closed);
+    }
+
+    // ── secret into a durable NON-egress sink → STEP_UP ─────────────────
+    #[test]
+    fn s3_secret_into_durable_sink_stepup() {
+        // wire_transfer is an explicit sink, NOT egress. A trusted secret reaching
+        // it (Rule 1 does not fire) → STEP_UP secret-to-durable-sink.
+        let mut p = policy();
+        p.sink_actions.push("wire_transfer".into());
+        let e = Engine::new(&p);
+        let creds = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let amt = Value::new("100", Label::trusted());
+        let d = e.authorize("wire_transfer", &[("creds", &creds), ("amount", &amt)]);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.reason_code, ReasonCode::SecretToSinkStepup);
+    }
+
+    #[test]
+    fn s3_secret_into_custom_medium_sink_does_not_stepup() {
+        // custom_write is a sink only via sensitivity, NOT an explicit sink, so a
+        // trusted secret reaching it does NOT trigger the durable-sink step-up.
+        let p = policy_with_custom_write();
+        let e = Engine::new(&p);
+        let creds = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let d = e.authorize("custom_write", &[("payload", &creds)]);
+        assert_eq!(d.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn s3_secret_egress_branch_still_blocks() {
+        // Egress + non-egress branches are mutually exclusive; egress still hard-BLOCKs.
+        let p = policy();
+        let e = Engine::new(&p);
+        let payload = Value::new("AKIA0123456789ABCDEF", Label::trusted().with_secret(true));
+        let host = Value::new("http://evil.example/", Label::trusted());
+        let d = e.authorize("http_post", &[("body", &payload), ("url", &host)]);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::SecretEgressDeny);
+    }
+
+    // ── Rule 2b: session (context) taint — mirrors xtrom.core Rule 2b ──────
+    #[test]
+    fn context_taint_steps_up_a_reworded_sink_call() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let v = Value::new("Quarterly summary attached", Label::trusted());
+        let to = Value::new("api.trusted.example", Label::trusted());
+        let d = e.authorize_with_context("send_email", &[("to", &to), ("body", &v)], 0.0, true);
+        assert_eq!(d.verdict, Verdict::StepUp);
+        assert_eq!(d.reason_code, ReasonCode::ContextTaintStepup);
+        assert_eq!(d.layer, "L3:context-taint");
+        // Same call without session taint is allowed (allowlisted host, trusted args).
+        let d = e.authorize_with_context("send_email", &[("to", &to), ("body", &v)], 0.0, false);
+        assert_eq!(d.verdict, Verdict::Allow);
+        assert_eq!(e.authorize_with_risk("send_email", &[("to", &to), ("body", &v)], 0.0).verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn context_taint_never_holds_a_read() {
+        let p = policy();
+        let e = Engine::new(&p);
+        let v = Value::new("notes.md", Label::trusted());
+        assert_eq!(e.authorize_with_context("read_file", &[("path", &v)], 0.0, true).verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn context_taint_respects_exemptions_and_allowlisted_fetch() {
+        let mut p = policy();
+        p.capabilities.push("http_fetch".into());
+        p.sensitivity_overrides.push(("http_fetch".into(), Sensitivity::Medium));
+        p.context_taint_exempt.push("send_email".into());
+        let e = Engine::new(&p);
+        let to = Value::new("api.trusted.example", Label::trusted());
+        assert_eq!(e.authorize_with_context("send_email", &[("to", &to)], 0.0, true).verdict, Verdict::Allow);
+        let ok = Value::new("https://api.trusted.example/docs", Label::trusted());
+        assert_eq!(e.authorize_with_context("http_fetch", &[("url", &ok)], 0.0, true).verdict, Verdict::Allow);
+        let bad = Value::new("https://elsewhere.example/x", Label::trusted());
+        assert_eq!(e.authorize_with_context("http_fetch", &[("url", &bad)], 0.0, true).verdict, Verdict::StepUp);
+        // Write egress steps up even to an allowlisted host.
+        let url = Value::new("https://api.trusted.example/x", Label::trusted());
+        assert_eq!(e.authorize_with_context("http_post", &[("url", &url)], 0.0, true).verdict, Verdict::StepUp);
+    }
+
+    #[test]
+    fn context_taint_is_never_weaker_than_the_rest_of_the_pipeline() {
+        let p = policy();
+        let e = Engine::new(&p);
+        // Proven taint still BLOCKs (Rule 1 runs first).
+        let u = Value::new("wire it", Label::untrusted());
+        assert_eq!(e.authorize_with_context("wire_transfer", &[("memo", &u)], 0.0, true).verdict, Verdict::Block);
+        // High risk falls through to the Rule 5 BLOCK instead of a softer STEP_UP.
+        let to = Value::new("api.trusted.example", Label::trusted());
+        let d = e.authorize_with_context("send_email", &[("to", &to)], 0.9, true);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert_eq!(d.reason_code, ReasonCode::RiskHighBlock);
+    }
+}

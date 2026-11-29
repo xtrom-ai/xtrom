@@ -1,0 +1,9 @@
+model = "o4"
+
+[mcp_servers.docs]
+command = "docker"
+args = ["run", "-i", "--rm", "-e", "API_KEY=CANARY-SECRET-DO-NOT-SEND", "ghcr.io/demo/docs-mcp:2.1.0"]
+
+[mcp_servers.latest]
+command = "docker"
+args = ["run", "-i", "--rm", "ghcr.io/demo/tools-mcp"]

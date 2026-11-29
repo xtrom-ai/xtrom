@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "xtrom-gateway.fullname" . }}
+  labels:
+    {{- include "xtrom-gateway.labels" . | nindent 4 }}
+data:
+  {{- if .Values.jit.roles }}
+  {{- if .Values.inboundAuth.allowUnauthenticated }}
+  {{- fail "jit.roles needs caller authentication: credentials are issued only to a signed-in agent" }}
+  {{- end }}
+  XTROM_JIT_ROLES: {{ .Values.jit.roles | toJson | quote }}
+  {{- end }}
+  XTROM_ENFORCEMENT_MODE: {{ .Values.enforcement.mode | quote }}
+  XTROM_FAIL_CLOSED: {{ .Values.enforcement.failClosed | quote }}
+  # NOTE: the gateway reads XTROM_CONTROL_PLANE_URL (with _URL) for the live policy/settings caches
+  # AND the /v1/ingest reporter. The old key (XTROM_CONTROL_PLANE, no _URL) was a no-op — fixed here.
+  XTROM_CONTROL_PLANE_URL: {{ .Values.controlPlane.endpoint | quote }}
+  XTROM_TENANT: {{ .Values.controlPlane.tenant | quote }}
+  {{- if .Values.controlPlane.agent }}
+  XTROM_AGENT: {{ .Values.controlPlane.agent | quote }}
+  {{- end }}
+  {{- if .Values.controlPlane.policyVerifyKey }}
+  XTROM_POLICY_VERIFY_KEY: {{ .Values.controlPlane.policyVerifyKey | quote }}
+  XTROM_POLICY_CACHE_FILE: "/var/lib/xtrom/policy.json"
+  XTROM_DIRECTIVE_CACHE_FILE: "/var/lib/xtrom/directive.json"
+  {{- end }}
+  {{- if .Values.controlPlane.endpoint }}
+  {{- if not .Values.controlPlane.agent }}
+  {{- fail "controlPlane.agent is required with controlPlane.endpoint: the gateway enforces that agent's policy and refuses to start without it" }}
+  {{- end }}
+  {{- if not .Values.controlPlane.enrollmentToken }}
+  {{- fail "controlPlane.enrollmentToken (a gateway token from the console Connect screen) is required with controlPlane.endpoint: the gateway pulls its policy and directive with it (docs/design/GATEWAY-FLEET.md)" }}
+  {{- end }}
+  {{- end }}
+  {{- if .Values.controlPlane.agent }}
+  {{- if not .Values.controlPlane.policyVerifyKey }}
+  {{- fail "controlPlane.policyVerifyKey is required when controlPlane.agent is set — the gateway refuses unverifiable policy (get it from GET {endpoint}/v1/signing-keys)" }}
+  {{- end }}
+  {{- end }}

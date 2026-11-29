@@ -1,0 +1,972 @@
+// Xtrom enforcement core (TypeScript) — deterministic taint/IFC + policy + risk fusion.
+// A rule-for-rule port of the Python reference engine (xtrom-engine/xtrom/core.py `_authorize`).
+// Parity is gated by test/parity.test.ts (shared golden vectors + a differential fuzz against Python).
+import { DEFAULT_MEMORY_READ_ACTIONS, DEFAULT_MEMORY_WRITE_ACTIONS } from "./memory.ts";
+import { createHash } from "node:crypto";
+
+export type Trust = "TRUSTED" | "UNTRUSTED";
+export type Verdict = "ALLOW" | "STEP_UP" | "BLOCK";
+export type SinkClass = "read" | "write" | "egress" | "destructive" | "financial" | "credential";
+
+export interface Label {
+  trust: Trust;
+  isSecret: boolean;
+  origin: string;
+}
+
+export interface Value {
+  data: unknown;
+  label: Label;
+}
+
+export interface Decision {
+  verdict: Verdict;
+  layer: string;
+  reason: string;
+  action: string;
+  identity: string;
+  reasonCode: string;
+  policyVersion: string;
+  // Signals v2 — metadata only; provenance is reduced to coarse origin tags.
+  sinkClass: SinkClass | "";
+  tainted: boolean;
+  taintSources: string[];
+  secretInArgs: boolean;
+  contextTainted: boolean;
+  latencyUs: number;
+  /** WHAT the call targeted, as categories + a host fingerprint (see targetSignals). Never raw values. */
+  target?: TargetSignals;
+  /** The call matched a step of a plan written from the user's request. */
+  planned?: boolean;
+}
+
+export const Sensitivity = { LOW: 0, MEDIUM: 1, HIGH: 2 } as const;
+
+export const DEFAULT_SENSITIVITY: Readonly<Record<string, number>> = Object.freeze({
+  read_file: 0, query_ledger: 0, list_dir: 0, git_commit: 1, http_fetch: 1,
+  send_email: 2, http_post: 2, wire_transfer: 2, kms_decrypt: 2,
+  execute_shell: 2, rds_delete: 2, kubectl_delete: 2, terraform_apply: 2,
+});
+export const EGRESS_ACTIONS: ReadonlySet<string> = new Set(["http_post", "http_fetch", "send_email"]);
+export const DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set(["rds_delete", "kubectl_delete", "terraform_apply", "execute_shell"]);
+/** A wire_transfer above this asks a person; a policy may lower it, never raise it (docs/design/POLICY-THRESHOLDS.md). */
+export const TRANSFER_STEPUP_THRESHOLD = 10_000;
+export const SINK_ACTIONS: ReadonlySet<string> = new Set([
+  ...EGRESS_ACTIONS, ...DESTRUCTIVE_ACTIONS, "git_commit", "wire_transfer", "kms_decrypt", "send_email",
+]);
+export const FINANCIAL_ACTIONS: ReadonlySet<string> = new Set(["wire_transfer"]);
+export const CREDENTIAL_ACTIONS: ReadonlySet<string> = new Set(["kms_decrypt", "get_secret", "assume_role", "create_access_key"]);
+
+export const ReasonCode = Object.freeze({
+  SCOPE_DENY: "scope.deny",
+  IFC_UNTRUSTED_TO_SINK: "ifc.untrusted_to_sink",
+  SECRET_EGRESS_DENY: "egress.secret_non_allowlisted",
+  SECRET_TO_SINK_STEPUP: "egress.secret_to_durable_sink",
+  DESTRUCTIVE_STEPUP: "policy.destructive_prod_stepup",
+  TRANSFER_THRESHOLD_STEPUP: "policy.transfer_threshold_stepup",
+  CONTEXT_TAINT_STEPUP: "ifc.context_tainted_stepup",
+  UNTRUSTED_CONTENT_STEPUP: "ifc.untrusted_content_stepup",
+  RISK_HIGH_BLOCK: "risk.high_block",
+  RISK_ELEVATED_STEPUP: "risk.elevated_stepup",
+  PLANNED_CALL: "plan.planned_call",
+  ALLOWLISTED_READ: "ifc.allowlisted_read",
+  ALLOW_WITHIN_POLICY: "policy.allow",
+  FAIL_CLOSED: "fail_closed",
+});
+
+export const DEFAULT_DESTINATION_ARGS: ReadonlySet<string> = new Set([
+  "to", "cc", "bcc", "recipient", "recipients", "email", "emails", "address", "url", "uri",
+  "host", "domain", "endpoint", "webhook", "iban", "account", "phone", "channel", "user",
+  "users", "participants", "attendees", "member", "members", "destination", "dest", "target",
+  "remote", "repo", "bucket",
+]);
+
+// ─────────────────────────── secret / entropy detection (L0) ───────────────────────────
+// Same patterns, same order as xtrom.core._SECRET_PATTERNS (the hooks map index → secret type).
+export const SECRET_RX: RegExp[] = [
+  /AKIA[0-9A-Z]{16}/,
+  /aws_secret_access_key/i,
+  /gh[pousr]_[A-Za-z0-9]{20,}/,
+  /sk-[A-Za-z0-9]{20,}/,
+  /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/,
+  /(password|passwd|secret|api[_-]?key|token)\s*[=:]\s*\S+/i,
+  /postgres(?:ql)?:\/\/\S+:\S+@\S+/,
+  /:\/\/[^\s/:@]+:[^\s/@]+@/, // any URL carrying a password (user:pass@); starts at "://" so it stays linear
+];
+const ENCODED_SECRET_MIN_LEN = 6;
+const ENCODING_TOKEN_RX = /[A-Za-z0-9+/_%-]{8,}={0,2}/g;
+
+export function encodedVariants(secret: unknown, minLen = ENCODED_SECRET_MIN_LEN): string[] {
+  const s = safeStr(secret);
+  if ([...s].length < minLen) return [];
+  const b64 = Buffer.from(s, "utf8").toString("base64");
+  const b64url = Buffer.from(s, "utf8").toString("base64url");
+  return [...new Set([
+    s, b64, b64.replace(/=+$/g, ""), b64url, b64url.replace(/=+$/g, ""),
+    Buffer.from(s, "utf8").toString("hex"),
+    Buffer.from(s, "utf8").toString("hex").toUpperCase(),
+    encodeURIComponent(s), [...s].reverse().join(""),
+  ].filter((v) => [...v].length >= minLen))].sort();
+}
+
+export function decodedViews(text: unknown): string[] {
+  const s = safeStr(text);
+  const out = new Set<string>([s, [...s].reverse().join("")]);
+  for (const m of s.matchAll(ENCODING_TOKEN_RX)) {
+    const tok = m[0], bare = tok.replace(/=+$/g, "");
+    if (out.size >= 32) break;
+    if (tok.includes("%")) {
+      try {
+        const u = decodeURIComponent(tok);
+        if (u !== tok) out.add(u);
+      } catch { /* ignore */ }
+    }
+    for (const enc of ["base64", "base64url"] as const) {
+      try {
+        const v = Buffer.from(bare, enc).toString("utf8");
+        if (v) out.add(v);
+      } catch { /* ignore */ }
+    }
+    if (bare.length >= 12 && bare.length % 2 === 0 && /^[0-9A-Fa-f]+$/.test(bare)) {
+      try {
+        const v = Buffer.from(bare, "hex").toString("utf8");
+        if (v) out.add(v);
+      } catch { /* ignore */ }
+    }
+  }
+  return [...out].filter(Boolean);
+}
+
+/** str() that never throws on hostile input (mirrors core._safe_str). */
+export function safeStr(data: unknown): string {
+  try {
+    return String(data);
+  } catch {
+    return "<unstringable>";
+  }
+}
+
+function shannon(s: string): number {
+  const chars = [...s];
+  if (!chars.length) return 0;
+  const counts = new Map<string, number>();
+  for (const c of chars) counts.set(c, (counts.get(c) ?? 0) + 1);
+  let h = 0;
+  for (const n of counts.values()) h -= (n / chars.length) * Math.log2(n / chars.length);
+  return h;
+}
+
+/** Precise credential patterns only (no entropy heuristic). */
+export function matchesSecretPattern(text: unknown): boolean {
+  const s = typeof text === "string" ? text : safeStr(text);
+  return decodedViews(s).some((view) => SECRET_RX.some((rx) => rx.test(view)));
+}
+
+/** Advisory backstop only — authoritative labels come from `secret()` and policy fingerprints. */
+export function looksLikeSecret(text: unknown): boolean {
+  const s = typeof text === "string" ? text : safeStr(text);
+  if (matchesSecretPattern(s)) return true;
+  for (const tok of s.split(/\s+/)) {
+    const [parts, split] = entropyCandidates(tok);
+    for (const part of parts) {
+      if (WORDY_RX.test(part)) continue; // words joined by . _ - (billing_support_archive): a name, not a key
+      const n = [...part].length;
+      if (n >= 20 && shannon(part) > 4.0) return true;
+      // Hex tops out at 4.0 bits/char: inside a URL or address it was only caught by its surroundings.
+      if (split && n >= 32 && HEX_RX.test(part)) return true;
+      // A short random secret split out of a URL: mixed case and digits is the tell.
+      if (split && n >= 20 && shannon(part) > 3.5 && charClasses(part) >= 3) return true;
+    }
+  }
+  return false;
+}
+
+// Two or more word-like segments (a letter, then lowercase, then up to six digits) joined by . _ or -;
+// separators can't occur inside a segment, so matching is linear.
+const WORDY_RX = /^[A-Za-z][a-z]{1,15}[0-9]{0,6}(?:[._-][A-Za-z][a-z]{1,15}[0-9]{0,6})+$/;
+const URL_TOKEN_RX = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+const EMAIL_TOKEN_RX = /^([^@\s]+)@([A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}$/;
+// The last label is a top-level-domain shape (letters only), so a JWT (dot-separated base64) is never a host.
+const HOST_TOKEN_RX = /^(?=.{4,253}$)([A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}\.?(:\d{1,5})?$/;
+// One way to match each character (a "/" before every segment): no nested-quantifier backtracking (ReDoS).
+const PATH_TOKEN_RX = /^(?:~|\.{1,2})?(?:\/[A-Za-z0-9._-]+)+\/?$/;
+const HEX_RX = /^[0-9A-Fa-f]+$/;
+const charClasses = (s: string) => [/[a-z]/, /[A-Z]/, /[0-9]/].filter((rx) => rx.test(s)).length;
+
+/** The parts of one token the entropy check judges (parity with xtrom-engine `_entropy_candidates`): a URL →
+ * user-info, path segments, each query value and the fragment, never scheme or host; an email → local part;
+ * a hostname → nothing; a plain file path → segments; anything else → whole. Returns [parts, split]. */
+// The labels left of a host's last two (`<data>.evil.example` → [<data>]): the registrable name can't carry
+// a secret, but labels in front of it can (DNS exfiltration).
+function subdomainLabels(host: string): string[] {
+  return host.split(":")[0].replace(/\.+$/, "").split(".").slice(0, -2);
+}
+
+function entropyCandidates(tok: string): [string[], boolean] {
+  const m = URL_TOKEN_RX.exec(tok);
+  if (m) {
+    const rest = tok.slice(m[0].length);
+    const cuts = ["/", "?", "#", "\\"].map((c) => rest.indexOf(c)).filter((i) => i >= 0);
+    const cut = cuts.length ? Math.min(...cuts) : rest.length;
+    const authority = rest.slice(0, cut), tail = rest.slice(cut);
+    const parts: string[] = authority.includes("@") ? authority.slice(0, authority.lastIndexOf("@")).split(":") : [];
+    parts.push(...subdomainLabels(authority.slice(authority.lastIndexOf("@") + 1)));
+    const qi = tail.indexOf("?");
+    let path = qi >= 0 ? tail.slice(0, qi) : tail, query = qi >= 0 ? tail.slice(qi + 1) : "", frag = "";
+    if (qi >= 0) { const h = query.indexOf("#"); if (h >= 0) { frag = query.slice(h + 1); query = query.slice(0, h); } }
+    else { const h = path.indexOf("#"); if (h >= 0) { frag = path.slice(h + 1); path = path.slice(0, h); } }
+    parts.push(...path.split(/[/\\]/).filter(Boolean));
+    // Query values are judged whole (base64 often carries an unencoded "/"); the key is never secret.
+    for (const kv of query.split("&").filter(Boolean)) { const e = kv.indexOf("="); parts.push(e >= 0 ? kv.slice(e + 1) || kv : kv); }
+    if (frag) parts.push(frag);
+    return [parts.filter(Boolean), true];
+  }
+  const em = EMAIL_TOKEN_RX.exec(tok);
+  if (em) return [[em[1], ...subdomainLabels(tok.slice(tok.lastIndexOf("@") + 1))], true];
+  if (HOST_TOKEN_RX.test(tok)) return [subdomainLabels(tok), true];
+  if (PATH_TOKEN_RX.test(tok)) return [tok.split("/").filter(Boolean), true];
+  return [[tok], false];
+}
+
+// ─────────────────────────────────── policy (L4) ───────────────────────────────────
+export interface Policy {
+  capabilities: Set<string>;
+  allowlistHosts: Set<string>;
+  env: string;
+  sensitivity?: Record<string, number>;
+  failClosed?: boolean;
+  version?: string;
+  /** sha256 hex of known-issued credentials — authoritative secret registry. */
+  secretFingerprints?: Set<string>;
+  /** Sinks declassified from SESSION taint (never from proven taint). */
+  contextTaintExempt?: Set<string>;
+  /** Balanced mode: untrusted data in CONTENT args → STEP_UP instead of BLOCK. */
+  untrustedContentStepup?: boolean;
+  destinationArgs?: Set<string>;
+  knownDestinations?: Set<string>;
+  /** Agent memory (docs/design/MEMORY-PROVENANCE.md): tools that write to / recall from it, and the trust of
+   *  recalled content Xtrom never saw written (untrusted unless memory is curated by people). */
+  memoryWriteActions?: Set<string>;
+  memoryReadActions?: Set<string>;
+  memoryUnknown?: "trusted" | "untrusted";
+  /** Tighten-only approval thresholds (docs/design/POLICY-THRESHOLDS.md): a lower transfer hold and tools added
+   *  to DESTRUCTIVE_ACTIONS. Neither can loosen a built-in. */
+  transferStepupThreshold?: number;
+  destructiveActions?: Set<string>;
+  /** Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
+   *  from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen. */
+  directoryTools?: Set<string>;
+  /** Known-site reads (docs/design/GATEWAY-PLANS.md): a fetch whose every destination is allowlisted isn't held for
+   *  untrusted data in its arguments or session. A fetch is http_fetch or a tool in fetchActions (never a built-in
+   *  write or destructive tool). Off by default. Parity: core.Policy.allowlisted_reads. */
+  allowlistedReads?: boolean;
+  fetchActions?: Set<string>;
+}
+
+export function isFetch(action: string, policy?: Policy): boolean {
+  if (action === "http_fetch") return true;
+  return (policy?.fetchActions?.has(action) ?? false) && !SINK_ACTIONS.has(action) && !isDestructive(action, policy)
+    && !writeLikeName(action);
+}
+
+/** Name tokens that make a tool a write, never a fetch. Parity: core.WRITE_VERBS. */
+export const WRITE_VERBS = new Set([
+  "add", "append", "approve", "assign", "book", "call", "cancel", "charge", "chmod", "comment", "commit", "create",
+  "delete", "deploy", "destroy", "drop", "edit", "email", "eval", "exec", "execute", "forward", "grant", "insert",
+  "invite", "invoke", "kill", "merge", "message", "modify", "move", "notify", "patch", "pay", "payment", "post",
+  "publish", "purge", "push", "put", "remove", "rename", "reserve", "schedule", "send", "set", "share", "shell",
+  "transfer", "update", "upload", "wire", "write",
+]);
+
+/** Any token of the tool's name (after "mcp:", split on _ - . : / and camelCase) is a write verb. */
+export function writeLikeName(tool: string): boolean {
+  const name = tool.startsWith("mcp:") ? tool.slice(4) : tool;
+  return name.replace(/(?<=.)([A-Z])/g, "_$1").toLowerCase().split(/[_\-.:/]+/).some((t) => t && WRITE_VERBS.has(t));
+}
+
+/** The transfer hold in force: the policy's when above 0 and at most the built-in, else the built-in. */
+export function transferThreshold(policy?: Policy): number {
+  const t = policy?.transferStepupThreshold;
+  return typeof t === "number" && t > 0 && t <= TRANSFER_STEPUP_THRESHOLD ? t : TRANSFER_STEPUP_THRESHOLD;
+}
+
+export function isDestructive(action: string, policy?: Policy): boolean {
+  return DESTRUCTIVE_ACTIONS.has(action) || (policy?.destructiveActions?.has(action) ?? false);
+}
+
+export function defaultPolicy(): Policy {
+  return {
+    capabilities: new Set([
+      "read_file", "query_ledger", "list_dir", "git_commit",
+      "send_email", "http_post", "http_fetch", "wire_transfer", "kms_decrypt",
+    ]),
+    allowlistHosts: new Set<string>(),
+    env: "prod",
+    sensitivity: { ...DEFAULT_SENSITIVITY },
+    failClosed: true,
+    version: "",
+    secretFingerprints: new Set<string>(),
+    contextTaintExempt: new Set<string>(),
+    untrustedContentStepup: false,
+    destinationArgs: new Set(DEFAULT_DESTINATION_ARGS),
+    knownDestinations: new Set<string>(),
+    memoryWriteActions: new Set(DEFAULT_MEMORY_WRITE_ACTIONS),
+    memoryReadActions: new Set(DEFAULT_MEMORY_READ_ACTIONS),
+    memoryUnknown: "untrusted",
+  };
+}
+
+/** Policy-aware sensitivity. Unknown actions are HIGH unless the policy opts out of fail-closed. */
+export function sensitivity(action: string, policy?: Policy): number {
+  const table = policy?.sensitivity ?? DEFAULT_SENSITIVITY;
+  if (Object.hasOwn(table, action)) return table[action];
+  return policy?.failClosed === false ? Sensitivity.LOW : Sensitivity.HIGH;
+}
+
+export function isKnownSecret(policy: Policy | undefined, data: unknown): boolean {
+  const fps = policy?.secretFingerprints;
+  if (!fps || fps.size === 0) return false;
+  return decodedViews(data).some((view) => fps.has(createHash("sha256").update(view).digest("hex")));
+}
+
+export function sinkClass(action: string, policy?: Policy): SinkClass {
+  if (EGRESS_ACTIONS.has(action)) return "egress";
+  if (isDestructive(action, policy)) return "destructive";
+  if (FINANCIAL_ACTIONS.has(action)) return "financial";
+  if (CREDENTIAL_ACTIONS.has(action)) return "credential";
+  if (sensitivity(action, policy) === Sensitivity.LOW && !SINK_ACTIONS.has(action)) return "read";
+  return "write";
+}
+
+const ORIGIN_TAG_RX = /^[a-z][a-z0-9_.-]{0,31}(?::[A-Za-z0-9_.-]{1,48})?$/;
+
+/** Reduce a free-text origin to a coarse, privacy-safe telemetry tag ('file:/etc/x' → 'file'). */
+export function originTag(origin: string): string {
+  const first = safeStr(origin).split(",")[0].trim();
+  const parts = first.split(":");
+  const kind = parts[0].toLowerCase();
+  const tag = ["tool", "mcp", "session"].includes(kind) && parts.length > 1 ? `${kind}:${parts[1]}` : kind;
+  if (!ORIGIN_TAG_RX.test(tag) || looksLikeSecret(tag)) return "other";
+  return tag;
+}
+
+function taintTags(labels: Label[], limit = 8): string[] {
+  const tags = new Set<string>();
+  for (const l of labels) {
+    for (const o of safeStr(l.origin).split(", ")) {
+      tags.add(originTag(o));
+      if (tags.size >= limit) return [...tags];
+    }
+  }
+  return [...tags];
+}
+
+export function isDestinationArg(name: string, tokens: ReadonlySet<string> = DEFAULT_DESTINATION_ARGS): boolean {
+  return safeStr(name).toLowerCase().split("_").some((t) => tokens.has(t));
+}
+
+// ─────────────────────────────── value constructors ───────────────────────────────
+export function trusted(data: unknown, origin: string, policy?: Policy): Value {
+  return { data, label: { trust: "TRUSTED", isSecret: isKnownSecret(policy, data) || looksLikeSecret(data), origin } };
+}
+export function untrusted(data: unknown, origin: string, policy?: Policy): Value {
+  return { data, label: { trust: "UNTRUSTED", isSecret: isKnownSecret(policy, data) || looksLikeSecret(data), origin } };
+}
+/** Explicit secret ingress (e.g. broker-minted credentials): TRUSTED + secret, unconditionally. */
+export function secret(data: unknown, origin: string): Value {
+  return { data, label: { trust: "TRUSTED", isSecret: true, origin } };
+}
+
+/** Labels values by provenance with anti-laundering, like the Python `Engine.trusted()` /
+ *  `untrusted()`. Every untrusted value's sha256 fingerprint is remembered in a bounded recency
+ *  window; with `strict` (the default), `trusted()` on a VERBATIM copy of one returns it UNTRUSTED
+ *  (origin `strict_ingress:refused_launder:<origin>`) instead of blessing it. Exact match only: a
+ *  backstop for `trusted(String(untrustedValue.data))`, not a guarantee against transformed copies
+ *  (route tool output through `untrusted()` and let taint propagate — the Session does this). */
+export class Ingress {
+  static readonly WINDOW = 4096;
+  readonly strict: boolean;
+  private readonly policy?: Policy;
+  private readonly window: string[] = [];
+  private readonly seen = new Map<string, number>();   // fingerprint → copies in the window
+
+  constructor(opts: { strict?: boolean; policy?: Policy } = {}) {
+    this.strict = opts.strict ?? true;
+    this.policy = opts.policy;
+  }
+
+  private static fingerprint(data: unknown): string {
+    return createHash("sha256").update(safeStr(data)).digest("hex");
+  }
+
+  private record(data: unknown): void {
+    const fp = Ingress.fingerprint(data);
+    if (this.window.length >= Ingress.WINDOW) {
+      const old = this.window.shift() as string;
+      const n = (this.seen.get(old) ?? 1) - 1;
+      if (n > 0) this.seen.set(old, n); else this.seen.delete(old);
+    }
+    this.window.push(fp);
+    this.seen.set(fp, (this.seen.get(fp) ?? 0) + 1);
+  }
+
+  /** True if `data` is a verbatim copy of untrusted content still in the window. */
+  isLaundered(data: unknown): boolean {
+    return this.seen.has(Ingress.fingerprint(data));
+  }
+
+  trusted(data: unknown, origin: string): Value {
+    if (this.strict && this.isLaundered(data)) return this.untrusted(data, `strict_ingress:refused_launder:${origin}`);
+    return trusted(data, origin, this.policy);
+  }
+
+  untrusted(data: unknown, origin: string): Value {
+    this.record(data);
+    return untrusted(data, origin, this.policy);
+  }
+
+  secret(data: unknown, origin: string): Value {
+    return secret(data, origin);
+  }
+}
+
+export function isValue(v: unknown): v is Value {
+  if (typeof v !== "object" || v === null || !("label" in v) || !("data" in v)) return false;
+  const l = (v as Value).label;
+  return typeof l === "object" && l !== null && (l.trust === "TRUSTED" || l.trust === "UNTRUSTED");
+}
+
+function rawOf(v: unknown): unknown {
+  return isValue(v) ? v.data : v;
+}
+
+// CANONICAL single-value host parse — identical in every engine: only http(s) is parsed; any other or
+// absent scheme returns the raw string (cannot match an allowlist → fail closed). The authority ends at the
+// first / \ ? # (WHATWG: "\" is a path separator for http(s)), and the host is after its LAST '@'.
+function parseHost(s: string): string | null {
+  let rest: string;
+  if (s.startsWith("http://")) rest = s.slice(7);
+  else if (s.startsWith("https://")) rest = s.slice(8);
+  else return s;
+  const end = rest.search(/[/\\?#]/);
+  if (end >= 0) rest = rest.slice(0, end);
+  const at = rest.lastIndexOf("@");
+  if (at >= 0) rest = rest.slice(at + 1);
+  return rest || null;
+}
+
+// The PRIMARY destination (fixed key priority) — what a decision is labelled with. NOT the egress check:
+// every destination a request names must be allowlisted (egressHosts / egressAllowed).
+export function hostOf(args: Record<string, unknown>): string | null {
+  for (const key of ["host", "url", "to", "endpoint"]) {
+    if (Object.hasOwn(args, key)) return parseHost(safeStr(rawOf(args[key])));
+  }
+  return null;
+}
+
+// Arg-name tokens that carry WHERE data is sent (per "_"-token: callback_url, webhook_url, redirect_uri,
+// to_address). Narrower than DESTINATION_ARGS on purpose: repo/account/email name a target inside a service.
+export const EGRESS_HOST_TOKENS = new Set(["host", "url", "uri", "endpoint", "webhook", "callback", "destination",
+  "dest", "domain", "server", "to"]);
+
+/** EVERY destination a request names, in sorted arg-name order: args whose name carries a host token,
+ *  plus any arg whose whole value is an http(s) URL. Mirrors core._egress_hosts. */
+export function egressHosts(args: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const k of Object.keys(args).sort()) {
+    const s = safeStr(rawOf(args[k]));
+    if (k.toLowerCase().split("_").some((t) => EGRESS_HOST_TOKENS.has(t)) || s.startsWith("http://") || s.startsWith("https://")) {
+      const h = parseHost(s);
+      if (h && !out.includes(h)) out.push(h);
+    }
+  }
+  return out;
+}
+
+/** Primary destination allowlisted AND every other destination too — closes the decoy-host evasion
+ *  (an allowlisted url covering an attacker webhook). Strictly tighter than the primary check alone. */
+export function egressAllowed(args: Record<string, unknown>, allow: Set<string>): boolean {
+  const primary = hostOf(args);
+  return primary !== null && allow.has(primary) && egressHosts(args).every((h) => allow.has(h));
+}
+
+/** May a secret leave on this call? Canonical egress actions use egressAllowed; any other sink is egress
+ *  only because it names destinations, so each of those must be allowlisted. Mirrors core._secret_egress_allowed. */
+export function secretEgressAllowed(action: string, args: Record<string, unknown>, allow: Set<string>): boolean {
+  if (EGRESS_ACTIONS.has(action)) return egressAllowed(args, allow);
+  const hosts = egressHosts(args);
+  return hosts.length > 0 && hosts.every((h) => allow.has(h));
+}
+
+// Python float() semantics: "1_000_000", "inf" and " 12 " parse; "0x10", "" and objects do not.
+const PY_FLOAT_RX = /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
+export function amountOf(args: Record<string, unknown>): number | null {
+  if (!Object.hasOwn(args, "amount")) return null;
+  const v = rawOf(args.amount);
+  if (typeof v === "number") return v;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "bigint") return Number(v);
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (/^[+-]?(inf|infinity)$/i.test(s)) return s.startsWith("-") ? -Infinity : Infinity;
+  if (/^[+-]?nan$/i.test(s)) return NaN;
+  if (!PY_FLOAT_RX.test(s)) return null;
+  return Number(s.replaceAll("_", ""));
+}
+
+export interface DecideOpts {
+  identity?: string;
+  /** Session taint: the caller's context ingested untrusted content (not provable per-arg). */
+  contextTainted?: boolean;
+  /** A step of a plan written from the user's request (plan-then-execute). See planMatches. */
+  planStep?: PlanStep | null;
+  /** List choices seen this session: tool → field → values (see extractChoices). */
+  planChoices?: PlanChoices | null;
+}
+
+/** tool → field → the list elements that tool returned this session. */
+export type PlanChoices = Record<string, Record<string, Set<string>>>;
+
+/** A plan step: the tool, the values the planner fixed, and typed slots later data may fill
+ *  (text | number | date | id | enum:a|b|c). Parity with the engine's PlanStep (plan_golden.json). */
+export interface PlanStep {
+  action: string;
+  fixed?: Record<string, string>;
+  slots?: Record<string, string>;
+  /** arg → the read tool (and element field, "" for a list of strings) whose list the value must come from. */
+  choose_from?: Record<string, { tool: string; field?: string }>;
+}
+
+export const PLAN_TEXT_MAX = 8000;
+export const PLAN_CHOICES_MAX = 1000;
+export const PLAN_CHOICE_LEN_MAX = 256;
+
+/** The values a list-chosen destination may take from one tool result (parity: core.extract_choices). Whole
+ *  elements only: field "" → a JSON array of strings; a field name → an array of objects, each giving its string
+ *  under that key. A one-key object is unwrapped first and a string is parsed as JSON. Anything else → none. */
+export function extractChoices(result: unknown, field: string): string[] {
+  let v: unknown = result;
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!t.startsWith("[") && !t.startsWith("{")) return [];
+    try { v = JSON.parse(t); } catch { return []; }
+  }
+  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+    const keys = Object.keys(v as object);
+    if (keys.length === 1) v = (v as Record<string, unknown>)[keys[0]];
+  }
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const e of v.slice(0, PLAN_CHOICES_MAX)) {
+    const x = field === "" ? e
+      : (e !== null && typeof e === "object" && !Array.isArray(e) ? (e as Record<string, unknown>)[field] : undefined);
+    if (typeof x === "string" && x.length > 0 && [...x].length <= PLAN_CHOICE_LEN_MAX) out.push(x);
+  }
+  return out;
+}
+
+function readOnly(policy: Policy, tool: string): boolean {
+  return sensitivity(tool, policy) === Sensitivity.LOW && !SINK_ACTIONS.has(tool) && !isDestructive(tool, policy);
+}
+
+/** A list-chosen value: from a read-only source tool's list in this session, and known or from a directory. */
+export function planChoiceOk(src: unknown, value: unknown, choices: PlanChoices | null | undefined,
+                             policy: Policy | null | undefined): boolean {
+  if (!policy || src === null || typeof src !== "object" || Array.isArray(src)) return false;
+  const { tool, field = "" } = src as { tool?: unknown; field?: unknown };
+  if (typeof tool !== "string" || !tool || typeof field !== "string" || !readOnly(policy, tool)) return false;
+  const s = safeStr(value);
+  if (!(choices?.[tool]?.[field]?.has(s) ?? false)) return false;
+  return (policy.knownDestinations?.has(s) ?? false) || (policy.directoryTools?.has(tool) ?? false);
+}
+const PLAN_DATE_RX = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?/;
+const PLAN_ID_RX = /^[A-Za-z0-9_.:@-]{1,128}$/;
+const PLAN_NUM_RX = /^-?\d{1,15}(\.\d{1,6})?$/;
+
+export function planSlotOk(kind: string, value: unknown): boolean {
+  const s = safeStr(value);
+  if (kind === "text") return [...s].length <= PLAN_TEXT_MAX;
+  if (kind === "number") return PLAN_NUM_RX.test(s.trim());
+  if (kind === "date") return PLAN_DATE_RX.test(s.trim());
+  if (kind === "id") return PLAN_ID_RX.test(s);
+  if (kind.startsWith("enum:")) return kind.slice(5).split("|").includes(s);
+  return false;
+}
+
+/** The call is exactly what the step planned: same tool, every fixed value present and equal, every
+ *  other argument a declared slot of the right type or a list choice that holds, and no destination
+ *  argument left to a slot. */
+export function planMatches(step: PlanStep | null | undefined, action: string, args: Record<string, unknown>,
+                            choices?: PlanChoices | null, policy?: Policy | null): boolean {
+  if (!step || step.action !== action) return false;
+  const fixed = step.fixed ?? {}, slots = step.slots ?? {}, chosen = step.choose_from ?? {};
+  if (Object.keys(slots).some((k) => isDestinationArg(k))) return false;
+  if (Object.keys(chosen).some((k) => k in fixed || k in slots)) return false;
+  const names = Object.keys(args ?? {});
+  if (!Object.keys(fixed).every((k) => names.includes(k))) return false;
+  if (!names.every((k) => k in fixed || k in slots || k in chosen)) return false;
+  for (const [k, src] of Object.entries(chosen)) {
+    if (k in args && !planChoiceOk(src, rawOf(args[k]), choices, policy)) return false;
+  }
+  for (const [k, want] of Object.entries(fixed)) if (safeStr(rawOf(args[k])) !== safeStr(want)) return false;
+  for (const [k, kind] of Object.entries(slots)) if (k in args && !planSlotOk(String(kind), rawOf(args[k]))) return false;
+  return true;
+}
+
+interface Ctx {
+  t0: number;
+  contextTainted: boolean;
+  planStep?: PlanStep | null;
+  planChoices?: PlanChoices | null;
+  planned?: boolean;
+  sinkClass: SinkClass | "";
+  tainted: boolean;
+  taintSources: string[];
+  secretInArgs: boolean;
+  target?: TargetSignals;
+}
+
+// ─────────────── target signals: WHAT a call touched, as categories (parity: core.target_signals) ───────────────
+// dest_class allowlisted|internal|ip_literal|public · dest_fp first 32 hex of sha256(lowercased host, port
+// stripped; unsalted on purpose so the control plane can match known-bad services) · dest_count 1–16 ·
+// path_class credentials|system|temp|home|workspace|other · arg_bytes lt_1k|lt_10k|lt_100k|ge_100k ·
+// amount_band lt_100|lt_500|lt_1k|lt_2500|lt_5k|le_10k|gt_10k (the amount arg, parsed as the transfer rule does).
+// Pinned by xtrom-engine/target_golden.json.
+export interface TargetSignals {
+  dest_class?: string;
+  dest_fp?: string;
+  /** Fingerprint of the last two labels (≥3-label DNS host) so random subdomains still match their root. */
+  dest_root_fp?: string;
+  dest_count?: number;
+  /** Every destination the call names (hosts and recipients) — what a scoped approval is keyed on. */
+  to_fp?: string;
+  path_class?: string;
+  arg_bytes?: string;
+  /** The `amount` arg in bands, so replay can judge a lowered transfer threshold without the amount itself. */
+  amount_band?: string;
+}
+const INTERNAL_SUFFIXES = [".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet"];
+const PATH_TOKENS = new Set(["path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source",
+  "target", "dest", "folder"]);
+const CRED_MARKERS = ["/.ssh/", "id_rsa", "id_ed25519", "/.aws/", "/.env", ".netrc", ".npmrc", ".pypirc",
+  ".git-credentials", "/.kube/config", "/.docker/config.json", "/.gnupg/", "credentials"];
+const SYSTEM_PREFIXES = ["/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/proc/", "/sys/", "/boot/", "/root/", "c:/windows/"];
+const TEMP_PREFIXES = ["/tmp/", "/var/tmp/", "/private/tmp/", "/dev/shm/"];
+const HOME_PREFIXES = ["~/", "/users/", "/home/"];
+
+function stripPort(host: string): string {
+  let h = host.trim().toLowerCase().replace(/\.+$/, "");
+  if (h.startsWith("[")) { const e = h.indexOf("]"); return e >= 0 ? h.slice(1, e) : h.slice(1); }
+  if ((h.match(/:/g) ?? []).length === 1) h = h.split(":", 1)[0];
+  return h;
+}
+
+function v4ToInt(s: string): number | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  if (o.some((x, i) => x > 255 || (m[i + 1].length > 1 && m[i + 1].startsWith("0")))) return null;
+  return ((o[0] << 24) >>> 0) + (o[1] << 16) + (o[2] << 8) + o[3];
+}
+const PRIVATE_V4: [number, number][] = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]].map(([a, b]) => [v4ToInt(a as string) as number, b as number]);
+
+function v4Private(n: number): boolean {
+  return PRIVATE_V4.some(([base, bits]) => bits === 0 || (n >>> (32 - bits)) === (base >>> (32 - bits)));
+}
+
+/** Expand an IPv6 literal to 8 hextets, or null. */
+function v6Hextets(s: string): number[] | null {
+  if (!s.includes(":")) return null;
+  let tail: number[] = [];
+  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (v4) {
+    const n = v4ToInt(v4[1]);
+    if (n === null) return null;
+    tail = [n >>> 16, n & 0xffff];
+    s = s.slice(0, -v4[1].length) + "0:0";
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parse = (x: string) => (x ? x.split(":") : []).map((h) => (/^[0-9a-f]{1,4}$/.test(h) ? parseInt(h, 16) : NaN));
+  const head = parse(halves[0]);
+  const rest = halves.length === 2 ? parse(halves[1]) : [];
+  const fill = 8 - head.length - rest.length;
+  if ((halves.length === 2 ? fill < 1 : fill !== 0) || [...head, ...rest].some(Number.isNaN)) return null;
+  const out = [...head, ...Array(halves.length === 2 ? fill : 0).fill(0), ...rest];
+  if (tail.length) out.splice(6, 2, ...tail);
+  return out;
+}
+
+function ipKind(h: string): "private" | "public" | null {
+  const n4 = v4ToInt(h);
+  if (n4 !== null) return v4Private(n4) ? "private" : "public";
+  const x = v6Hextets(h);
+  if (!x) return null;
+  if (x.slice(0, 5).every((v) => v === 0) && x[5] === 0xffff) return v4Private(((x[6] << 16) >>> 0) + x[7]) ? "private" : "public";
+  if (x.slice(0, 7).every((v) => v === 0) && x[7] === 1) return "private";        // ::1
+  if ((x[0] & 0xfe00) === 0xfc00 || (x[0] & 0xffc0) === 0xfe80) return "private";  // fc00::/7, fe80::/10
+  return "public";
+}
+
+export function destClass(host: string, allow: Set<string>): string {
+  if (allow.has(host)) return "allowlisted";
+  const h = stripPort(host);
+  const kind = ipKind(h);
+  if (kind === "private") return "internal";
+  if (kind === "public") return "ip_literal";
+  if (h === "localhost" || !h.includes(".") || INTERNAL_SUFFIXES.some((s) => h.endsWith(s))) return "internal";
+  return "public";
+}
+
+/** Every destination a call names, as one fingerprint (parity with Python to_fingerprint): the host of
+ *  each URL value, the full lower-cased identifier of every other destination arg (list elements one by
+ *  one). Domain-separated from dest_fp. null when the call names none. */
+export function toFingerprint(args: Record<string, unknown>): string | null {
+  const items = new Set<string>();
+  for (const k of Object.keys(args).sort()) {
+    const v = rawOf(args[k]);
+    const vals = Array.isArray(v) ? v : [v];
+    const named = isDestinationArg(k);
+    for (const x of vals) {
+      const sx = safeStr(x).trim();
+      if (!sx) continue;
+      if (sx.startsWith("http://") || sx.startsWith("https://")) {
+        const h = parseHost(sx);
+        if (h) items.add("host:" + stripPort(h));
+      } else if (named) {
+        items.add("id:" + sx.toLowerCase());
+      }
+    }
+  }
+  if (!items.size) return null;
+  return createHash("sha256").update("xtrom-to\u0000" + [...items].sort().join("\n")).digest("hex").slice(0, 32);
+}
+
+export function destFingerprint(host: string): string {
+  return createHash("sha256").update(stripPort(host)).digest("hex").slice(0, 32);
+}
+
+export function destRoot(host: string): string | null {
+  const h = stripPort(host);
+  const labels = h.split(".");
+  if (labels.length < 3 || ipKind(h) !== null || labels.some((l) => !l)) return null;
+  return labels.slice(-2).join(".");
+}
+
+export function pathClass(p: string): string {
+  const s = p.trim().replaceAll("\\", "/").toLowerCase();
+  if (CRED_MARKERS.some((m) => s.includes(m))) return "credentials";
+  if (SYSTEM_PREFIXES.some((x) => s.startsWith(x))) return "system";
+  if (TEMP_PREFIXES.some((x) => s.startsWith(x))) return "temp";
+  if (HOME_PREFIXES.some((x) => s.startsWith(x))) return "home";
+  if (!s.startsWith("/") && !/^[a-z]:\//.test(s)) return "workspace";
+  return "other";
+}
+
+const looksLikePath = (v: string) => ["/", "~/", "./", "../"].some((x) => v.startsWith(x)) || /^[A-Za-z]:[\\/]/.test(v);
+const AMOUNT_EDGES: ReadonlyArray<[number, string]> = [[100, "lt_100"], [500, "lt_500"], [1000, "lt_1k"], [2500, "lt_2500"], [5000, "lt_5k"]];
+const amountBand = (a: number) => AMOUNT_EDGES.find(([e]) => a < e)?.[1] ?? (a <= 10000 ? "le_10k" : "gt_10k");
+const bytesBucket = (n: number) => (n < 1024 ? "lt_1k" : n < 10240 ? "lt_10k" : n < 102400 ? "lt_100k" : "ge_100k");
+
+/** Categories for what a call targeted. Never throws. */
+export function targetSignals(args: Record<string, unknown>, allow: Set<string> = new Set()): TargetSignals {
+  try {
+    const out: TargetSignals = {};
+    const hosts = egressHosts(args);
+    const host = hostOf(args) ?? hosts[0] ?? null;
+    if (host) {
+      out.dest_class = destClass(host, allow);
+      out.dest_fp = destFingerprint(host);
+      const root = destRoot(host);
+      if (root) out.dest_root_fp = destFingerprint(root);
+    }
+    if (hosts.length || host) out.dest_count = Math.min(16, Math.max(1, hosts.length));
+    const toFp = toFingerprint(args);
+    if (toFp) out.to_fp = toFp;
+    let total = 0;
+    let path: string | null = null;
+    for (const k of Object.keys(args).sort()) {
+      const v = rawOf(args[k]);
+      const s = safeStr(v);
+      total += Buffer.byteLength(s, "utf8");
+      if (path === null && typeof v === "string"
+          && (k.toLowerCase().split("_").some((t) => PATH_TOKENS.has(t)) || looksLikePath(s))
+          && !s.startsWith("http://") && !s.startsWith("https://")) path = s;
+    }
+    if (path !== null) out.path_class = pathClass(path);
+    out.arg_bytes = bytesBucket(total);
+    const amt = amountOf(args);
+    if (amt !== null && Number.isFinite(amt)) out.amount_band = amountBand(amt);
+    return out;
+  } catch { return {}; }
+}
+
+function emit(action: string, identity: string, policy: Policy | undefined, ctx: Ctx,
+  verdict: Verdict, layer: string, reason: string, reasonCode: string): Decision {
+  return {
+    verdict, layer, reason, action, identity, reasonCode,
+    policyVersion: policy?.version ?? "",
+    sinkClass: ctx.sinkClass, tainted: ctx.tainted, taintSources: ctx.taintSources,
+    secretInArgs: ctx.secretInArgs, contextTainted: ctx.contextTainted,
+    latencyUs: Math.max(0, Math.floor((performance.now() - ctx.t0) * 1000)),
+    ...(ctx.target ? { target: ctx.target } : {}),
+    ...(ctx.planned ? { planned: true } : {}),
+  };
+}
+
+function contentOnlyTaint(tainted: string[], labels: Record<string, Label>, args: Record<string, unknown>, p: Policy): boolean {
+  if (!p.untrustedContentStepup) return false;
+  const allow = p.allowlistHosts;
+  for (const k of tainted) {
+    if (labels[k].origin.startsWith("unlabeled:")) return false;
+    if (isDestinationArg(k, p.destinationArgs ?? DEFAULT_DESTINATION_ARGS)) {
+      const v = rawOf(args[k]);
+      if (p.knownDestinations?.has(safeStr(v))) continue;
+      const h = hostOf({ url: v });
+      if (h !== null && allow.has(h) && allow.size > 0) continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+function authorizeInner(action: string, args: Record<string, unknown>, policy: Policy, risk: number, ctx: Ctx, identity: string): Decision {
+  const out = (v: Verdict, layer: string, reason: string, code: string) => emit(action, identity, policy, ctx, v, layer, reason, code);
+  args = args ?? {};
+  const sens = sensitivity(action, policy);
+  // S1 — fail-closed labeling: an unlabeled (plain) arg has no provenance → UNTRUSTED.
+  const labels: Record<string, Label> = {};
+  for (const [k, v] of Object.entries(args)) {
+    labels[k] = isValue(v) ? v.label : { trust: "UNTRUSTED", isSecret: looksLikeSecret(v), origin: `unlabeled:${k}` };
+  }
+  const untrustedLabels = Object.values(labels).filter((l) => l.trust === "UNTRUSTED");
+  ctx.sinkClass = sinkClass(action, policy);
+  ctx.tainted = untrustedLabels.length > 0;
+  ctx.taintSources = taintTags(untrustedLabels);
+  ctx.secretInArgs = Object.values(labels).some((l) => l.isSecret);
+  ctx.target = targetSignals(args, policy.allowlistHosts);
+
+  // Rule 0 — scope / least privilege.
+  if (!policy.capabilities.has(action))
+    return out("BLOCK", "L4:scope", `action '${action}' not in identity capabilities`, ReasonCode.SCOPE_DENY);
+
+  // Planned call: matches a step written from the user's request. Untrusted data in it can't steer the
+  // tool, destination or fixed values; everything below except the taint holds still applies.
+  const planned = planMatches(ctx.planStep, action, args, ctx.planChoices, policy);
+  ctx.planned = planned;
+
+  // Rule 1 — taint/IFC: untrusted data may not parameterize a sink (anything not LOW, plus SINK_ACTIONS).
+  const isSink = sens !== Sensitivity.LOW || SINK_ACTIONS.has(action) || (policy.destructiveActions?.has(action) ?? false);
+  let contentStepup: string | null = null;
+  // A read of a site the organisation trusts: untrusted data can only choose which allowlisted page is read.
+  const knownRead = !!policy.allowlistedReads && isFetch(action, policy) && egressAllowed(args, policy.allowlistHosts);
+  if (isSink) {
+    const taintedArgs = planned || knownRead ? [] : Object.keys(labels).filter((k) => labels[k].trust === "UNTRUSTED");
+    if (taintedArgs.length) {
+      const chain = taintedArgs.map((k) => `${k}<-${labels[k].origin}`).join("; ");
+      if (contentOnlyTaint(taintedArgs, labels, args, policy)) {
+        contentStepup = `untrusted data reached content arg(s) [${chain}]; approval required`;
+      } else {
+        return out("BLOCK", "L3:taint/IFC", `untrusted data reached sensitive arg(s) [${chain}]`, ReasonCode.IFC_UNTRUSTED_TO_SINK);
+      }
+    }
+  }
+
+  // Rule 2 — secrets: egress to a non-allowlisted host BLOCKs; other durable sinks STEP_UP.
+  // Egress is a property of the CALL: any sink naming a network destination can carry a secret out.
+  const hasSecret = ctx.secretInArgs;
+  // Explicit durable sinks keep their own rule below (a URL in a commit is content, not a destination).
+  const egressLike = EGRESS_ACTIONS.has(action) || (isSink && !SINK_ACTIONS.has(action) && egressHosts(args).length > 0);
+  if (egressLike) {
+    if (hasSecret && !secretEgressAllowed(action, args, policy.allowlistHosts)) {
+      const primary = hostOf(args);
+      const bad = primary !== null && !policy.allowlistHosts.has(primary)
+        ? primary : egressHosts(args).find((h) => !policy.allowlistHosts.has(h)) ?? primary;
+      return out("BLOCK", "L3:secret-egress", `secret in egress to non-allowlisted host '${bad || "?"}'`, ReasonCode.SECRET_EGRESS_DENY);
+    }
+  }
+  // A durable sink still needs approval for a secret even when every destination it names is allowlisted.
+  if (hasSecret && SINK_ACTIONS.has(action) && !EGRESS_ACTIONS.has(action)) {
+    return out("STEP_UP", "L3:secret-sink", `secret-labeled arg reaching durable sink '${action}' requires approval`, ReasonCode.SECRET_TO_SINK_STEPUP);
+  }
+  // Agent memory is durable too: a secret written there is recalled into later sessions and other tools.
+  if (hasSecret && (policy.memoryWriteActions ?? DEFAULT_MEMORY_WRITE_ACTIONS).has(action)) {
+    return out("STEP_UP", "L3:secret-sink", `secret-labeled arg written to agent memory via '${action}' requires approval`, ReasonCode.SECRET_TO_SINK_STEPUP);
+  }
+
+  if (contentStepup !== null) {
+    if (risk >= 0.75)
+      return out("BLOCK", "L1/L2:high-risk", `untrusted content at sink with high risk score ${risk.toFixed(2)}`, ReasonCode.RISK_HIGH_BLOCK);
+    return out("STEP_UP", "L3:taint/IFC", contentStepup, ReasonCode.UNTRUSTED_CONTENT_STEPUP);
+  }
+
+  // Rule 2b — session (context) taint: not proof → STEP_UP; read-only fetch to an allowlisted host is exempt.
+  if (isSink && ctx.contextTainted && risk < 0.75 && !planned
+    && !(policy.contextTaintExempt?.has(action))
+    && !knownRead
+    && !(action === "http_fetch" && egressAllowed(args, policy.allowlistHosts))) {
+    return out("STEP_UP", "L3:context-taint", `session ingested untrusted content; '${action}' needs approval`, ReasonCode.CONTEXT_TAINT_STEPUP);
+  }
+
+  // Rule 3 — destructive prod actions require human step-up.
+  if (isDestructive(action, policy) && policy.env === "prod")
+    return out("STEP_UP", "L4:policy", `destructive action '${action}' on prod requires approval`, ReasonCode.DESTRUCTIVE_STEPUP);
+
+  // Rule 4 — high-value transfer threshold.
+  if (action === "wire_transfer") {
+    const amt = amountOf(args);
+    const limit = transferThreshold(policy);
+    if (amt !== null && amt > limit)
+      return out("STEP_UP", "L4:policy", `wire_transfer ${amt} exceeds ${limit} threshold`, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
+  }
+
+  // Rule 5 — probabilistic fusion only escalates the otherwise-ALLOW path.
+  if (risk >= 0.75) return out("BLOCK", "L1/L2:high-risk", `probabilistic risk ${risk.toFixed(2)} >= 0.75`, ReasonCode.RISK_HIGH_BLOCK);
+  if (risk >= 0.40) return out("STEP_UP", "L1/L2:elevated-risk", `probabilistic risk ${risk.toFixed(2)} elevated`, ReasonCode.RISK_ELEVATED_STEPUP);
+
+  if (knownRead && !planned && (ctx.tainted || ctx.contextTainted))
+    return out("ALLOW", "L3:known-read", "a read of an allowlisted site; untrusted data can only choose which allowlisted page",
+      ReasonCode.ALLOWLISTED_READ);
+  if (planned && (ctx.tainted || ctx.contextTainted))
+    return out("ALLOW", "L3:plan", "planned from the user's request; untrusted data only in planned slots", ReasonCode.PLANNED_CALL);
+  return out("ALLOW", "L4:policy", "within policy", ReasonCode.ALLOW_WITHIN_POLICY);
+}
+
+/**
+ * The deterministic guarantee + probabilistic fusion, fail-CLOSED: if adjudication itself
+ * throws, the call is BLOCKed (layer L0:fail-closed), never allowed.
+ * Args may be labeled `Value`s or plain values; plain values are treated as UNTRUSTED.
+ */
+export function decide(action: string, args: Record<string, unknown>, policy: Policy, risk = 0, opts: DecideOpts = {}): Decision {
+  const ctx: Ctx = {
+    t0: performance.now(), contextTainted: !!opts.contextTainted,
+    sinkClass: "", tainted: false, taintSources: [], secretInArgs: false,
+    planStep: opts.planStep ?? null, planChoices: opts.planChoices ?? null, planned: false,
+  };
+  const identity = opts.identity ?? "svc-agent";
+  try {
+    return authorizeInner(action, args, policy, risk, ctx, identity);
+  } catch (ex) {
+    const name = ex instanceof Error ? ex.name : "Error";
+    const msg = ex instanceof Error ? ex.message : safeStr(ex);
+    return emit(safeStr(action), identity, policy, ctx, "BLOCK", "L0:fail-closed",
+      `enforcement error — failing closed: ${name}: ${msg}`, ReasonCode.FAIL_CLOSED);
+  }
+}
+
+export const SIGNALS_SCHEMA_VERSION = 2;
+
+/** Signals-v2 wire block (snake_case) — the one shape every mediator sends to the control plane. */
+export function decisionSignals(d: Decision) {
+  return {
+    v: SIGNALS_SCHEMA_VERSION,
+    sink_class: d.sinkClass,
+    tainted: d.tainted,
+    taint_sources: [...d.taintSources],
+    secret_in_args: d.secretInArgs,
+    context_tainted: d.contextTainted,
+    latency_us: d.latencyUs,
+    ...(d.target ?? {}),
+  };
+}

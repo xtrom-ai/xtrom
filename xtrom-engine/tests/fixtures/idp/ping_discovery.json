@@ -1,0 +1,5 @@
+{
+  "issuer": "https://auth.pingone.example",
+  "token_endpoint": "https://auth.pingone.example/as/token.oauth2",
+  "jwks_uri": "https://auth.pingone.example/pf/JWKS"
+}

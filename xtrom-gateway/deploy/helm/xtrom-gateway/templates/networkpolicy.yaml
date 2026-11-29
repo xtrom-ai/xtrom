@@ -1,0 +1,59 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- if not .Values.networkPolicy.from }}
+{{- fail "networkPolicy.enabled=true requires networkPolicy.from: an empty `from` leaves the gateway port open to ALL sources (a false sense of containment). Set the intended namespaceSelector/podSelector peers, or set networkPolicy.enabled=false." }}
+{{- end }}
+{{- if .Values.agentNetworkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "xtrom-gateway.fullname" . }}-agent-forced-egress
+  labels:
+    {{- include "xtrom-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml .Values.agentNetworkPolicy.podSelector | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.agentNetworkPolicy.gatewayNamespaceSelector | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.agentNetworkPolicy.gatewayPodSelector | nindent 14 }}
+      ports:
+        - port: {{ .Values.agentNetworkPolicy.proxyPort }}
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.agentNetworkPolicy.dnsNamespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.agentNetworkPolicy.dnsPodSelector | nindent 12 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "xtrom-gateway.fullname" . }}
+  labels:
+    {{- include "xtrom-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "xtrom-gateway.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+      {{- with .Values.networkPolicy.from }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

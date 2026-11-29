@@ -1,0 +1,15 @@
+apiVersion: v2
+name: xtrom-gateway
+description: >-
+  Xtrom data-plane — the deterministic runtime firewall for AI agents (inline MCP/HTTP gateway +
+  enforcement engine + secretless JIT broker). Cloud-agnostic: one chart deploys to EKS, AKS, GKE,
+  or any Kubernetes. Agent data + audit never leave the customer's cluster.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [ai-agents, security, runtime-firewall, mcp, taint, ifc, jit, secretless]
+home: https://xtrom.ai
+sources:
+  - https://github.com/xtrom-ai/xtrom
+maintainers:
+  - name: Xtrom

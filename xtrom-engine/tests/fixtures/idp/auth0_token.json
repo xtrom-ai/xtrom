@@ -1,0 +1,6 @@
+{
+  "access_token": "eyJhbGciOiJSUzI1NiJ9.QVVUSDBfUEFZTE9BRA.SIG",
+  "token_type": "Bearer",
+  "expires_in": 86400,
+  "scope": "svc:read"
+}

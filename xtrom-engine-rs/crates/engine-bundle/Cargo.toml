@@ -1,0 +1,18 @@
+[package]
+name    = "engine-bundle"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+engine-core  = { path = "../engine-core" }
+engine-taint = { path = "../engine-taint" }
+serde        = { version = "1", features = ["derive"] }
+serde_json   = "1"
+# Signed-bundle verification (ES256 / ECDSA P-256), mirroring the gateway's policy_verify.go.
+# Vetted RustCrypto crates — never hand-rolled crypto.
+p256         = { version = "0.14", features = ["ecdsa", "pem"] }
+base64       = "0.23"

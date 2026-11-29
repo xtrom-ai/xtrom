@@ -1,0 +1,63 @@
+"""Strict mode for managed fleets: a hook that can't decide blocks the call."""
+import io
+import json
+
+import pytest
+
+from xtrom_sdk.local import hook as H
+from xtrom_sdk.local import install as I
+from xtrom_sdk.local import state as S
+
+
+def _run(monkeypatch, stdin, *args):
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", out)
+    code = H.main(["--event", "pre", *args])
+    return code, out.getvalue()
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XTROM_HOME", str(tmp_path / ".xtrom"))
+    monkeypatch.delenv("XTROM_HOOK_STRICT", raising=False)
+    return tmp_path
+
+
+def _denied(code, out):
+    return code == 2 or json.loads(out or "{}").get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+def test_an_unreadable_payload_passes_by_default_and_blocks_in_strict_mode(monkeypatch, home):
+    assert _run(monkeypatch, "[1, 2]") == (0, "")
+    monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
+    assert _denied(*_run(monkeypatch, "[1, 2]"))
+
+
+def test_an_internal_failure_blocks_in_strict_mode(monkeypatch, home):
+    def boom(*a, **k):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(H, "handle_agent", boom)
+    payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "x"}})
+    code, out = _run(monkeypatch, payload)
+    assert code == 0 and not _denied(code, out)            # default: a read with no objection, as before
+    monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
+    assert _denied(*_run(monkeypatch, payload))
+
+
+def test_when_even_the_fallback_fails_strict_mode_exits_2(monkeypatch, home):
+    monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
+    monkeypatch.setattr(H, "handle_agent", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bug")))
+    monkeypatch.setattr(H._agents, "get", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no adapter")))
+    code, _ = _run(monkeypatch, json.dumps({"tool_name": "Bash"}))
+    assert code == 2
+
+
+def test_strict_is_set_by_install_and_kept_on_reinstall(monkeypatch, home):
+    paths = S.paths()
+    assert not S.strict(paths.config)
+    I.install("user", strict=True, home=home)
+    assert S.strict(paths.config)
+    I.install("user", home=home)                            # a later plain re-install keeps it
+    assert S.strict(paths.config)
