@@ -14,12 +14,12 @@ list_objects_v2 code paths the production sink uses in AWS. Proves:
 Skipped by default when ``XTROM_LOCALSTACK_ENDPOINT`` is not set — CI
 sets it to ``http://localhost:4566`` in the ``worm-integration`` job.
 """
+
 from __future__ import annotations
 
 import os
 import unittest
 import uuid
-
 
 LOCALSTACK = os.environ.get("XTROM_LOCALSTACK_ENDPOINT", "").strip()
 
@@ -32,6 +32,7 @@ class TestWormLocalStack(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         import boto3  # noqa: PLC0415
+
         cls.bucket = f"xtrom-worm-test-{uuid.uuid4().hex[:8]}"
         cls.client = boto3.client(
             "s3",
@@ -52,7 +53,9 @@ class TestWormLocalStack(unittest.TestCase):
             listed = cls.client.list_objects_v2(Bucket=cls.bucket).get("Contents", [])
             for obj in listed:
                 cls.client.delete_object(
-                    Bucket=cls.bucket, Key=obj["Key"], BypassGovernanceRetention=True,
+                    Bucket=cls.bucket,
+                    Key=obj["Key"],
+                    BypassGovernanceRetention=True,
                 )
             cls.client.delete_bucket(Bucket=cls.bucket)
         except Exception:  # noqa: BLE001, S110
@@ -60,6 +63,7 @@ class TestWormLocalStack(unittest.TestCase):
 
     def _sink(self):
         from xtrom.sinks import RetentionPolicy, S3WormAuditSink  # noqa: PLC0415
+
         return S3WormAuditSink(
             bucket=self.bucket,
             prefix="worm",
@@ -69,10 +73,14 @@ class TestWormLocalStack(unittest.TestCase):
 
     def _event(self, tenant: str, event_id: str, kind: str = "decision"):
         from xtrom.interfaces import CorpusEvent  # noqa: PLC0415
+
         return CorpusEvent(
-            event_id=event_id, tenant=tenant, kind=kind,
+            event_id=event_id,
+            tenant=tenant,
+            kind=kind,
             ts_iso="2026-10-05T12:00:00+00:00",
-            actor="svc-test", policy_version=1,
+            actor="svc-test",
+            policy_version=1,
             payload={"verdict": "ALLOW", "reason_code": "L4:scope"},
         )
 
@@ -103,10 +111,7 @@ class TestWormLocalStack(unittest.TestCase):
         sink.write(self._event("demo", "evt-dup-001"))
         # second write with same event_id — must not raise, must not double-count
         sink.write(self._event("demo", "evt-dup-001"))
-        matches = [
-            e for e in sink.query("demo")
-            if e.event_id == "evt-dup-001"
-        ]
+        matches = [e for e in sink.query("demo") if e.event_id == "evt-dup-001"]
         self.assertEqual(len(matches), 1)
 
     def test_retention_envelope_attached(self):
@@ -114,7 +119,8 @@ class TestWormLocalStack(unittest.TestCase):
         sink.write(self._event("demo", "evt-retention-001"))
         # find the object; head_object exposes ObjectLockRetainUntilDate
         listed = self.client.list_objects_v2(
-            Bucket=self.bucket, Prefix="worm/tenant=demo/",
+            Bucket=self.bucket,
+            Prefix="worm/tenant=demo/",
         ).get("Contents", [])
         target = next(o for o in listed if "evt-retention-001" in o["Key"])
         head = self.client.head_object(Bucket=self.bucket, Key=target["Key"])

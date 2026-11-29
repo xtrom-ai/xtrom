@@ -2,14 +2,16 @@
 `xtrom log` in words. Pure functions over the local audit log and status rows, so they are tested without a home
 directory. The audit log holds metadata only (time, coding agent, tool name, verdict, reason code, untrusted-source
 hostnames), never arguments, commands or output, so those can't be shown."""
+
 from __future__ import annotations
 
 import calendar
 import json
 import re
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from . import agents
 
@@ -22,19 +24,22 @@ def _safe(s: Any) -> str:
     return _CONTROL_RX.sub("?", str(s))
 
 
-def reason_text(code: str) -> str:
+def reason_text(code: str | None) -> str:
     """The sentence for a reason code, from the engine's reason_text.json (one source with the console)."""
     global _REASONS
     if _REASONS is None:
         try:
-            import xtrom                                   # the engine package ships the wording beside its code
+            import xtrom  # the engine package ships the wording beside its code
+
             _REASONS = json.loads((Path(xtrom.__file__).parent / "reason_text.json").read_text())["reasons"]
         except Exception:
             _REASONS = {}
     c = str(code or "").strip()
     if not c:
         return ""
-    return _REASONS.get(c) or (c.replace(".", " ").replace("_", " ")[:1].upper() + c.replace(".", " ").replace("_", " ")[1:])
+    return _REASONS.get(c) or (
+        c.replace(".", " ").replace("_", " ")[:1].upper() + c.replace(".", " ").replace("_", " ")[1:]
+    )
 
 
 _SINCE_RX = re.compile(r"^(\d{1,5})([mhd])$")
@@ -58,8 +63,14 @@ def _epoch(ts: Any) -> float | None:
         return None
 
 
-def read_audit(path: Path, *, since_s: float | None = None, include_allowed: bool = False, limit: int = 50,
-               now: float | None = None) -> list[dict]:
+def read_audit(
+    path: Path,
+    *,
+    since_s: float | None = None,
+    include_allowed: bool = False,
+    limit: int = 50,
+    now: float | None = None,
+) -> list[dict]:
     """Newest-first decisions from the local audit log. Without include_allowed, only what was stopped, held
     or would have been (monitor). A line that isn't a decision is skipped, never fatal."""
     now = time.time() if now is None else now
@@ -97,7 +108,7 @@ def _verdict_word(d: dict) -> str:
 
 def _agent_label(client: Any) -> str:
     c = str(client or "")
-    a = agents.AGENTS.get(agents.ALIASES.get(c, c))      # hooks record e.g. "claude-code"
+    a = agents.AGENTS.get(agents.ALIASES.get(c, c))  # hooks record e.g. "claude-code"
     return a.label if a else (_safe(client)[:40] if client else "Unknown agent")
 
 
@@ -114,15 +125,20 @@ def log_lines(rows: Iterable[dict], *, now: float | None = None, include_allowed
     now = time.time() if now is None else now
     rows = list(rows)
     if not rows:
-        return ["Nothing yet." if include_allowed else
-                "Nothing stopped yet. `xtrom log --all` shows everything Xtrom decided."]
+        return [
+            "Nothing yet."
+            if include_allowed
+            else "Nothing stopped yet. `xtrom log --all` shows everything Xtrom decided."
+        ]
     width = max(len(_agent_label(d.get("client"))) for d in rows)
     tool_w = min(24, max(len(_safe(d.get("tool_name") or "—")) for d in rows))
     out = []
     for d in rows:
         tool = _safe(d.get("tool_name") or "—")[:tool_w]
-        out.append(f"{_clock(d.get('ts'), now):<12} {_agent_label(d.get('client')):<{width}}  {tool:<{tool_w}}  "
-                   f"{_verdict_word(d):<11} {_safe(reason_text(d.get('reason_code')))}")
+        out.append(
+            f"{_clock(d.get('ts'), now):<12} {_agent_label(d.get('client')):<{width}}  {tool:<{tool_w}}  "
+            f"{_verdict_word(d):<11} {_safe(reason_text(d.get('reason_code')))}"
+        )
     return out
 
 
@@ -147,12 +163,19 @@ def status_lines(rows: Iterable[dict], *, mode: str = "enforce") -> list[str]:
 
 def install_summary(labels: list[str], *, reporting: bool, monitor: bool, cmd: str = "xtrom") -> list[str]:
     lines = [f"Xtrom is protecting: {', '.join(labels)}."]
-    lines.append("Decisions are made on this machine; metadata goes to your Xtrom console." if reporting
-                 else "Decisions are made on this machine. Nothing is sent anywhere; no account needed.")
+    lines.append(
+        "Decisions are made on this machine; metadata goes to your Xtrom console."
+        if reporting
+        else "Decisions are made on this machine. Nothing is sent anywhere; no account needed."
+    )
     if monitor:
         lines.append("Monitor mode: risky calls are recorded, not blocked. Re-run without --monitor to enforce.")
-    lines += ["", f"  {cmd} log         what Xtrom stopped (--all for everything)",
-              f"  {cmd} status      what's protected",
-              f"  {cmd} connect     report to your team's Xtrom console" if not reporting
-              else f"  {cmd} connect --off   stop reporting"]
+    lines += [
+        "",
+        f"  {cmd} log         what Xtrom stopped (--all for everything)",
+        f"  {cmd} status      what's protected",
+        f"  {cmd} connect     report to your team's Xtrom console"
+        if not reporting
+        else f"  {cmd} connect --off   stop reporting",
+    ]
     return lines

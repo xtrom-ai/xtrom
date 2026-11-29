@@ -20,6 +20,7 @@ Product invariants surfaced here (from ``docs/reference/PRODUCT.md``):
 Silent-allow fallbacks are forbidden. If the engine cannot decide, it MUST
 return ``Verdict.BLOCK`` with a ``reason_code`` explaining why (fail-closed).
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

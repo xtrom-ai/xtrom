@@ -1,4 +1,5 @@
 """Planned calls (plan-then-execute) against the shared golden vectors (plan_golden.json)."""
+
 import json
 import os
 
@@ -17,12 +18,18 @@ def test_known_site_reads_are_opt_in_audited_and_never_cover_writes():
     """docs/design/GATEWAY-PLANS.md: a fetch whose every destination is allowlisted isn't held for untrusted data
     in its arguments or session, when the policy turns allowlisted_reads on."""
     from xtrom.core import Engine, Label, Policy, Sensitivity, Trust, Value
+
     U = lambda v: Value(v, Label(Trust.UNTRUSTED, False, "web"))  # noqa: E731
-    T = lambda v: Value(v, Label(Trust.TRUSTED, False, "user"))   # noqa: E731
+    T = lambda v: Value(v, Label(Trust.TRUSTED, False, "user"))  # noqa: E731
 
     def engine(on):
-        p = Policy(capabilities={"get_webpage"}, allowlist_hosts={"www.informations.com"},
-                   env="prod", allowlisted_reads=on, fetch_actions=frozenset({"get_webpage"}))
+        p = Policy(
+            capabilities={"get_webpage"},
+            allowlist_hosts={"www.informations.com"},
+            env="prod",
+            allowlisted_reads=on,
+            fetch_actions=frozenset({"get_webpage"}),
+        )
         p.sensitivity["get_webpage"] = Sensitivity.MEDIUM
         return Engine(p, identity="t")
 

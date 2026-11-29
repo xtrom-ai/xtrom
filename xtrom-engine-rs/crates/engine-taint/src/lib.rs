@@ -64,16 +64,28 @@ pub struct Label {
 impl Label {
     #[must_use]
     pub const fn trusted() -> Self {
-        Self { trust: Trust::Trusted, is_secret: false, unlabeled: false }
+        Self {
+            trust: Trust::Trusted,
+            is_secret: false,
+            unlabeled: false,
+        }
     }
     #[must_use]
     pub const fn untrusted() -> Self {
-        Self { trust: Trust::Untrusted, is_secret: false, unlabeled: false }
+        Self {
+            trust: Trust::Untrusted,
+            is_secret: false,
+            unlabeled: false,
+        }
     }
     /// A value with no label at all: untrusted, and without provenance.
     #[must_use]
     pub const fn unlabeled() -> Self {
-        Self { trust: Trust::Untrusted, is_secret: false, unlabeled: true }
+        Self {
+            trust: Trust::Untrusted,
+            is_secret: false,
+            unlabeled: true,
+        }
     }
     #[must_use]
     pub const fn with_secret(mut self, is_secret: bool) -> Self {
@@ -94,7 +106,11 @@ pub fn join(labels: &[Label]) -> Label {
         is_secret |= l.is_secret;
         unlabeled |= l.unlabeled; // derived from a value without provenance: still without provenance
     }
-    Label { trust, is_secret, unlabeled }
+    Label {
+        trust,
+        is_secret,
+        unlabeled,
+    }
 }
 
 #[cfg(test)]
@@ -113,12 +129,18 @@ mod tests {
     #[test]
     fn trust_join_idempotent() {
         assert_eq!(Trust::join(Trust::Trusted, Trust::Trusted), Trust::Trusted);
-        assert_eq!(Trust::join(Trust::Untrusted, Trust::Untrusted), Trust::Untrusted);
+        assert_eq!(
+            Trust::join(Trust::Untrusted, Trust::Untrusted),
+            Trust::Untrusted
+        );
     }
 
     #[test]
     fn untrusted_dominates() {
-        assert_eq!(Trust::join(Trust::Trusted, Trust::Untrusted), Trust::Untrusted);
+        assert_eq!(
+            Trust::join(Trust::Trusted, Trust::Untrusted),
+            Trust::Untrusted
+        );
     }
 
     #[test]

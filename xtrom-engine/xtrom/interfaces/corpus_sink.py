@@ -26,11 +26,13 @@ Reference production implementation lives in ``xtrom_intel`` (corpus
 side) and the control-plane audit handlers (WORM audit side). Both
 conform to this interface.
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 
 class CorpusSinkError(Exception):

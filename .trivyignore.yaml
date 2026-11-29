@@ -1,0 +1,7 @@
+# trivy config exceptions (security.yml): per check, per path, each with the reason.
+misconfigurations:
+  - id: AWS-0104
+    paths: ["xtrom-gateway/deploy/terraform/data_plane_customer_vpc/main.tf"]
+    statement: >-
+      Gateway egress to model and tool providers (dynamic SaaS IPs). Destination control is the gateway's
+      deny-by-default egress allowlist, enforced in-process; a security group can only pin ports.

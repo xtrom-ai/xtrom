@@ -1,39 +1,53 @@
 """The workspace mode in the Python SDK (docs/design/WORKSPACE-MODE.md): it wins over the local mode both
 ways, monitor loosens only while fresh and unexpired, and nothing stale, malformed or absent loosens."""
+
 import json
 import tempfile
 import time
 from pathlib import Path
 
-
 from xtrom_sdk import workspace as W  # noqa: E402
 from xtrom_sdk.local import state as S  # noqa: E402
 
 NOW = 1_800_000_000.0
-iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
 MON = {"mode": "monitor", "expires_at": iso(NOW + 3600)}
 
 
 def test_parse_accepts_only_a_well_formed_answer():
     assert W.parse({"workspace_mode": MON}) == {**MON, "held": {}}
-    assert W.parse({"workspace_mode": {"mode": "enforce", "expires_at": "x"}}) == {"mode": "enforce", "expires_at": None,
-                                                                                  "held": {}}
-    for bad in ({}, {"workspace_mode": None}, {"workspace_mode": {"mode": "off"}},
-                {"workspace_mode": {"mode": "monitor"}}, {"workspace_mode": {"mode": "monitor", "expires_at": "soon"}}):
+    assert W.parse({"workspace_mode": {"mode": "enforce", "expires_at": "x"}}) == {
+        "mode": "enforce",
+        "expires_at": None,
+        "held": {},
+    }
+    for bad in (
+        {},
+        {"workspace_mode": None},
+        {"workspace_mode": {"mode": "off"}},
+        {"workspace_mode": {"mode": "monitor"}},
+        {"workspace_mode": {"mode": "monitor", "expires_at": "soon"}},
+    ):
         assert W.parse(bad) is None, bad
 
 
 def test_the_workspace_wins_both_ways_and_monitor_needs_to_be_fresh_and_live():
-    assert W.resolve("monitor", None, None, NOW) == ("monitor", "local")              # never heard: local
+    assert W.resolve("monitor", None, None, NOW) == ("monitor", "local")  # never heard: local
     assert W.resolve("monitor", {"mode": "enforce"}, NOW - 10 * 86400, NOW) == ("enforce", "workspace")  # sticks
     assert W.resolve("enforce", MON, NOW - 60, NOW) == ("monitor", "workspace")
     assert W.resolve("enforce", MON, NOW - W.FRESH_S - 1, NOW) == ("enforce", "workspace_stale")
-    assert W.resolve("monitor", MON, NOW - 60, NOW + 3601) == ("enforce", "workspace_stale")   # past its end
+    assert W.resolve("monitor", MON, NOW - 60, NOW + 3601) == ("enforce", "workspace_stale")  # past its end
     assert W.resolve("monitor", MON, None, NOW) == ("enforce", "workspace_stale")
 
 
 def test_reporter_hears_the_mode_on_an_accepted_batch_only():
     import xtrom_sdk.reporter as R
+
     heard = []
 
     class Resp:
@@ -77,9 +91,9 @@ def test_a_session_follows_the_workspace_both_ways():
     assert s.mode == "monitor"
     s.mode = "monitor"
     rep.wm = ({"mode": "enforce", "expires_at": None}, time.time() - 86400)
-    assert s.mode_and_source() == ("enforce", "workspace")                   # the workspace wins over code
+    assert s.mode_and_source() == ("enforce", "workspace")  # the workspace wins over code
     rep.wm = ({"mode": "monitor", "expires_at": iso(time.time() + 3600)}, time.time() - W.FRESH_S - 5)
-    assert s.mode == "enforce"                                               # stale monitor never loosens
+    assert s.mode == "enforce"  # stale monitor never loosens
 
 
 def test_the_hook_applies_what_the_shipper_saved_and_fails_safe():
@@ -87,14 +101,14 @@ def test_the_hook_applies_what_the_shipper_saved_and_fails_safe():
         base = Path(d)
         cfg = base / "config.json"
         cfg.write_text(json.dumps({"mode": "monitor"}))
-        assert S.resolve_mode(cfg, NOW)[0] == "monitor"                       # never heard: the config
+        assert S.resolve_mode(cfg, NOW)[0] == "monitor"  # never heard: the config
         S.write_workspace_mode(base, {"mode": "enforce", "expires_at": None}, NOW)
-        assert S.resolve_mode(cfg, NOW) == ("enforce", "workspace")           # workspace wins over config
+        assert S.resolve_mode(cfg, NOW) == ("enforce", "workspace")  # workspace wins over config
         S.write_workspace_mode(base, MON, NOW)
         assert S.resolve_mode(cfg, NOW + 60) == ("monitor", "workspace")
         assert S.resolve_mode(cfg, NOW + W.FRESH_S + 1) == ("enforce", "workspace_stale")
         assert oct((base / S.WORKSPACE_FILE).stat().st_mode & 0o777) == "0o600"
-        (base / S.WORKSPACE_FILE).write_text("{garbage")                       # unreadable: as if never heard
+        (base / S.WORKSPACE_FILE).write_text("{garbage")  # unreadable: as if never heard
         assert S.resolve_mode(cfg, NOW)[0] == "monitor"
         (base / S.WORKSPACE_FILE).write_text(json.dumps({"mode": "monitor", "received_at": NOW}))  # no expiry
         assert S.resolve_mode(cfg, NOW)[0] == "monitor" and S.resolve_mode(cfg, NOW)[1] == "config"
@@ -105,7 +119,9 @@ def test_the_enrollment_token_never_follows_a_redirect():
     never sees the token and the batch pauses (the documented reaction to a redirect)."""
     import http.server
     import threading
+
     from xtrom_sdk.reporter import post_events
+
     seen = {}
 
     class Elsewhere(http.server.BaseHTTPRequestHandler):
@@ -142,7 +158,6 @@ def test_the_enrollment_token_never_follows_a_redirect():
     assert "auth" not in seen and result == "pause"
 
 
-
 def test_a_quarantined_or_held_agent_is_stopped_even_in_monitor():
     """Containment that stops the agent (design/CONTAINMENT-ENFORCEMENT.md): the workspace's quarantine refuses
     every call by the agent, a SOC hold makes every call wait for a person, in monitor mode too; an unverifiable
@@ -151,8 +166,10 @@ def test_a_quarantined_or_held_agent_is_stopped_even_in_monitor():
 
     class Rep:
         wm = None
+
         def workspace_mode(self):
             return self.wm, NOW
+
         def report(self, _e):
             pass
 
@@ -177,19 +194,20 @@ def test_a_quarantined_or_held_agent_is_stopped_even_in_monitor():
     except StepUpRequired as e:
         assert e.decision.reason_code == "agent.held"
     s._reporter.wm = {**MON, "held": W._held([{"agent": "svc-a", "mode": "hold", "until": int(NOW - 1)}])}
-    assert read_file("x") == "ok"                                        # the hold ended
+    assert read_file("x") == "ok"  # the hold ended
     s._reporter.wm = {**MON, "held": W._held([{"agent": "svc-b", "mode": "block"}])}
-    assert read_file("x") == "ok"                                        # another agent's quarantine
+    assert read_file("x") == "ok"  # another agent's quarantine
 
 
 def test_an_unverifiable_answer_never_releases_a_hold():
     from xtrom_sdk import reporter as R
+
     rep = R.DecisionReporter("https://cp.example", "t")
     try:
         rep._note_mode({**MON, "held": W._held([{"agent": "svc-a", "mode": "block"}])})
-        rep._note_mode({"mode": "enforce", "expires_at": None})          # a directive that didn't verify
+        rep._note_mode({"mode": "enforce", "expires_at": None})  # a directive that didn't verify
         assert W.held_as(rep.workspace_mode()[0], "svc-a", NOW) == "block"
-        rep._note_mode({"mode": "enforce", "expires_at": None, "held": {}})   # a verified release
+        rep._note_mode({"mode": "enforce", "expires_at": None, "held": {}})  # a verified release
         assert W.held_as(rep.workspace_mode()[0], "svc-a", NOW) == ""
     finally:
         rep.close()

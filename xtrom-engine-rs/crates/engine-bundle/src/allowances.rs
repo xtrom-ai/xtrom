@@ -58,9 +58,9 @@ pub struct Hold {
 #[must_use]
 pub fn coverable_scopes(reason_code: &str) -> &'static [&'static str] {
     match reason_code {
-        "ifc.untrusted_content_stepup" | "ifc.context_tainted_stepup" | "policy.destructive_prod_stepup" => {
-            &["call", "session", "window"]
-        }
+        "ifc.untrusted_content_stepup"
+        | "ifc.context_tainted_stepup"
+        | "policy.destructive_prod_stepup" => &["call", "session", "window"],
         "policy.transfer_threshold_stepup" | "egress.secret_to_durable_sink" => &["call"],
         _ => &[],
     }
@@ -111,7 +111,11 @@ pub fn match_allowance<'a>(
     }
     let cond = data_rank(data_condition(hold)).unwrap_or(u8::MAX);
     let mut sorted: Vec<&Allowance> = allowances.iter().collect();
-    sorted.sort_by(|a, b| scope_order(&a.scope).cmp(&scope_order(&b.scope)).then_with(|| a.id.cmp(&b.id)));
+    sorted.sort_by(|a, b| {
+        scope_order(&a.scope)
+            .cmp(&scope_order(&b.scope))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     for a in sorted {
         if a.revoked_at.is_some() || a.expires_at <= now {
             continue;
@@ -175,10 +179,16 @@ pub fn load_verified_allowances(
         return Err(BundleError::UnsupportedSchema(p.schema));
     }
     if p.tenant != tenant || p.agent != agent {
-        return Err(BundleError::WrongTarget(format!("{}/{}, not {tenant}/{agent}", p.tenant, p.agent)));
+        return Err(BundleError::WrongTarget(format!(
+            "{}/{}, not {tenant}/{agent}",
+            p.tenant, p.agent
+        )));
     }
     if p.signed_at < min_signed_at {
-        return Err(BundleError::Rollback(format!("{} < {min_signed_at}", p.signed_at)));
+        return Err(BundleError::Rollback(format!(
+            "{} < {min_signed_at}",
+            p.signed_at
+        )));
     }
     Ok(p.allowances)
 }

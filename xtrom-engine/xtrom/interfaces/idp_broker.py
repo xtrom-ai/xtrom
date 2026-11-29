@@ -22,6 +22,7 @@ The reference production implementations live in ``xtrom_jit.broker`` and
 are re-exported via ``xtrom_jit.resolve_backend``. New backends should
 subclass this ABC and register with ``AVAILABLE_BACKENDS`` in that module.
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

@@ -58,7 +58,9 @@ func TestEverythingElseRefusesTheCall(t *testing.T) {
 		"error status": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) },
 		"not output":   func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) },
 		"slow":         func(w http.ResponseWriter, _ *http.Request) { time.Sleep(300 * time.Millisecond) },
-		"redirect":     func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "https://elsewhere.example/", 302) },
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://elsewhere.example/", http.StatusFound)
+		},
 	}
 	for name, h := range answers {
 		gw := httptest.NewServer(h)

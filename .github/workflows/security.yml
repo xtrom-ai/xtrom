@@ -10,10 +10,20 @@ on:
   schedule:
     - cron: "23 5 * * 1"      # weekly: new advisories against unchanged code
 
+concurrency:   # a newer push to the same branch or PR replaces the run in progress
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 env:
+  ACTIONLINT_VERSION: "v1.7.9"
+  ZIZMOR_VERSION: "1.20.0"
+  HADOLINT_VERSION: "2.14.0"
+  HADOLINT_SHA256: "6bf226944684f56c84dd014e8b979d27425c0148f61b3bd99bcc6f39e9dc5a47"
+  TRIVY_VERSION: "0.75.0"
+  TRIVY_SHA256: "c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f"
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   SEMGREP_VERSION: "1.180.0"
@@ -23,12 +33,35 @@ env:
   CARGO_AUDIT_VERSION: "0.22.2"
 
 jobs:
+  workflows:
+    name: workflows, shell and Dockerfiles (actionlint, zizmor, shellcheck, hadolint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: actionlint (workflow syntax, expressions, and shellcheck over every run script)
+        run: go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+      - name: zizmor (workflow security)
+        run: pip install "zizmor==${ZIZMOR_VERSION}" && zizmor --offline .github/workflows
+      - name: shellcheck (shell scripts)
+        run: |
+          shellcheck --version | head -2
+          git ls-files -z '*.sh' | xargs -0 -r shellcheck -S style
+      - name: hadolint (Dockerfiles, sha256-verified)
+        run: |
+          curl -fsSLo hadolint "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "${HADOLINT_SHA256}  hadolint" | sha256sum -c -
+          chmod +x hadolint
+          git ls-files -z '*Dockerfile*' | xargs -0 -r ./hadolint
+
   secrets:
     name: secrets (gitleaks, full history)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, persist-credentials: false }
       - name: install gitleaks (sha256-verified)
         run: |
           f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -42,6 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - run: pip install "semgrep==${SEMGREP_VERSION}"
@@ -63,6 +97,7 @@ jobs:
     defaults: { run: { working-directory: xtrom-gateway } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: xtrom-gateway/go.mod, cache-dependency-path: xtrom-gateway/go.sum }
       - run: |
@@ -78,6 +113,7 @@ jobs:
     defaults: { run: { working-directory: xtrom-engine-rs } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned
         with: { toolchain: stable }
       - run: cargo install cargo-audit --version "${CARGO_AUDIT_VERSION}" --locked
@@ -88,9 +124,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - run: pip install "pip-audit==${PIP_AUDIT_VERSION}"
       # The Python SDK's runtime deps including opt-in extras, read from its pyproject (the TypeScript SDK has
       # no runtime dependencies; scripts/check_packages.py enforces that).
       - run: python3 scripts/sdk_audit_requirements.py > /tmp/sdk-requirements.txt && pip-audit --strict -r /tmp/sdk-requirements.txt
+
+  iac:
+    name: IaC + Dockerfile + Helm (trivy config)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: install trivy (sha256-verified)
+        run: |
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLo "$f" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
+          echo "${TRIVY_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" trivy && sudo mv trivy /usr/local/bin/
+      - run: trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore.yaml --skip-dirs '**/node_modules' .

@@ -22,6 +22,7 @@ client-credentials token → optional JWKS fetch. Refresh, PKCE, and
 device-flow are *out of scope* for a broker meant to mint short-lived
 tokens for machine identities.
 """
+
 from __future__ import annotations
 
 import json
@@ -29,8 +30,9 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from xtrom.interfaces import IdPBrokerError
 
@@ -61,9 +63,7 @@ class _HTTPSOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
         if not newurl.lower().startswith("https://"):
-            raise IdPBrokerError(
-                f"transport refuses redirect to non-https URL (HTTP {code})"
-            )
+            raise IdPBrokerError(f"transport refuses redirect to non-https URL (HTTP {code})")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -164,8 +164,9 @@ class FixtureTransport:
 SecretResolver = Callable[[str], str]
 
 
-def resolve_secret(secret_ref: str, *, kms_resolver: SecretResolver | None = None,
-                   vault_resolver: SecretResolver | None = None) -> str:
+def resolve_secret(
+    secret_ref: str, *, kms_resolver: SecretResolver | None = None, vault_resolver: SecretResolver | None = None
+) -> str:
     """Resolve ``env:NAME`` / ``kms:arn`` / ``vault:path`` to a plaintext value.
 
     ``env:`` reads ``os.environ`` and refuses empty values.
@@ -234,8 +235,13 @@ class OidcClient:
         return doc
 
     def client_credentials(
-        self, token_endpoint: str, *, client_id: str, client_secret: str,
-        scope: str, audience: str | None = None,
+        self,
+        token_endpoint: str,
+        *,
+        client_id: str,
+        client_secret: str,
+        scope: str,
+        audience: str | None = None,
     ) -> dict[str, Any]:
         form = {
             "grant_type": "client_credentials",
@@ -247,9 +253,10 @@ class OidcClient:
             form["audience"] = audience
         body = urllib.parse.urlencode(form).encode()
         status, resp = self._transport.fetch(
-            token_endpoint, method="POST", body=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded",
-                     "Accept": "application/json"},
+            token_endpoint,
+            method="POST",
+            body=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
         )
         if status != 200:
             raise IdPBrokerError(f"token endpoint returned HTTP {status}")
@@ -261,6 +268,9 @@ class OidcClient:
 
 
 __all__ = [
-    "FixtureTransport", "OidcClient", "Transport", "UrllibTransport",
+    "FixtureTransport",
+    "OidcClient",
+    "Transport",
+    "UrllibTransport",
     "resolve_secret",
 ]

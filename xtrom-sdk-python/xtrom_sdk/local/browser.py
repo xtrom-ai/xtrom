@@ -20,6 +20,7 @@ Kinds:
   upload       hand local files to the page.
   credentials  read or change cookies, localStorage, sessionStorage, storage state.
 """
+
 from __future__ import annotations
 
 import re
@@ -31,52 +32,85 @@ KINDS = ("observe", "input", "interact", "submit", "navigate", "exec", "upload",
 # MCP servers whose tools drive a browser. Matched as a whole word in the server name.
 _SERVER_RE = re.compile(
     r"(^|[_-])(playwright|puppeteer|browser|browsermcp|chrome|chromium|devtools|stagehand|browserbase"
-    r"|hyperbrowser|steel|selenium|webdriver|browser_use)([_-]|$)", re.I)
+    r"|hyperbrowser|steel|selenium|webdriver|browser_use)([_-]|$)",
+    re.I,
+)
 # Tool-name prefixes that say "browser" even when the server is named something else.
 _PREFIX_RE = re.compile(r"^(browserbase_stagehand|browserbase|browser|puppeteer|playwright|stagehand|chrome)_", re.I)
 
 _OP_TABLE: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("credentials", re.compile(r"(^|_)(cookies?|local_?storage|session_?storage|storage_state|indexed_?db)(_|$)")),
-    ("exec", re.compile(
-        r"^(evaluate(_script)?|run_code(_unsafe)?|javascript(_tool)?|execute(_\w+)?|run_script|eval"
-        r"|(install|reload|uninstall)_extension|trigger_extension_action|(install|launch|uninstall)_pwa"
-        r"|shortcuts_execute|route|unroute|network_state_set|set_extra_http_headers)$")),
+    (
+        "exec",
+        re.compile(
+            r"^(evaluate(_script)?|run_code(_unsafe)?|javascript(_tool)?|execute(_\w+)?|run_script|eval"
+            r"|(install|reload|uninstall)_extension|trigger_extension_action|(install|launch|uninstall)_pwa"
+            r"|shortcuts_execute|route|unroute|network_state_set|set_extra_http_headers)$"
+        ),
+    ),
     ("upload", re.compile(r"^(file_upload|upload(_file|_image)?|drop|set_input_files)$")),
     ("navigate", re.compile(r"^(navigate(_page)?|goto|go_to|open_url|open_page|new_page|new_tab|tabs_create(_mcp)?)$")),
     ("dialog", re.compile(r"^handle_dialog$")),
     ("key", re.compile(r"^(press_key|press|key|keyboard_press)$")),
     ("input", re.compile(r"^(type(_text)?|fill(_form|_in)?|form_input|select_option|select|set_value)$")),
     ("interact", re.compile(r"^(click(_at)?|double_click|drag|hover|tap|act)$")),
-    ("observe", re.compile(
-        r"^(snapshot|take_snapshot|screenshot|take_screenshot|\w*console_messages?|\w*network_requests?"
-        r"|tabs|tabs_context(_mcp)?|list_pages|select_page|close(_page)?|resize(_page|_window)?|wait(_for)?"
-        r"|find|read_page|get_page_text|get_text|extract|observe|navigate_back|navigate_forward|go_back"
-        r"|go_forward|emulate(_media)?|pdf_save|get_config|lighthouse_audit|get_css_styles|performance_\w+"
-        r"|\w*heapsnapshot\w*|screencast_\w+|list_\w+|get_\w+|install|session_create|session_close)$")),
+    (
+        "observe",
+        re.compile(
+            r"^(snapshot|take_snapshot|screenshot|take_screenshot|\w*console_messages?|\w*network_requests?"
+            r"|tabs|tabs_context(_mcp)?|list_pages|select_page|close(_page)?|resize(_page|_window)?|wait(_for)?"
+            r"|find|read_page|get_page_text|get_text|extract|observe|navigate_back|navigate_forward|go_back"
+            r"|go_forward|emulate(_media)?|pdf_save|get_config|lighthouse_audit|get_css_styles|performance_\w+"
+            r"|\w*heapsnapshot\w*|screencast_\w+|list_\w+|get_\w+|install|session_create|session_close)$"
+        ),
+    ),
 )
 
 # The visible label of what the agent is about to click. Words that mean "this commits something".
 _COMMIT_RE = re.compile(
     r"\b(submit|send|pay|payment|buy|purchase|order|checkout|check out|confirm|delete|remove|transfer|post"
     r"|publish|sign ?in|sign ?up|log ?in|authori[sz]e|allow|approve|accept|grant|save|subscribe|install"
-    r"|merge|deploy|book|reserve|donate|withdraw|share|invite|reply|comment|upload|continue)\b", re.I)
+    r"|merge|deploy|book|reserve|donate|withdraw|share|invite|reply|comment|upload|continue)\b",
+    re.I,
+)
 _ENTER_RE = re.compile(r"(^|\+)(enter|return|kp_enter|numpadenter)$", re.I)
 
-_COMPUTER_OBSERVE = frozenset({"screenshot", "zoom", "cursor_position", "mouse_move", "scroll", "wait",
-                               "scroll_to", "find"})
-_COMPUTER_INTERACT = frozenset({"left_click", "right_click", "middle_click", "double_click", "triple_click",
-                                "left_click_drag", "left_mouse_down", "left_mouse_up", "hold_key"})
+_COMPUTER_OBSERVE = frozenset(
+    {"screenshot", "zoom", "cursor_position", "mouse_move", "scroll", "wait", "scroll_to", "find"}
+)
+_COMPUTER_INTERACT = frozenset(
+    {
+        "left_click",
+        "right_click",
+        "middle_click",
+        "double_click",
+        "triple_click",
+        "left_click_drag",
+        "left_mouse_down",
+        "left_mouse_up",
+        "hold_key",
+    }
+)
 _TYPED_KEYS = ("text", "value", "values", "promptText", "prompt_text", "function", "code", "script")
-_LABEL_KEYS = ("element", "startElement", "endElement", "description", "action", "instruction", "label", "name",
-               "selector")
+_LABEL_KEYS = (
+    "element",
+    "startElement",
+    "endElement",
+    "description",
+    "action",
+    "instruction",
+    "label",
+    "name",
+    "selector",
+)
 
 
 @dataclass(frozen=True)
 class BrowserOp:
     kind: str
     url: str | None = None
-    typed: tuple[str, ...] = field(default_factory=tuple)   # text the agent puts into the page
-    files: tuple[str, ...] = field(default_factory=tuple)   # local paths handed to the page
+    typed: tuple[str, ...] = field(default_factory=tuple)  # text the agent puts into the page
+    files: tuple[str, ...] = field(default_factory=tuple)  # local paths handed to the page
 
 
 def _words(name: str) -> str:

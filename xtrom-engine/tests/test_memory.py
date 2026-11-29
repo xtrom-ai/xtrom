@@ -1,5 +1,6 @@
 """Memory provenance reference (docs/design/MEMORY-PROVENANCE.md): reproduces memory_golden.json, which the
 TS SDK, the Go gateway and the Rust engine are held to."""
+
 import json
 import os
 
@@ -35,14 +36,14 @@ def test_provenance_is_bounded_and_eviction_fails_safe():
     p.MAX_FINGERPRINTS = 3
     for i in range(5):
         p.record_write(f"clean memory number {i} long enough", False)
-    assert p.trust_of("clean memory number 0 long enough") is Trust.UNTRUSTED     # evicted → unknown → default
+    assert p.trust_of("clean memory number 0 long enough") is Trust.UNTRUSTED  # evicted → unknown → default
     assert p.trust_of("clean memory number 4 long enough") is Trust.TRUSTED
 
 
 def test_recalled_objects_are_read_and_unreadable_content_is_never_trusted():
     from dataclasses import dataclass
 
-    class Document:                                  # the shape LangChain retrievers return
+    class Document:  # the shape LangChain retrievers return
         def __init__(self, text, metadata):
             self.page_content, self.metadata = text, metadata
 
@@ -66,12 +67,13 @@ def test_recalled_objects_are_read_and_unreadable_content_is_never_trusted():
         assert p.trust_of(recalled, Trust.TRUSTED) is Trust.UNTRUSTED, recalled
     assert p.trust_of([Document(clean, {"source": "notes"})]) is Trust.TRUSTED
     assert p.trust_of(clean.encode()) is Trust.TRUSTED
-    assert p.trust_of([Opaque(poison)]) is Trust.UNTRUSTED             # unreadable → unknown → default
+    assert p.trust_of([Opaque(poison)]) is Trust.UNTRUSTED  # unreadable → unknown → default
     assert p.trust_of([Opaque(poison)], Trust.TRUSTED) is Trust.TRUSTED  # ...which a customer may set
 
 
 def test_hostile_input_stays_bounded():
     import time
+
     deep = {}
     cur = deep
     for _ in range(5000):

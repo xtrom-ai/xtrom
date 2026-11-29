@@ -18,7 +18,7 @@ test("golden vectors: identical flags and byte counts to the Python engine and G
       const r = inspectResult(v.result);
       assert.deepEqual(r.flags, v.flags, v.note);
       assert.equal(r.bytes, v.bytes, v.note);
-      assert.equal(["secret", "instruction", "hidden_unicode", "truncated"].some((f) => r.flags.includes(f)), v.ctx_taint, v.note);
+      assert.equal((["secret", "instruction", "hidden_unicode", "truncated"] as const).some((f) => r.flags.includes(f)), v.ctx_taint, v.note);
     }
   });
 

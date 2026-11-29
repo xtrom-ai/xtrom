@@ -1,4 +1,5 @@
 """Local inventory (docs/design/LOCAL-INVENTORY.md): what a machine reports, and what it must never report."""
+
 import json
 import tempfile
 from pathlib import Path
@@ -11,8 +12,9 @@ CANARY = "CANARY-SECRET-DO-NOT-SEND"
 
 
 def _build():
-    return build_inventory(FIX / GOLDEN["home"], env={}, platform=GOLDEN["platform"],
-                           hooked=lambda a: a in GOLDEN["hooked"])
+    return build_inventory(
+        FIX / GOLDEN["home"], env={}, platform=GOLDEN["platform"], hooked=lambda a: a in GOLDEN["hooked"]
+    )
 
 
 def test_matches_the_shared_golden_inventory():
@@ -21,16 +23,27 @@ def test_matches_the_shared_golden_inventory():
 
 def test_nothing_sensitive_leaves_the_machine():
     wire = json.dumps(_build())
-    for leak in (CANARY, "alice-canary", "/api/mcp", "?key", "user:", "GITHUB_PERSONAL_ACCESS_TOKEN",
-                 "Authorization", "--password", "API_KEY", "user-canary-id", "/Users/"):
+    for leak in (
+        CANARY,
+        "alice-canary",
+        "/api/mcp",
+        "?key",
+        "user:",
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "Authorization",
+        "--password",
+        "API_KEY",
+        "user-canary-id",
+        "/Users/",
+    ):
         assert leak not in wire, leak
 
 
 def test_risk_is_judged_from_the_setup():
     by = {s["name"]: s for s in _build()["servers"]}
-    assert by["zapier"]["host"] == "https://mcp.zapier.com"                       # the path held the key
+    assert by["zapier"]["host"] == "https://mcp.zapier.com"  # the path held the key
     assert by["insecure"]["notes"] == ["plain_http", "remote"]
-    assert by["loopback"]["notes"] == []                                         # localhost is not remote
+    assert by["loopback"]["notes"] == []  # localhost is not remote
     assert "unpinned_package" in by["github"]["notes"] and by["pinned"]["notes"] == []
     assert by["latest"]["notes"] == ["unpinned_package"] and by["docs"]["notes"] == []
     assert by["linear"]["notes"] == ["remote", "static_auth"]
@@ -54,19 +67,26 @@ def test_broken_configs_never_raise():
 
 def test_a_large_setup_is_cut_to_fit_ingest_keeping_the_risky_servers():
     import hashlib
+
     home = Path(tempfile.mkdtemp())
-    servers = {f"srv-{i:03d}": {"command": "npx", "args": ["-y", f"@demo/pkg-{i:03d}@1.0.0"],
-                                **({"env": {"API_TOKEN": "x"}} if i % 5 == 0 else {})} for i in range(400)}
+    servers = {
+        f"srv-{i:03d}": {
+            "command": "npx",
+            "args": ["-y", f"@demo/pkg-{i:03d}@1.0.0"],
+            **({"env": {"API_TOKEN": "x"}} if i % 5 == 0 else {}),
+        }
+        for i in range(400)
+    }
     (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
     inv = build_inventory(home, env={}, platform="linux")
     names = [s["name"] for s in inv["servers"]]
     assert inv["truncated"] is True and len(json.dumps(inv, separators=(",", ":"))) <= 30_000
-    assert sum(1 for s in inv["servers"] if s["notes"]) == 80                     # every risky one kept
+    assert sum(1 for s in inv["servers"] if s["notes"]) == 80  # every risky one kept
     assert (len(names), hashlib.sha256(",".join(names).encode()).hexdigest()[:16]) == (197, "53c4f5b3e082bd08")  # = TS
 
 
 def test_fingerprint_changes_only_with_the_inventory():
-    assert inventory_fingerprint(GOLDEN["inventory"]) == GOLDEN["fingerprint"]   # the TS SDK computes the same
+    assert inventory_fingerprint(GOLDEN["inventory"]) == GOLDEN["fingerprint"]  # the TS SDK computes the same
     a, b = _build(), _build()
     assert inventory_fingerprint(a) == inventory_fingerprint(b)
     b["agents"][0]["hooked"] = not b["agents"][0]["hooked"]

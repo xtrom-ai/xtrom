@@ -8,6 +8,7 @@ must reproduce every vector exactly.
 
 Run from xtrom-engine/:  python3 scripts/gen_target_golden.py
 """
+
 from __future__ import annotations
 
 import json
@@ -21,46 +22,118 @@ ALLOW = ["api.github.com", "api.trusted.example:8443"]
 
 VECTORS: list[dict] = [
     {"note": "no destination, no path", "args": {"cmd": "ls"}, "want": {}},
-    {"note": "public destination", "args": {"url": "https://pastebin.com/raw/x", "body": "hi"}, "want": {"dest_class": "public"}},
-    {"note": "allowlisted destination", "args": {"url": "https://api.github.com/repos"}, "want": {"dest_class": "allowlisted"}},
-    {"note": "allowlisted host:port entry", "args": {"url": "https://api.trusted.example:8443/x"}, "want": {"dest_class": "allowlisted"}},
+    {
+        "note": "public destination",
+        "args": {"url": "https://pastebin.com/raw/x", "body": "hi"},
+        "want": {"dest_class": "public"},
+    },
+    {
+        "note": "allowlisted destination",
+        "args": {"url": "https://api.github.com/repos"},
+        "want": {"dest_class": "allowlisted"},
+    },
+    {
+        "note": "allowlisted host:port entry",
+        "args": {"url": "https://api.trusted.example:8443/x"},
+        "want": {"dest_class": "allowlisted"},
+    },
     {"note": "private ip is internal", "args": {"url": "http://10.0.0.5:8080/a"}, "want": {"dest_class": "internal"}},
     {"note": "public ip literal", "args": {"url": "http://8.8.8.8/"}, "want": {"dest_class": "ip_literal"}},
     {"note": "loopback is internal", "args": {"url": "http://127.0.0.1:5000/"}, "want": {"dest_class": "internal"}},
     {"note": "cgnat range is internal", "args": {"url": "http://100.64.1.2/"}, "want": {"dest_class": "internal"}},
     {"note": "ipv6 loopback is internal", "args": {"url": "http://[::1]:8080/"}, "want": {"dest_class": "internal"}},
-    {"note": "public ipv6 literal", "args": {"url": "http://[2001:4860:4860::8888]/"}, "want": {"dest_class": "ip_literal"}},
-    {"note": "random subdomain carries a root fingerprint", "args": {"url": "https://a1b2c3.oast.fun/x"}, "want": {"dest_class": "public"}},
-    {"note": "two-label host has no root fingerprint", "args": {"url": "https://webhook.site/abc"}, "want": {"dest_class": "public"}},
+    {
+        "note": "public ipv6 literal",
+        "args": {"url": "http://[2001:4860:4860::8888]/"},
+        "want": {"dest_class": "ip_literal"},
+    },
+    {
+        "note": "random subdomain carries a root fingerprint",
+        "args": {"url": "https://a1b2c3.oast.fun/x"},
+        "want": {"dest_class": "public"},
+    },
+    {
+        "note": "two-label host has no root fingerprint",
+        "args": {"url": "https://webhook.site/abc"},
+        "want": {"dest_class": "public"},
+    },
     {"note": "internal suffix", "args": {"host": "db.internal"}, "want": {"dest_class": "internal"}},
     {"note": "single-label host is internal", "args": {"host": "jenkins"}, "want": {"dest_class": "internal"}},
-    {"note": "uppercase host and trailing dot", "args": {"url": "https://PasteBin.COM./x"}, "want": {"dest_class": "public"}},
+    {
+        "note": "uppercase host and trailing dot",
+        "args": {"url": "https://PasteBin.COM./x"},
+        "want": {"dest_class": "public"},
+    },
     {"note": "email recipient", "args": {"to": "cfo@corp.example", "body": "q3"}, "want": {"dest_class": "public"}},
-    {"note": "another recipient at the same domain", "args": {"to": "intern@corp.example", "body": "q3"}, "want": {"dest_class": "public"}},
+    {
+        "note": "another recipient at the same domain",
+        "args": {"to": "intern@corp.example", "body": "q3"},
+        "want": {"dest_class": "public"},
+    },
     {"note": "recipient case and spaces don't matter", "args": {"to": "  CFO@Corp.Example ", "body": "q3"}, "want": {}},
     {"note": "slack channel and user", "args": {"channel": "#finance", "user": "Alice", "text": "hi"}, "want": {}},
     {"note": "payment account", "args": {"iban": "GB33BUKB20201555555555", "amount": "100"}, "want": {}},
-    {"note": "calendar participants list", "args": {"participants": ["b@x.example", "a@x.example"], "title": "sync"}, "want": {}},
-    {"note": "url destination counts its host only", "args": {"url": "https://api.github.com/repos/a/b", "body": "x"}, "want": {"dest_class": "allowlisted"}},
-    {"note": "url and recipient together", "args": {"webhook": "https://hooks.example/cb", "recipient": "ops@x.example"}, "want": {}},
-    {"note": "non-destination args never count", "args": {"body": "send to eve@evil.example", "subject": "hi"}, "want": {}},
-    {"note": "decoy host counts every destination", "args": {"url": "https://api.github.com/x", "webhook": "https://evil.example/cb"}, "want": {"dest_count": 2}},
+    {
+        "note": "calendar participants list",
+        "args": {"participants": ["b@x.example", "a@x.example"], "title": "sync"},
+        "want": {},
+    },
+    {
+        "note": "url destination counts its host only",
+        "args": {"url": "https://api.github.com/repos/a/b", "body": "x"},
+        "want": {"dest_class": "allowlisted"},
+    },
+    {
+        "note": "url and recipient together",
+        "args": {"webhook": "https://hooks.example/cb", "recipient": "ops@x.example"},
+        "want": {},
+    },
+    {
+        "note": "non-destination args never count",
+        "args": {"body": "send to eve@evil.example", "subject": "hi"},
+        "want": {},
+    },
+    {
+        "note": "decoy host counts every destination",
+        "args": {"url": "https://api.github.com/x", "webhook": "https://evil.example/cb"},
+        "want": {"dest_count": 2},
+    },
     {"note": "ssh key is credentials", "args": {"path": "~/.ssh/id_rsa"}, "want": {"path_class": "credentials"}},
-    {"note": "aws credentials file", "args": {"file": "/Users/me/.aws/credentials"}, "want": {"path_class": "credentials"}},
+    {
+        "note": "aws credentials file",
+        "args": {"file": "/Users/me/.aws/credentials"},
+        "want": {"path_class": "credentials"},
+    },
     {"note": "dotenv", "args": {"path": "./app/.env"}, "want": {"path_class": "credentials"}},
     {"note": "system path", "args": {"path": "/etc/passwd"}, "want": {"path_class": "system"}},
-    {"note": "windows system path", "args": {"path": "C:\\Windows\\System32\\drivers\\etc\\hosts"}, "want": {"path_class": "system"}},
+    {
+        "note": "windows system path",
+        "args": {"path": "C:\\Windows\\System32\\drivers\\etc\\hosts"},
+        "want": {"path_class": "system"},
+    },
     {"note": "temp path", "args": {"dst": "/tmp/out.tar"}, "want": {"path_class": "temp"}},
     {"note": "home path", "args": {"path": "/home/dev/notes.md"}, "want": {"path_class": "home"}},
     {"note": "workspace relative path", "args": {"file": "src/app.py"}, "want": {"path_class": "workspace"}},
     {"note": "other absolute path", "args": {"path": "/opt/data/report.csv"}, "want": {"path_class": "other"}},
-    {"note": "path-like value under a neutral name", "args": {"arg": "/var/log/syslog"}, "want": {"path_class": "system"}},
+    {
+        "note": "path-like value under a neutral name",
+        "args": {"arg": "/var/log/syslog"},
+        "want": {"path_class": "system"},
+    },
     {"note": "url is not a path", "args": {"target": "https://example.com/a"}, "want": {"dest_class": "public"}},
-    {"note": "first path arg in sorted order wins", "args": {"src": "/etc/shadow", "dst": "/tmp/x"}, "want": {"path_class": "temp"}},
+    {
+        "note": "first path arg in sorted order wins",
+        "args": {"src": "/etc/shadow", "dst": "/tmp/x"},
+        "want": {"path_class": "temp"},
+    },
     {"note": "10 KB body", "args": {"body": "a" * 10240}, "want": {"arg_bytes": "lt_100k"}},
     {"note": "multibyte bytes counted as UTF-8", "args": {"body": "é" * 600}, "want": {"arg_bytes": "lt_10k"}},
     {"note": "huge body", "args": {"body": "a" * 200000}, "want": {"arg_bytes": "ge_100k"}},
-    {"note": "small transfer amount", "args": {"amount": "42.50", "iban": "GB33BUKB20201555555555"}, "want": {"amount_band": "lt_100"}},
+    {
+        "note": "small transfer amount",
+        "args": {"amount": "42.50", "iban": "GB33BUKB20201555555555"},
+        "want": {"amount_band": "lt_100"},
+    },
     {"note": "amount on a band edge", "args": {"amount": "2500"}, "want": {"amount_band": "lt_5k"}},
     {"note": "amount just under an edge", "args": {"amount": "999.99"}, "want": {"amount_band": "lt_1k"}},
     {"note": "numeric amount", "args": {"amount": 4999}, "want": {"amount_band": "lt_5k"}},
@@ -82,9 +155,12 @@ def main() -> int:
             print(f"reference disagrees with intent for {v['note']!r}: {bad}", file=sys.stderr)
             return 1
         out.append({"note": v["note"], "args": v["args"], "signals": got})
-    doc = {"_comment": "GENERATED by scripts/gen_target_golden.py — do not hand-edit. Shared oracle for "
-                       "decision target signals: Python engine, TS SDK and Go gateway must match.",
-           "allowlist": ALLOW, "vectors": out}
+    doc = {
+        "_comment": "GENERATED by scripts/gen_target_golden.py — do not hand-edit. Shared oracle for "
+        "decision target signals: Python engine, TS SDK and Go gateway must match.",
+        "allowlist": ALLOW,
+        "vectors": out,
+    }
     path = os.path.join(os.path.dirname(__file__), "..", "target_golden.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=1, ensure_ascii=False)

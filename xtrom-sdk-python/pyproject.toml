@@ -1,6 +1,6 @@
 [project]
 name = "xtrom-sdk"
-version = "0.5.3"
+version = "0.5.4"
 description = "Xtrom SDK — wrap AI-agent tools with runtime enforcement (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"

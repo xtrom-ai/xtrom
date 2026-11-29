@@ -16,12 +16,14 @@ from .hook import paths
 MARKER = _agents.MARKER_PY
 
 
-def _settings_path(scope: str = "user", home: Path | None = None, project_dir: Path | None = None,
-                   agent: str = _agents.DEFAULT_AGENT) -> Path:
+def _settings_path(
+    scope: str = "user", home: Path | None = None, project_dir: Path | None = None, agent: str = _agents.DEFAULT_AGENT
+) -> Path:
     if agent not in _agents.AGENTS:
         raise ValueError(f"unknown agent {agent!r}")
-    return _agents.AGENTS[agent].config_path(scope, home or Path.home(), project_dir or Path.cwd(),
-                                             os.environ if home is None else None)
+    return _agents.AGENTS[agent].config_path(
+        scope, home or Path.home(), project_dir or Path.cwd(), os.environ if home is None else None
+    )
 
 
 LAUNCHER_NAME = "xtrom-hook-py.sh"
@@ -37,7 +39,8 @@ _LAUNCHER = """#!/bin/sh
 rc=$?
 [ "$rc" -eq 0 ] && exit 0
 [ "$rc" -eq 2 ] && exit 2
-echo "Xtrom hook could not run (exit $rc), so this tool call is blocked. Fix: re-run 'xtrom install' in a terminal, or 'xtrom uninstall'." >&2
+echo "Xtrom hook could not run (exit $rc), so this tool call is blocked. \
+Fix: re-run 'xtrom install' in a terminal, or 'xtrom uninstall'." >&2
 exit 2
 """
 
@@ -86,9 +89,18 @@ def _write(path: Path, data: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-def install(scope: str = "user", *, monitor: bool = False, strict: bool = False, home: Path | None = None, project_dir: Path | None = None,
-            settings_path: Path | None = None, control_plane_url: str | None = None, token: str | None = None,
-            agent: str = _agents.DEFAULT_AGENT) -> Path:
+def install(
+    scope: str = "user",
+    *,
+    monitor: bool = False,
+    strict: bool = False,
+    home: Path | None = None,
+    project_dir: Path | None = None,
+    settings_path: Path | None = None,
+    control_plane_url: str | None = None,
+    token: str | None = None,
+    agent: str = _agents.DEFAULT_AGENT,
+) -> Path:
     if control_plane_url:
         require_secure_url(control_plane_url)
     adapter = _agents.AGENTS[agent]
@@ -111,14 +123,14 @@ def install(scope: str = "user", *, monitor: bool = False, strict: bool = False,
         prev = prev if isinstance(prev, dict) else {}
     except Exception:
         prev = {}
-    cfg = {"mode": "monitor" if monitor else "enforce"}
-    if strict or prev.get("strict") is True:   # once a managed fleet asks for strict, a re-install keeps it
+    cfg: dict[str, Any] = {"mode": "monitor" if monitor else "enforce"}
+    if strict or prev.get("strict") is True:  # once a managed fleet asks for strict, a re-install keeps it
         cfg["strict"] = True
     for key, val in (("control_plane_url", control_plane_url), ("token", token)):
         if val or prev.get(key):
             cfg[key] = val or prev[key]
     fd = os.open(cfg_paths.config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    _owner_only(fd)                               # an existing file keeps its old mode: tighten it before the token
+    _owner_only(fd)  # an existing file keeps its old mode: tighten it before the token
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(cfg, indent=2) + "\n")
     try:
@@ -131,7 +143,7 @@ def install(scope: str = "user", *, monitor: bool = False, strict: bool = False,
 def _owner_only(fd: int) -> None:
     try:
         os.fchmod(fd, 0o600)
-    except (AttributeError, OSError):              # Windows: no POSIX modes; the per-user profile protects it
+    except (AttributeError, OSError):  # Windows: no POSIX modes; the per-user profile protects it
         pass
 
 
@@ -158,7 +170,7 @@ def set_reporting(control_plane_url: str | None, token: str | None, *, home: Pat
     if control_plane_url:
         cfg["control_plane_url"], cfg["token"] = control_plane_url, token
     fd = os.open(cfg_paths.config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    _owner_only(fd)                               # an existing file keeps its old mode: tighten it before the token
+    _owner_only(fd)  # an existing file keeps its old mode: tighten it before the token
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(cfg, indent=2) + "\n")
     try:
@@ -168,8 +180,14 @@ def set_reporting(control_plane_url: str | None, token: str | None, *, home: Pat
     return bool(control_plane_url)
 
 
-def uninstall(scope: str = "user", *, home: Path | None = None, project_dir: Path | None = None,
-              settings_path: Path | None = None, agent: str = _agents.DEFAULT_AGENT) -> Path:
+def uninstall(
+    scope: str = "user",
+    *,
+    home: Path | None = None,
+    project_dir: Path | None = None,
+    settings_path: Path | None = None,
+    agent: str = _agents.DEFAULT_AGENT,
+) -> Path:
     adapter = _agents.AGENTS[agent]
     path = settings_path or _settings_path(scope, home, project_dir, agent)
     if not path.exists():
@@ -195,8 +213,14 @@ def hooked(agent: str, home: Path | None = None) -> bool:
     return any(_agents.installed(adapter, data, m) for m in (_agents.MARKER_PY, _agents.MARKER_TS))
 
 
-def status(scope: str = "user", *, home: Path | None = None, project_dir: Path | None = None,
-           settings_path: Path | None = None, agent: str = _agents.DEFAULT_AGENT) -> dict[str, Any]:
+def status(
+    scope: str = "user",
+    *,
+    home: Path | None = None,
+    project_dir: Path | None = None,
+    settings_path: Path | None = None,
+    agent: str = _agents.DEFAULT_AGENT,
+) -> dict[str, Any]:
     adapter = _agents.AGENTS[agent]
     path = settings_path or _settings_path(scope, home, project_dir, agent)
     try:
@@ -212,8 +236,13 @@ def status(scope: str = "user", *, home: Path | None = None, project_dir: Path |
     try:
         c = json.loads(cfg.read_text())
         reporting = bool(c.get("control_plane_url") and c.get("token"))
-    except Exception:
+    except Exception:  # noqa: S110 — no readable config means not reporting
         pass
-    return {"agent": agent, "label": adapter.label, "settings_path": str(path), "installed": installed,
-            "runtime_ok": runtime_ok,
-            "reporting": reporting or bool(os.environ.get("XTROM_CONTROL_PLANE_URL") and os.environ.get("XTROM_TOKEN"))}
+    return {
+        "agent": agent,
+        "label": adapter.label,
+        "settings_path": str(path),
+        "installed": installed,
+        "runtime_ok": runtime_ok,
+        "reporting": reporting or bool(os.environ.get("XTROM_CONTROL_PLANE_URL") and os.environ.get("XTROM_TOKEN")),
+    }

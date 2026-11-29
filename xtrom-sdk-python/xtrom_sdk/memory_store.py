@@ -5,6 +5,7 @@ The rule itself is the engine's (xtrom.memory). This keeps its fingerprints in a
 Fingerprints only: no memory content is stored. Any other store (shared database, cache) can be passed
 to Session(memory=...) instead, as long as it offers record_write / trust_of.
 """
+
 from __future__ import annotations
 
 import json
@@ -40,10 +41,10 @@ class FileMemoryProvenance(MemoryProvenance):
             except OSError:
                 pass
             tmp = self.path.with_suffix(".tmp")
-            tmp.unlink(missing_ok=True)     # created fresh below, owner-only from the first byte
+            tmp.unlink(missing_ok=True)  # created fresh below, owner-only from the first byte
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as f:
                 f.write(json.dumps(self.entries()))
             tmp.replace(self.path)
         except OSError:
-            pass    # in memory for this run; a later read fails safe to the policy default
+            pass  # in memory for this run; a later read fails safe to the policy default

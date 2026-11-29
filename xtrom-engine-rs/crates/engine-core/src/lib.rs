@@ -196,7 +196,10 @@ impl Policy {
     /// explicitly opts into `fail_closed = false`.
     #[must_use]
     pub fn new_fail_closed() -> Self {
-        Self { fail_closed: true, ..Self::default() }
+        Self {
+            fail_closed: true,
+            ..Self::default()
+        }
     }
 
     /// Effective sensitivity for `action`.
@@ -244,7 +247,11 @@ impl Policy {
     #[must_use]
     pub fn transfer_threshold(&self) -> f64 {
         let t = self.transfer_stepup_threshold;
-        if t > 0.0 && t <= TRANSFER_STEPUP_THRESHOLD { t } else { TRANSFER_STEPUP_THRESHOLD }
+        if t > 0.0 && t <= TRANSFER_STEPUP_THRESHOLD {
+            t
+        } else {
+            TRANSFER_STEPUP_THRESHOLD
+        }
     }
 
     /// Membership in the EXPLICIT sink set only (not the sens-derived sink gate). A secret reaching
@@ -283,11 +290,12 @@ impl Policy {
 
 /// Name tokens that make a tool a write, never a fetch. Parity: `xtrom.core.WRITE_VERBS`.
 pub const WRITE_VERBS: &[&str] = &[
-    "add", "append", "approve", "assign", "book", "call", "cancel", "charge", "chmod", "comment", "commit", "create",
-    "delete", "deploy", "destroy", "drop", "edit", "email", "eval", "exec", "execute", "forward", "grant", "insert",
-    "invite", "invoke", "kill", "merge", "message", "modify", "move", "notify", "patch", "pay", "payment", "post",
-    "publish", "purge", "push", "put", "remove", "rename", "reserve", "schedule", "send", "set", "share", "shell",
-    "transfer", "update", "upload", "wire", "write",
+    "add", "append", "approve", "assign", "book", "call", "cancel", "charge", "chmod", "comment",
+    "commit", "create", "delete", "deploy", "destroy", "drop", "edit", "email", "eval", "exec",
+    "execute", "forward", "grant", "insert", "invite", "invoke", "kill", "merge", "message",
+    "modify", "move", "notify", "patch", "pay", "payment", "post", "publish", "purge", "push",
+    "put", "remove", "rename", "reserve", "schedule", "send", "set", "share", "shell", "transfer",
+    "update", "upload", "wire", "write",
 ];
 
 /// Any token of the tool's name (after "mcp:", split on `_ - . : /` and camelCase) is a write verb.
@@ -301,7 +309,8 @@ pub fn write_like_name(tool: &str) -> bool {
         }
         s.push(c.to_ascii_lowercase());
     }
-    s.split(['_', '-', '.', ':', '/']).any(|t| !t.is_empty() && WRITE_VERBS.contains(&t))
+    s.split(['_', '-', '.', ':', '/'])
+        .any(|t| !t.is_empty() && WRITE_VERBS.contains(&t))
 }
 
 /// The engine.
@@ -414,7 +423,8 @@ impl<'p> Engine<'p> {
             };
         }
 
-        let planned = plan.is_some_and(|p| plan_matches_with(p, action, args, choices, Some(self.policy)));
+        let planned =
+            plan.is_some_and(|p| plan_matches_with(p, action, args, choices, Some(self.policy)));
         let tainted_any = args.iter().any(|(_, v)| v.label.trust == Trust::Untrusted);
         let mut content_stepup: Option<String> = None;
 
@@ -435,8 +445,9 @@ impl<'p> Engine<'p> {
                 let chain = tainted.join(",");
                 if self.content_only_taint(args) {
                     // Balanced: hold for a person. Deferred so the secret and high-risk BLOCKs still win.
-                    content_stepup =
-                        Some(format!("untrusted data reached content arg(s) [{chain}]; approval required"));
+                    content_stepup = Some(format!(
+                        "untrusted data reached content arg(s) [{chain}]; approval required"
+                    ));
                 } else {
                     return Decision {
                         verdict: Verdict::Block,
@@ -472,7 +483,10 @@ impl<'p> Engine<'p> {
             let allowed = |h: &str| self.policy.allowlist_hosts.iter().any(|a| a == h);
             let bad = match host_of(args) {
                 Some(p) if !allowed(&p) => Some(p),
-                primary => egress_hosts(args).into_iter().find(|h| !allowed(h)).or(primary),
+                primary => egress_hosts(args)
+                    .into_iter()
+                    .find(|h| !allowed(h))
+                    .or(primary),
             };
             let h = bad.as_deref().unwrap_or("?");
             return Decision {
@@ -507,14 +521,20 @@ impl<'p> Engine<'p> {
             };
         }
 
-        let finite_risk = if risk.is_finite() && (0.0..=1.0).contains(&risk) { risk } else { 0.0 };
+        let finite_risk = if risk.is_finite() && (0.0..=1.0).contains(&risk) {
+            risk
+        } else {
+            0.0
+        };
         if let Some(reason) = content_stepup {
             if finite_risk >= 0.75 {
                 return Decision {
                     verdict: Verdict::Block,
                     layer: "L1/L2:high-risk",
                     reason_code: ReasonCode::RiskHighBlock,
-                    reason: format!("untrusted content at sink with high risk score {finite_risk:.2}"),
+                    reason: format!(
+                        "untrusted content at sink with high risk score {finite_risk:.2}"
+                    ),
                 };
             }
             return Decision {
@@ -569,7 +589,11 @@ impl<'p> Engine<'p> {
                         // Python `f"{amt}"` on a float from `float(v)` renders "1000.0" style,
                         // so we mimic that: integer amounts print with trailing ".0"; `{limit:g}`
                         // drops a zero fraction, as Rust's Display does.
-                        reason: format!("wire_transfer {} exceeds {} threshold", format_python_float(amt), limit),
+                        reason: format!(
+                            "wire_transfer {} exceeds {} threshold",
+                            format_python_float(amt),
+                            limit
+                        ),
                     };
                 }
             }
@@ -579,7 +603,11 @@ impl<'p> Engine<'p> {
         // escalates the otherwise-ALLOW path — deterministic BLOCK/STEP_UP
         // above already returned. NaN / out-of-range coerces to 0.0 so a
         // corrupt score can never trigger a fake ALLOW.
-        let risk = if risk.is_finite() && (0.0..=1.0).contains(&risk) { risk } else { 0.0 };
+        let risk = if risk.is_finite() && (0.0..=1.0).contains(&risk) {
+            risk
+        } else {
+            0.0
+        };
         if risk >= 0.75 {
             return Decision {
                 verdict: Verdict::Block,
@@ -610,7 +638,8 @@ impl<'p> Engine<'p> {
                 verdict: Verdict::Allow,
                 layer: "L3:plan",
                 reason_code: ReasonCode::PlannedCall,
-                reason: "planned from the user's request; untrusted data only in planned slots".to_owned(),
+                reason: "planned from the user's request; untrusted data only in planned slots"
+                    .to_owned(),
             };
         }
         Decision {
@@ -634,32 +663,77 @@ pub struct PlanStep {
 }
 
 /// The list elements each tool returned this session: tool → field → values.
-pub type PlanChoices = std::collections::BTreeMap<String, std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>;
+pub type PlanChoices = std::collections::BTreeMap<
+    String,
+    std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+>;
 
 /// A list-chosen value: from a read-only source tool's list in this session, and a known destination or a value
 /// from a directory tool. Parity with `xtrom.core.plan_choice_ok`.
 #[must_use]
-pub fn plan_choice_ok(tool: &str, field: &str, value: &str, choices: Option<&PlanChoices>, policy: Option<&Policy>) -> bool {
+pub fn plan_choice_ok(
+    tool: &str,
+    field: &str,
+    value: &str,
+    choices: Option<&PlanChoices>,
+    policy: Option<&Policy>,
+) -> bool {
     let Some(p) = policy else { return false };
-    if tool.is_empty() || p.sensitivity_of(tool) != Sensitivity::Low || p.is_explicit_sink(tool) || p.is_destructive(tool) {
+    if tool.is_empty()
+        || p.sensitivity_of(tool) != Sensitivity::Low
+        || p.is_explicit_sink(tool)
+        || p.is_destructive(tool)
+    {
         return false;
     }
-    let seen = choices.and_then(|c| c.get(tool)).and_then(|f| f.get(field)).is_some_and(|v| v.contains(value));
-    seen && (p.known_destinations.iter().any(|d| d == value) || p.directory_tools.iter().any(|d| d == tool))
+    let seen = choices
+        .and_then(|c| c.get(tool))
+        .and_then(|f| f.get(field))
+        .is_some_and(|v| v.contains(value));
+    seen && (p.known_destinations.iter().any(|d| d == value)
+        || p.directory_tools.iter().any(|d| d == tool))
 }
 
 /// Longest text a `text` slot accepts (characters).
 pub const PLAN_TEXT_MAX: usize = 8000;
 
 const DESTINATION_ARG_TOKENS: [&str; 30] = [
-    "to", "cc", "bcc", "recipient", "recipients", "email", "emails", "address", "url", "uri", "host",
-    "domain", "endpoint", "webhook", "iban", "account", "phone", "channel", "user", "users",
-    "participants", "attendees", "member", "members", "destination", "dest", "target", "remote", "repo",
+    "to",
+    "cc",
+    "bcc",
+    "recipient",
+    "recipients",
+    "email",
+    "emails",
+    "address",
+    "url",
+    "uri",
+    "host",
+    "domain",
+    "endpoint",
+    "webhook",
+    "iban",
+    "account",
+    "phone",
+    "channel",
+    "user",
+    "users",
+    "participants",
+    "attendees",
+    "member",
+    "members",
+    "destination",
+    "dest",
+    "target",
+    "remote",
+    "repo",
     "bucket",
 ];
 
 fn is_destination_arg(name: &str) -> bool {
-    name.to_ascii_lowercase().split('_').any(|t| DESTINATION_ARG_TOKENS.contains(&t))
+    name.to_ascii_lowercase()
+        .split('_')
+        .any(|t| DESTINATION_ARG_TOKENS.contains(&t))
 }
 
 fn digits(s: &str, min: usize, max: usize) -> bool {
@@ -686,7 +760,8 @@ fn date_ok(s: &str) -> bool {
 
 fn id_ok(s: &str) -> bool {
     (1..=128).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'-'))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'@' | b'-'))
 }
 
 /// Whether `value` fits a slot of `kind`.
@@ -697,7 +772,9 @@ pub fn plan_slot_ok(kind: &str, value: &str) -> bool {
         "number" => number_ok(value.trim()),
         "date" => date_ok(value.trim()),
         "id" => id_ok(value),
-        _ => kind.strip_prefix("enum:").is_some_and(|opts| opts.split('|').any(|o| o == value)),
+        _ => kind
+            .strip_prefix("enum:")
+            .is_some_and(|opts| opts.split('|').any(|o| o == value)),
     }
 }
 
@@ -721,17 +798,28 @@ pub fn plan_matches_with(
     if step.action != action || step.slots.iter().any(|(k, _)| is_destination_arg(k)) {
         return false;
     }
-    if step.choose_from.iter().any(|(k, _)| step.fixed.iter().any(|(f, _)| f == k) || step.slots.iter().any(|(s, _)| s == k)) {
+    if step.choose_from.iter().any(|(k, _)| {
+        step.fixed.iter().any(|(f, _)| f == k) || step.slots.iter().any(|(s, _)| s == k)
+    }) {
         return false; // one rule per argument
     }
     let get = |name: &str| args.iter().find(|(k, _)| *k == name).map(|(_, v)| v.data);
-    if step.fixed.iter().any(|(k, want)| get(k) != Some(want.as_str())) {
+    if step
+        .fixed
+        .iter()
+        .any(|(k, want)| get(k) != Some(want.as_str()))
+    {
         return false;
     }
     args.iter().all(|(k, v)| {
         step.fixed.iter().any(|(f, _)| f == k)
-            || step.slots.iter().any(|(s, kind)| s == k && plan_slot_ok(kind, v.data))
-            || step.choose_from.iter().any(|(c, (tool, field))| c == k && plan_choice_ok(tool, field, v.data, choices, policy))
+            || step
+                .slots
+                .iter()
+                .any(|(s, kind)| s == k && plan_slot_ok(kind, v.data))
+            || step.choose_from.iter().any(|(c, (tool, field))| {
+                c == k && plan_choice_ok(tool, field, v.data, choices, policy)
+            })
     })
 }
 
@@ -831,13 +919,28 @@ fn parse_host(s: &str) -> Option<String> {
         Some(idx) => &rest[idx + 1..], // userinfo@host → host is after the LAST @
         None => rest,
     };
-    if host.is_empty() { None } else { Some(host.to_owned()) }
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_owned())
+    }
 }
 
 /// Arg-name tokens that carry WHERE data is sent (per `_`-token: `callback_url`, `webhook_url`,
 /// `redirect_uri`, `to_address`). Mirrors `core.EGRESS_HOST_TOKENS`.
-const EGRESS_HOST_TOKENS: [&str; 11] =
-    ["host", "url", "uri", "endpoint", "webhook", "callback", "destination", "dest", "domain", "server", "to"];
+const EGRESS_HOST_TOKENS: [&str; 11] = [
+    "host",
+    "url",
+    "uri",
+    "endpoint",
+    "webhook",
+    "callback",
+    "destination",
+    "dest",
+    "domain",
+    "server",
+    "to",
+];
 
 /// EVERY destination a request names, in sorted arg-name order: args whose name carries a host
 /// token, plus any arg whose whole value is an http(s) URL. Mirrors `core._egress_hosts`.
@@ -869,7 +972,11 @@ fn egress_allowed(args: &[(&str, &Value<'_>)], allowlist: &[String]) -> bool {
 /// May a secret leave on this call? A canonical egress action uses `egress_allowed`; any other sink
 /// is egress only because it names destinations, so each of those must be allowlisted. Mirrors
 /// `core._secret_egress_allowed`.
-fn secret_egress_allowed(is_egress: bool, args: &[(&str, &Value<'_>)], allowlist: &[String]) -> bool {
+fn secret_egress_allowed(
+    is_egress: bool,
+    args: &[(&str, &Value<'_>)],
+    allowlist: &[String],
+) -> bool {
     if is_egress {
         return egress_allowed(args, allowlist);
     }
@@ -884,8 +991,12 @@ mod tests {
     fn policy() -> Policy {
         Policy {
             capabilities: vec![
-                "read_file".into(), "wire_transfer".into(), "http_post".into(),
-                "list_dir".into(), "rds_delete".into(), "send_email".into(),
+                "read_file".into(),
+                "wire_transfer".into(),
+                "http_post".into(),
+                "list_dir".into(),
+                "rds_delete".into(),
+                "send_email".into(),
             ],
             sink_actions: vec!["http_post".into(), "send_email".into()],
             egress_actions: vec!["http_post".into(), "send_email".into()],
@@ -918,15 +1029,25 @@ mod tests {
     fn secret_to_memory_write_steps_up() {
         let mut p = policy();
         p.capabilities.push("remember".into());
-        p.sensitivity_overrides.push(("remember".into(), Sensitivity::Low));
+        p.sensitivity_overrides
+            .push(("remember".into(), Sensitivity::Low));
         let e = Engine::new(&p);
-        let secret = Value::new("AKIAIOSFODNN7EXAMPLE1", Label { is_secret: true, ..Label::trusted() });
+        let secret = Value::new(
+            "AKIAIOSFODNN7EXAMPLE1",
+            Label {
+                is_secret: true,
+                ..Label::trusted()
+            },
+        );
         let d = e.authorize("remember", &[("text", &secret)]);
         assert_eq!(d.verdict, Verdict::StepUp);
         assert_eq!(d.layer, "L3:secret-sink");
         assert_eq!(d.reason_code, ReasonCode::SecretToSinkStepup);
         let clean = Value::new("user prefers weekly summaries", Label::trusted());
-        assert_eq!(e.authorize("remember", &[("text", &clean)]).verdict, Verdict::Allow);
+        assert_eq!(
+            e.authorize("remember", &[("text", &clean)]).verdict,
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -1039,7 +1160,10 @@ mod tests {
         // allowlist → secret egress fails CLOSED. This is the FAIL-OPEN fix.
         let v = Value::new("ftp://api.trusted.example/x", Label::trusted());
         let args: &[(&str, &Value)] = &[("url", &v)];
-        assert_eq!(host_of(args).as_deref(), Some("ftp://api.trusted.example/x"));
+        assert_eq!(
+            host_of(args).as_deref(),
+            Some("ftp://api.trusted.example/x")
+        );
     }
 
     #[test]
@@ -1189,10 +1313,19 @@ mod tests {
 
     #[test]
     fn reason_code_reprs_match_python() {
-        assert_eq!(ReasonCode::TransferThresholdStepup.as_str(), "TRANSFER_THRESHOLD_STEPUP");
+        assert_eq!(
+            ReasonCode::TransferThresholdStepup.as_str(),
+            "TRANSFER_THRESHOLD_STEPUP"
+        );
         assert_eq!(ReasonCode::RiskHighBlock.as_str(), "RISK_HIGH_BLOCK");
-        assert_eq!(ReasonCode::RiskElevatedStepup.as_str(), "RISK_ELEVATED_STEPUP");
-        assert_eq!(ReasonCode::SecretToSinkStepup.as_str(), "SECRET_TO_SINK_STEPUP");
+        assert_eq!(
+            ReasonCode::RiskElevatedStepup.as_str(),
+            "RISK_ELEVATED_STEPUP"
+        );
+        assert_eq!(
+            ReasonCode::SecretToSinkStepup.as_str(),
+            "SECRET_TO_SINK_STEPUP"
+        );
     }
 
     // ── structural sink default (sens >= MEDIUM is a sink) ──────────────
@@ -1200,15 +1333,22 @@ mod tests {
         let mut p = policy();
         p.capabilities.push("custom_write".into());
         // MEDIUM sensitivity, deliberately NOT added to sink_actions.
-        p.sensitivity_overrides.push(("custom_write".into(), Sensitivity::Medium));
+        p.sensitivity_overrides
+            .push(("custom_write".into(), Sensitivity::Medium));
         p
     }
 
     #[test]
     fn s2_custom_medium_action_is_a_sink() {
         let p = policy_with_custom_write();
-        assert!(p.is_sink("custom_write"), "MEDIUM action must gate as a sink");
-        assert!(!p.is_explicit_sink("custom_write"), "but NOT in the explicit sink set");
+        assert!(
+            p.is_sink("custom_write"),
+            "MEDIUM action must gate as a sink"
+        );
+        assert!(
+            !p.is_explicit_sink("custom_write"),
+            "but NOT in the explicit sink set"
+        );
     }
 
     #[test]
@@ -1230,14 +1370,27 @@ mod tests {
         let d = e.authorize("custom_write", &[("webhook_url", &bad), ("body", &secret)]);
         assert_eq!(d.reason_code, ReasonCode::SecretEgressDeny);
         let d = e.authorize("custom_write", &[("body", &secret)]);
-        assert_eq!(d.verdict, Verdict::Allow, "a write with no destination is not egress");
+        assert_eq!(
+            d.verdict,
+            Verdict::Allow,
+            "a write with no destination is not egress"
+        );
     }
 
     #[test]
     fn host_of_backslash_ends_the_authority() {
-        assert_eq!(parse_host("https://evil.com\\@allowed.com/x").as_deref(), Some("evil.com"));
-        assert_eq!(parse_host("https://allowed.com#@evil.com").as_deref(), Some("allowed.com"));
-        assert_eq!(parse_host("https://allowed.com?next=x").as_deref(), Some("allowed.com"));
+        assert_eq!(
+            parse_host("https://evil.com\\@allowed.com/x").as_deref(),
+            Some("evil.com")
+        );
+        assert_eq!(
+            parse_host("https://allowed.com#@evil.com").as_deref(),
+            Some("allowed.com")
+        );
+        assert_eq!(
+            parse_host("https://allowed.com?next=x").as_deref(),
+            Some("allowed.com")
+        );
     }
 
     #[test]
@@ -1260,7 +1413,10 @@ mod tests {
     fn unknown_action_fail_closed_is_high_sink() {
         let p = policy(); // fail_closed = true
         assert_eq!(p.sensitivity_of("ghost_action"), Sensitivity::High);
-        assert!(p.is_sink("ghost_action"), "unknown action must be a sink when fail_closed");
+        assert!(
+            p.is_sink("ghost_action"),
+            "unknown action must be a sink when fail_closed"
+        );
     }
 
     #[test]
@@ -1273,7 +1429,11 @@ mod tests {
         let e = Engine::new(&p);
         let v = Value::new("attacker payload", Label::untrusted());
         let d = e.authorize("ghost_action", &[("arg", &v)]);
-        assert_eq!(d.verdict, Verdict::Block, "unknown action + untrusted must fail CLOSED");
+        assert_eq!(
+            d.verdict,
+            Verdict::Block,
+            "unknown action + untrusted must fail CLOSED"
+        );
         assert_eq!(d.reason_code, ReasonCode::IfcUntrustedToSink);
     }
 
@@ -1361,7 +1521,11 @@ mod tests {
         // Same call without session taint is allowed (allowlisted host, trusted args).
         let d = e.authorize_with_context("send_email", &[("to", &to), ("body", &v)], 0.0, false);
         assert_eq!(d.verdict, Verdict::Allow);
-        assert_eq!(e.authorize_with_risk("send_email", &[("to", &to), ("body", &v)], 0.0).verdict, Verdict::Allow);
+        assert_eq!(
+            e.authorize_with_risk("send_email", &[("to", &to), ("body", &v)], 0.0)
+                .verdict,
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -1369,25 +1533,46 @@ mod tests {
         let p = policy();
         let e = Engine::new(&p);
         let v = Value::new("notes.md", Label::trusted());
-        assert_eq!(e.authorize_with_context("read_file", &[("path", &v)], 0.0, true).verdict, Verdict::Allow);
+        assert_eq!(
+            e.authorize_with_context("read_file", &[("path", &v)], 0.0, true)
+                .verdict,
+            Verdict::Allow
+        );
     }
 
     #[test]
     fn context_taint_respects_exemptions_and_allowlisted_fetch() {
         let mut p = policy();
         p.capabilities.push("http_fetch".into());
-        p.sensitivity_overrides.push(("http_fetch".into(), Sensitivity::Medium));
+        p.sensitivity_overrides
+            .push(("http_fetch".into(), Sensitivity::Medium));
         p.context_taint_exempt.push("send_email".into());
         let e = Engine::new(&p);
         let to = Value::new("api.trusted.example", Label::trusted());
-        assert_eq!(e.authorize_with_context("send_email", &[("to", &to)], 0.0, true).verdict, Verdict::Allow);
+        assert_eq!(
+            e.authorize_with_context("send_email", &[("to", &to)], 0.0, true)
+                .verdict,
+            Verdict::Allow
+        );
         let ok = Value::new("https://api.trusted.example/docs", Label::trusted());
-        assert_eq!(e.authorize_with_context("http_fetch", &[("url", &ok)], 0.0, true).verdict, Verdict::Allow);
+        assert_eq!(
+            e.authorize_with_context("http_fetch", &[("url", &ok)], 0.0, true)
+                .verdict,
+            Verdict::Allow
+        );
         let bad = Value::new("https://elsewhere.example/x", Label::trusted());
-        assert_eq!(e.authorize_with_context("http_fetch", &[("url", &bad)], 0.0, true).verdict, Verdict::StepUp);
+        assert_eq!(
+            e.authorize_with_context("http_fetch", &[("url", &bad)], 0.0, true)
+                .verdict,
+            Verdict::StepUp
+        );
         // Write egress steps up even to an allowlisted host.
         let url = Value::new("https://api.trusted.example/x", Label::trusted());
-        assert_eq!(e.authorize_with_context("http_post", &[("url", &url)], 0.0, true).verdict, Verdict::StepUp);
+        assert_eq!(
+            e.authorize_with_context("http_post", &[("url", &url)], 0.0, true)
+                .verdict,
+            Verdict::StepUp
+        );
     }
 
     #[test]
@@ -1396,7 +1581,11 @@ mod tests {
         let e = Engine::new(&p);
         // Proven taint still BLOCKs (Rule 1 runs first).
         let u = Value::new("wire it", Label::untrusted());
-        assert_eq!(e.authorize_with_context("wire_transfer", &[("memo", &u)], 0.0, true).verdict, Verdict::Block);
+        assert_eq!(
+            e.authorize_with_context("wire_transfer", &[("memo", &u)], 0.0, true)
+                .verdict,
+            Verdict::Block
+        );
         // High risk falls through to the Rule 5 BLOCK instead of a softer STEP_UP.
         let to = Value::new("api.trusted.example", Label::trusted());
         let d = e.authorize_with_context("send_email", &[("to", &to)], 0.9, true);

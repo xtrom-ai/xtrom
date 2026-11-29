@@ -17,28 +17,40 @@ Wrap your agent's tools with `@session.guard()`. The SDK:
 This is the ergonomic, in-process form. The Go gateway (xtrom-gateway) is the
 framework-agnostic inline version; both call the same engine guarantee.
 """
+
 from __future__ import annotations
 
 import collections
 import dataclasses
 import functools
 import hashlib
-import json
 import inspect
+import json
 import time
 import uuid
-from typing import Callable
+from collections.abc import Callable
 
-from xtrom.core import (PLAN_CHOICES_MAX, Engine, Policy, PlanStep, Value, Label, Trust, Verdict, extract_choices,
-                        looks_like_secret, plan_matches)
 from xtrom import allowances as _allowances
+from xtrom.core import (
+    PLAN_CHOICES_MAX,
+    Engine,
+    Label,
+    PlanStep,
+    Policy,
+    Trust,
+    Value,
+    Verdict,
+    extract_choices,
+    looks_like_secret,
+    plan_matches,
+)
 
 _HELD_CODES = ("agent.quarantined", "agent.held")
 
 try:
     from xtrom.core import inspect_result as _inspect_result
-except ImportError:          # an older engine: results are still tainted, just not inspected
-    _inspect_result = None
+except ImportError:  # an older engine: results are still tainted, just not inspected
+    _inspect_result = None  # type: ignore[assignment]
 
 # Result flags that mean "this output speaks to the model": they taint the session even when the
 # tool wasn't declared a source (a local file or a DB row can carry an injection too). A truncated
@@ -48,6 +60,7 @@ _STEERING_FLAGS = frozenset({"instruction", "hidden_unicode", "truncated"})
 
 class BlockedError(Exception):
     """Raised in enforce mode when the engine BLOCKs a tool call."""
+
     def __init__(self, decision):
         self.decision = decision
         super().__init__(f"BLOCKED [{decision.layer}] {decision.action}: {decision.reason}")
@@ -55,6 +68,7 @@ class BlockedError(Exception):
 
 class StepUpRequired(Exception):
     """Raised in enforce mode when a call needs human approval and none was granted."""
+
     def __init__(self, decision):
         self.decision = decision
         super().__init__(f"STEP-UP required for {decision.action}: {decision.reason}")
@@ -107,16 +121,30 @@ class _TaintTracker:
 class Session:
     """A guarded agent session. One per agent identity / run."""
 
-    def __init__(self, identity: str, policy: Policy | None = None,
-                 mode: str = "enforce", on_step_up: Callable[..., bool] | None = None,
-                 audit_path: str | None = None, detector=None,
-                 control_plane_url: str | None = None, token: str | None = None,
-                 session_taint: bool = True, session_id: str | None = None,
-                 owner: str | None = None, device: str | None = None, client: str | None = None,
-                 allowances: list[dict] | None = None, inherit_approvals: bool | str = True,
-                 approval_ttl: int = 3600, clock: Callable[[], float] = time.time,
-                 plan: list[PlanStep] | None = None, memory=None):
-        assert mode in ("enforce", "monitor"), "mode must be 'enforce' or 'monitor'"
+    def __init__(
+        self,
+        identity: str,
+        policy: Policy | None = None,
+        mode: str = "enforce",
+        on_step_up: Callable[..., bool] | None = None,
+        audit_path: str | None = None,
+        detector=None,
+        control_plane_url: str | None = None,
+        token: str | None = None,
+        session_taint: bool = True,
+        session_id: str | None = None,
+        owner: str | None = None,
+        device: str | None = None,
+        client: str | None = None,
+        allowances: list[dict] | None = None,
+        inherit_approvals: bool | str = True,
+        approval_ttl: int = 3600,
+        clock: Callable[[], float] = time.time,
+        plan: list[PlanStep] | None = None,
+        memory=None,
+    ):
+        if mode not in ("enforce", "monitor"):
+            raise ValueError("mode must be 'enforce' or 'monitor'")
         self._local_mode = mode
         # Memory provenance (docs/design/MEMORY-PROVENANCE.md): what this agent stores in memory is recorded
         # clean or tainted, and what it recalls is labelled by that record. Default: a private file per agent.
@@ -124,6 +152,7 @@ class Session:
         self.identity = identity
         self.session_id = session_id or "ses_" + uuid.uuid4().hex[:16]
         from .reporter import attribution
+
         # The human accountable for this run (who launched it, from which device/client). Explicit
         # args win, else XTROM_OWNER / XTROM_DEVICE / XTROM_CLIENT; never guessed from the OS.
         self.attribution = attribution(owner, device, client)
@@ -139,7 +168,7 @@ class Session:
         if mode not in ("exact", "destination", "off"):
             raise ValueError("inherit_approvals must be True/'exact', 'destination' or False")
         self.inherit_approvals = mode
-        self._exact: dict[str, float] = {}        # exact-call key → expiry (approved calls in this session)
+        self._exact: dict[str, float] = {}  # exact-call key → expiry (approved calls in this session)
         self.approval_ttl = int(approval_ttl)
         self._spent: set[str] = set()
         # Allowance expiry is the only time-dependent input to a verdict. It is an explicit, injectable
@@ -153,22 +182,23 @@ class Session:
         # List choices seen this session (tool → field → values), recorded only for tools a live plan names as a
         # source (docs/design/GATEWAY-PLANS.md). Kept across set_plan(): they are what the session has seen.
         self._choices: dict[str, dict[str, set[str]]] = {}
-        self._context_origin: str | None = None   # first untrusted ingress of the current task
-        self.context_flags: set[str] = set()      # result flags of everything ingested this session
+        self._context_origin: str | None = None  # first untrusted ingress of the current task
+        self.context_flags: set[str] = set()  # result flags of everything ingested this session
         self.engine = Engine(policy or Policy.default(), identity=identity, audit_path=audit_path)
         self._tracker = _TaintTracker(self.engine._known_secret)
         self._on_step_up = on_step_up
-        self._detector = detector       # duck-typed: any object with .score(text).score
-        self._risk = 0.0                # session risk from probabilistic detection (L0–L2)
+        self._detector = detector  # duck-typed: any object with .score(text).score
+        self._risk = 0.0  # session risk from probabilistic detection (L0–L2)
         self.decisions: list = []  # every adjudication, for observability / monitor mode
-        self.degraded = False           # True if the advisory detector has failed (deterministic layers unaffected)
-        self.detect_failures = 0        # count of detector errors — surface to telemetry/health
+        self.degraded = False  # True if the advisory detector has failed (deterministic layers unaffected)
+        self.detect_failures = 0  # count of detector errors — surface to telemetry/health
         # Optional control-plane reporting: when a URL + enrollment token are given, ship scrubbed
         # decision METADATA to the control plane so the tenant sees them in the console. Fail-safe:
         # a background reporter that never blocks/breaks enforcement.
         self._reporter = None
         if control_plane_url and token:
             from .reporter import DecisionReporter
+
             self._reporter = DecisionReporter(control_plane_url, token)
 
     @property
@@ -179,12 +209,14 @@ class Session:
 
     @mode.setter
     def mode(self, value: str) -> None:
-        assert value in ("enforce", "monitor"), "mode must be 'enforce' or 'monitor'"
+        if value not in ("enforce", "monitor"):
+            raise ValueError("mode must be 'enforce' or 'monitor'")
         self._local_mode = value
 
     def mode_and_source(self) -> tuple[str, str]:
         from .workspace import resolve
-        source = getattr(self._reporter, "workspace_mode", None)   # a custom reporter may not carry it
+
+        source = getattr(self._reporter, "workspace_mode", None)  # a custom reporter may not carry it
         wm, at = source() if callable(source) else (None, None)
         return resolve(self._local_mode, wm, at, self._clock())
 
@@ -231,6 +263,7 @@ class Session:
     def guard(self, source: bool = False, origin: str | None = None) -> Callable:
         """Decorator. `source=True` marks the tool's OUTPUT as untrusted provenance
         (e.g. read_file, http_fetch, mcp_call) so it taints downstream actions."""
+
         def deco(func: Callable) -> Callable:
             action = func.__name__
             sig = inspect.signature(func)
@@ -239,10 +272,7 @@ class Session:
             def wrapper(*args, **kwargs):
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
-                arg_values = {
-                    name: Value(val, self._tracker.label_for(val))
-                    for name, val in bound.arguments.items()
-                }
+                arg_values = {name: Value(val, self._tracker.label_for(val)) for name, val in bound.arguments.items()}
                 # SESSION taint applies to every call, source tools included. `source=True` says where
                 # a tool's OUTPUT goes, not what the tool can DO: a dual-use tool (execute_sql, an MCP
                 # call) can read and write, and a reworded write through it must not slip past. The
@@ -252,9 +282,14 @@ class Session:
                 context = self.context_tainted
                 # full pipeline in one call: probabilistic risk (L0–L2) + deterministic (L3/L4)
                 step_i, step = self._plan_step_for(action, arg_values)
-                decision = self.engine.authorize(action, arg_values, risk=self._risk,
-                                                 context_tainted=context, plan_step=step,
-                                                 plan_choices=self._choices)
+                decision = self.engine.authorize(
+                    action,
+                    arg_values,
+                    risk=self._risk,
+                    context_tainted=context,
+                    plan_step=step,
+                    plan_choices=self._choices,
+                )
                 decision = self._apply_hold(decision)
                 if decision.verdict is Verdict.STEP_UP:
                     decision = self._apply_allowance(decision, self._call_key(action, bound.arguments))
@@ -268,9 +303,10 @@ class Session:
                 prior_flags = tuple(self.context_flags)
                 # A quarantine or SOC hold is enforced in monitor mode too.
                 mode = "enforce" if decision.reason_code in _HELD_CODES else self.mode
-                runs = not (mode == "enforce" and (
-                    decision.verdict is Verdict.BLOCK
-                    or (decision.verdict is Verdict.STEP_UP and not approved)))
+                runs = not (
+                    mode == "enforce"
+                    and (decision.verdict is Verdict.BLOCK or (decision.verdict is Verdict.STEP_UP and not approved))
+                )
                 if not runs:
                     self._report(decision, approved, source, prior_flags, None)
                     if decision.verdict is Verdict.BLOCK:
@@ -278,7 +314,7 @@ class Session:
                     raise StepUpRequired(decision)
 
                 if step_i is not None and getattr(decision, "planned", False):
-                    self._plan_used.add(step_i)    # a planned step runs once
+                    self._plan_used.add(step_i)  # a planned step runs once
                 # The call runs: its decision is reported once, AFTER the result is inspected, so a
                 # single evidence event carries the decision and what the call returned.
                 try:
@@ -289,35 +325,55 @@ class Session:
                 self._record_choices(action, result)
                 self._memory_write(action, bound.arguments, arg_values)
                 recalled_untrusted = self._memory_recall_untrusted(action, result)
-                inspection = self._ingest_result(result, source or recalled_untrusted,
-                                                 "memory" if recalled_untrusted else (origin or f"tool:{action}"))
+                inspection = self._ingest_result(
+                    result,
+                    source or recalled_untrusted,
+                    "memory" if recalled_untrusted else (origin or f"tool:{action}"),
+                )
                 self._report(decision, approved, source, prior_flags, inspection)
                 return result
 
             return wrapper
+
         return deco
 
     def _apply_hold(self, d):
         """The workspace's quarantine (refuse every call) or SOC hold (every call waits for a person), from the
         directive the control plane returns (design/CONTAINMENT-ENFORCEMENT.md)."""
         from .workspace import held_as
+
         source = getattr(self._reporter, "workspace_mode", None)
         wm, _at = source() if callable(source) else (None, None)
         how = held_as(wm, self.identity, self._clock())
         if how == "block":
-            return dataclasses.replace(d, verdict=Verdict.BLOCK, layer="L0:quarantine",
-                                       reason="the agent is quarantined", reason_code="agent.quarantined")
+            return dataclasses.replace(
+                d,
+                verdict=Verdict.BLOCK,
+                layer="L0:quarantine",
+                reason="the agent is quarantined",
+                reason_code="agent.quarantined",
+            )
         if how == "hold" and d.verdict is Verdict.ALLOW:
-            return dataclasses.replace(d, verdict=Verdict.STEP_UP, layer="L0:quarantine",
-                                       reason="the agent is held by the SOC: every call waits for a person",
-                                       reason_code="agent.held")
+            return dataclasses.replace(
+                d,
+                verdict=Verdict.STEP_UP,
+                layer="L0:quarantine",
+                reason="the agent is held by the SOC: every call waits for a person",
+                reason_code="agent.held",
+            )
         return d
 
     def _hold(self, d) -> dict:
         # Destination key: every destination the call names (to_fp), so an approval for one recipient
         # never covers another address at the same domain.
-        return {"action": d.action, "reason_code": d.reason_code, "dest_fp": (d.target or {}).get("to_fp", ""),
-                "session_id": self.session_id, "tainted": d.tainted, "context_tainted": d.context_tainted}
+        return {
+            "action": d.action,
+            "reason_code": d.reason_code,
+            "dest_fp": (d.target or {}).get("to_fp", ""),
+            "session_id": self.session_id,
+            "tainted": d.tainted,
+            "context_tainted": d.context_tainted,
+        }
 
     @staticmethod
     def _call_key(action: str, arguments: dict) -> str:
@@ -329,17 +385,25 @@ class Session:
         """A held call that a live allowance covers runs, recorded as approved by that allowance."""
         exp = self._exact.get(call_key)
         if exp is not None and exp > self._clock():
-            return dataclasses.replace(d, verdict=Verdict.ALLOW, layer=_allowances.LAYER,
-                                       reason="exact repeat of a call approved in this session",
-                                       reason_code=_allowances.REASON_CODE)
+            return dataclasses.replace(
+                d,
+                verdict=Verdict.ALLOW,
+                layer=_allowances.LAYER,
+                reason="exact repeat of a call approved in this session",
+                reason_code=_allowances.REASON_CODE,
+            )
         a = _allowances.match(self.allowances, self._hold(d), self._clock(), self._spent)
         if a is None:
             return d
         if a.get("scope") == "call":
             self._spent.add(a["id"])
-        return dataclasses.replace(d, verdict=Verdict.ALLOW, layer=_allowances.LAYER,
-                                   reason=f"covered by approval {a['id']} ({a['scope']})",
-                                   reason_code=_allowances.REASON_CODE)
+        return dataclasses.replace(
+            d,
+            verdict=Verdict.ALLOW,
+            layer=_allowances.LAYER,
+            reason=f"covered by approval {a['id']} ({a['scope']})",
+            reason_code=_allowances.REASON_CODE,
+        )
 
     def _inherit(self, d, call_key: str = "") -> None:
         """After a human approves a hold, cover what they saw: exact repeats of that call ("exact"), or,
@@ -354,29 +418,49 @@ class Session:
         h = self._hold(d)
         if not h["dest_fp"] or "session" not in _allowances.COVERABLE.get(d.reason_code, ()):
             return
-        self.allowances.append({"id": f"local_{len(self.allowances) + 1}", "action": d.action, "scope": "session",
-                                "dest_fp": h["dest_fp"], "data": _allowances.data_condition(h),
-                                "session_id": self.session_id, "expires_at": self._clock() + self.approval_ttl})
+        self.allowances.append(
+            {
+                "id": f"local_{len(self.allowances) + 1}",
+                "action": d.action,
+                "scope": "session",
+                "dest_fp": h["dest_fp"],
+                "data": _allowances.data_condition(h),
+                "session_id": self.session_id,
+                "expires_at": self._clock() + self.approval_ttl,
+            }
+        )
 
     def _report(self, decision, approved, source, context_flags, inspection) -> None:
-        if self._reporter is None:       # best-effort, metadata-only, never blocks
+        if self._reporter is None:  # best-effort, metadata-only, never blocks
             return
         try:
             from .reporter import decision_event
-            self._reporter.report(decision_event(
-                self.identity, decision, session_id=self.session_id, mode=self.mode,
-                approved=approved, taint_source=source, result=inspection,
-                context_flags=context_flags, **self.attribution))
-        except Exception:
+
+            self._reporter.report(
+                decision_event(
+                    self.identity,
+                    decision,
+                    session_id=self.session_id,
+                    mode=self.mode,
+                    approved=approved,
+                    taint_source=source,
+                    result=inspection,
+                    context_flags=context_flags,
+                    **self.attribution,
+                )
+            )
+        except Exception:  # noqa: S110 — reporting never changes or fails the guarded call
             pass
 
     def _memory_store(self):
         if self._memory is None:
             from .memory_store import FileMemoryProvenance, default_path
+
             try:
                 self._memory = FileMemoryProvenance(default_path(self.identity))
             except Exception:  # no usable home (containers, Lambda): keep provenance for this process only
                 from xtrom.memory import MemoryProvenance
+
                 self._memory = MemoryProvenance()
         return self._memory
 
@@ -386,9 +470,8 @@ class Session:
             return
         tainted = self.context_tainted or any(v.label.trust is Trust.UNTRUSTED for v in arg_values.values())
         try:
-            self._memory_store().record_write({k: v for k, v in arguments.items() if k not in ("self", "cls")},
-                                              tainted)
-        except Exception:   # the tool already ran; unrecorded content reads as unknown (untrusted by default)
+            self._memory_store().record_write({k: v for k, v in arguments.items() if k not in ("self", "cls")}, tainted)
+        except Exception:  # noqa: S110 — the tool already ran; unrecorded content reads as unknown (untrusted by default)
             pass
 
     def _memory_recall_untrusted(self, action: str, result) -> bool:
@@ -398,7 +481,7 @@ class Session:
             return False
         try:
             return self._memory_store().trust_of(result, self.engine.policy.memory_unknown) is Trust.UNTRUSTED
-        except Exception:   # could not be judged: fail closed
+        except Exception:  # could not be judged: fail closed
             return True
 
     def _ingest_result(self, result, source: bool, src_origin: str):

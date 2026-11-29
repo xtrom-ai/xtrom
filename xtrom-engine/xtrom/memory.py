@@ -5,6 +5,7 @@ was written, and recall restores it: what an agent stores is fingerprinted with 
 tainted, and what it later recalls is labelled by those fingerprints. Pure and deterministic; every runtime
 reproduces xtrom-engine/memory_golden.json. No I/O: callers decide where a MemoryProvenance lives.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -14,12 +15,12 @@ from typing import Any
 
 from .core import DEFAULT_MEMORY_READ_ACTIONS, DEFAULT_MEMORY_WRITE_ACTIONS, Trust, Value  # noqa: F401 (re-exported)
 
-MIN_CHUNK = 16                  # a piece shorter than this joins its neighbours
-MAX_STRINGS = 512               # string leaves read from one value
+MIN_CHUNK = 16  # a piece shorter than this joins its neighbours
+MAX_STRINGS = 512  # string leaves read from one value
 _SPLIT_RX = re.compile(r"[\r\n]+|(?<=[.!?])\s+")
 _WS_RX = re.compile(r"\s+")
 _DEST_MARKS = ("://", "@", "/", "\\")
-LONG_TOKEN = 64                # a no-space string this long is attributed (encoded payloads)
+LONG_TOKEN = 64  # a no-space string this long is attributed (encoded payloads)
 
 
 MAX_DEPTH = 16
@@ -68,7 +69,7 @@ class _Reader:
             try:
                 fields = vars(value)
             except TypeError:
-                self.complete = False       # no readable fields (a C object, __slots__ only)
+                self.complete = False  # no readable fields (a C object, __slots__ only)
                 return
             self.walk(dict(fields), depth)
 

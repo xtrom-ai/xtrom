@@ -5,9 +5,10 @@ TS SDK and Rust engine are gated on ../allowance_golden.json, generated from thi
 An allowance is consulted only after the engine returns STEP_UP, never for a BLOCK. It covers the
 same tool, the same destination and the same or cleaner data, and it always expires.
 """
+
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 # Holds a human can answer for a flow, and the scopes each may take. A probabilistic score has no
 # stable "same call" identity, so risk.elevated_stepup is never covered.
@@ -43,20 +44,24 @@ def match(allowances: Iterable[dict], hold: dict, now: float, spent: Iterable[st
         return None
     cond = DATA_RANK[data_condition(hold)]
     spent = set(spent)
-    for a in sorted(allowances, key=lambda x: (_SCOPE_ORDER.get(x.get("scope"), 9), str(x.get("id", "")))):
+    for a in sorted(allowances, key=lambda x: (_SCOPE_ORDER.get(str(x.get("scope")), 9), str(x.get("id", "")))):
         if a.get("revoked_at") or float(a.get("expires_at") or 0) <= now:
             continue
         if a.get("action") != hold.get("action") or a.get("scope") not in scopes:
             continue
         if a.get("data") not in DATA_RANK or DATA_RANK[a["data"]] < cond:
-            continue                                  # same or cleaner data only, never dirtier
+            continue  # same or cleaner data only, never dirtier
         if a["scope"] == "call":
-            if (hold.get("call_fp") and a.get("call_fp") == hold.get("call_fp") and a["id"] not in spent
-                    and int(a.get("uses_left", 1)) > 0):
+            if (
+                hold.get("call_fp")
+                and a.get("call_fp") == hold.get("call_fp")
+                and a["id"] not in spent
+                and int(a.get("uses_left", 1)) > 0
+            ):
                 return a
             continue
         if not a.get("dest_fp") or a.get("dest_fp") != hold.get("dest_fp"):
-            continue                                  # a wider scope always names a destination
+            continue  # a wider scope always names a destination
         if a["scope"] == "session" and (not a.get("session_id") or a.get("session_id") != hold.get("session_id")):
             continue
         return a

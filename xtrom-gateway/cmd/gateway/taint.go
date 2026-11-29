@@ -428,8 +428,6 @@ func (t *Tracker) addHost(h string, o uint8) {
 	t.hosts[h] = o
 }
 
-func (t *Tracker) record(s string) { t.recordFrom(s, "") }
-
 // recordFrom indexes an untrusted output under origin (e.g. "mcp:read_notes").
 func (t *Tracker) recordFrom(s, origin string) {
 	if strings.TrimSpace(s) == "" {

@@ -488,6 +488,7 @@ resource "aws_cloudwatch_log_group" "dns_queries" {
   count             = var.dns_firewall == null ? 0 : 1
   name              = "/xtrom/${var.name_prefix}/dns-queries"
   retention_in_days = var.dns_firewall.log_retention
+  kms_key_id        = local.log_kms_key_arn
   tags              = local.common_tags
 }
 
@@ -1071,10 +1072,68 @@ resource "aws_iam_role_policy" "task_jit" {
   policy = data.aws_iam_policy_document.jit_assume[0].json
 }
 
+# ── log encryption: the module's log groups use a KMS key you control ─────
+variable "log_kms_key_arn" {
+  description = "KMS key for the gateway and DNS query log groups. Empty: the module creates one (rotation on) that only CloudWatch Logs can use, for these log groups only."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.log_kms_key_arn == "" || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$", var.log_kms_key_arn))
+    error_message = "log_kms_key_arn is a KMS key ARN."
+  }
+}
+
+data "aws_caller_identity" "logs" {}
+data "aws_partition" "logs" {}
+
+locals {
+  log_group_arns = "arn:${data.aws_partition.logs.partition}:logs:${data.aws_region.current.name}:${data.aws_caller_identity.logs.account_id}:log-group:/xtrom/${var.name_prefix}/*"
+}
+
+data "aws_iam_policy_document" "log_key" {
+  statement {
+    sid       = "AccountAdministersTheKey"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${data.aws_partition.logs.partition}:iam::${data.aws_caller_identity.logs.account_id}:root"]
+    }
+  }
+  statement {
+    sid       = "CloudWatchLogsForTheseGroupsOnly"
+    actions   = ["kms:Encrypt*", "kms:Decrypt*", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["logs.${data.aws_region.current.name}.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "kms:EncryptionContext:aws:logs:arn"
+      values   = [local.log_group_arns]
+    }
+  }
+}
+
+resource "aws_kms_key" "logs" {
+  count                   = var.log_kms_key_arn == "" ? 1 : 0
+  description             = "Xtrom ${var.name_prefix}: the gateway and DNS query log groups"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = data.aws_iam_policy_document.log_key.json
+  tags                    = local.common_tags
+}
+
+locals {
+  log_kms_key_arn = var.log_kms_key_arn != "" ? var.log_kms_key_arn : aws_kms_key.logs[0].arn
+}
+
 # ── logs + cluster + task + service ──────────────────────────────────────
 resource "aws_cloudwatch_log_group" "gateway" {
   name              = "/xtrom/${var.name_prefix}/gateway"
   retention_in_days = 30
+  kms_key_id        = local.log_kms_key_arn
   tags              = local.common_tags
 }
 

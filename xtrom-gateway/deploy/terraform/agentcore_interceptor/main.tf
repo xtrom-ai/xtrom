@@ -192,6 +192,86 @@ resource "aws_vpc_security_group_ingress_rule" "gateway_from_hook" {
   description                  = "Xtrom AgentCore interceptor"
 }
 
+# ── log encryption: the module's log groups use a KMS key you control ─────
+variable "log_kms_key_arn" {
+  description = "KMS key for the interceptor's log group. Empty: the module creates one (rotation on) that only CloudWatch Logs can use, for these log groups only."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.log_kms_key_arn == "" || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$", var.log_kms_key_arn))
+    error_message = "log_kms_key_arn is a KMS key ARN."
+  }
+}
+
+data "aws_caller_identity" "logs" {}
+data "aws_partition" "logs" {}
+
+locals {
+  log_group_arns = "arn:${data.aws_partition.logs.partition}:logs:${data.aws_region.current.name}:${data.aws_caller_identity.logs.account_id}:log-group:/aws/lambda/${var.name_prefix}-agentcore-hook"
+}
+
+data "aws_iam_policy_document" "log_key" {
+  statement {
+    sid       = "AccountAdministersTheKey"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${data.aws_partition.logs.partition}:iam::${data.aws_caller_identity.logs.account_id}:root"]
+    }
+  }
+  statement {
+    sid       = "CloudWatchLogsForTheseGroupsOnly"
+    actions   = ["kms:Encrypt*", "kms:Decrypt*", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["logs.${data.aws_region.current.name}.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "kms:EncryptionContext:aws:logs:arn"
+      values   = [local.log_group_arns]
+    }
+  }
+}
+
+resource "aws_kms_key" "logs" {
+  count                   = var.log_kms_key_arn == "" ? 1 : 0
+  description             = "Xtrom ${var.name_prefix}: the interceptor's log group"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+  policy                  = data.aws_iam_policy_document.log_key.json
+  tags                    = var.tags
+}
+
+locals {
+  log_kms_key_arn = var.log_kms_key_arn != "" ? var.log_kms_key_arn : aws_kms_key.logs[0].arn
+}
+
+# The function's log group, created here so it is encrypted and has a retention (Lambda would otherwise
+# create it on first run, unencrypted and kept forever).
+resource "aws_cloudwatch_log_group" "hook" {
+  name              = "/aws/lambda/${var.name_prefix}-agentcore-hook"
+  retention_in_days = var.log_retention_days
+  kms_key_id        = local.log_kms_key_arn
+  tags              = var.tags
+}
+
+variable "log_retention_days" {
+  description = "How long the interceptor's logs are kept."
+  type        = number
+  default     = 365
+}
+
+# X-Ray traces of each interception. In a VPC with no internet route, add an X-Ray interface endpoint
+# (com.amazonaws.<region>.xray) behind endpoints_security_group_id; without one, traces are dropped and the
+# hook works as before.
+resource "aws_iam_role_policy_attachment" "xray" {
+  role       = aws_iam_role.hook.name
+  policy_arn = "arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess"
+}
+
 resource "aws_lambda_function" "hook" {
   function_name    = "${var.name_prefix}-agentcore-hook"
   role             = aws_iam_role.hook.arn
@@ -204,6 +284,10 @@ resource "aws_lambda_function" "hook" {
   # The function's own timeout covers the gateway call plus a margin; the gateway call is bounded by timeout_ms.
   timeout     = 5
   kms_key_arn = var.kms_key_arn == "" ? null : var.kms_key_arn
+  tracing_config {
+    mode = "Active"
+  }
+  depends_on = [aws_cloudwatch_log_group.hook]
   environment {
     variables = {
       XTROM_GATEWAY_URL       = var.gateway_url

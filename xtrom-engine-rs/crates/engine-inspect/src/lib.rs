@@ -171,7 +171,9 @@ fn unquote(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+            let hex = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
             if let Some(v) = hex {
                 out.push(v);
                 i += 3;
@@ -226,7 +228,10 @@ fn decoded_views(p: &Patterns, text: &str) -> Vec<String> {
         if bare.len() % 2 == 0 && bare.len() >= 12 && p.hex.is_match(bare) {
             let bytes: Option<Vec<u8>> = (0..bare.len())
                 .step_by(2)
-                .map(|i| bare.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+                .map(|i| {
+                    bare.get(i..i + 2)
+                        .and_then(|h| u8::from_str_radix(h, 16).ok())
+                })
                 .collect();
             if let Some(b) = bytes {
                 add(decode_ignore(&b), &mut seen, &mut views);
@@ -263,12 +268,22 @@ fn has_pii(p: &Patterns, text: &str) -> bool {
     let t = text.as_bytes();
     for c in p.ssn.captures_iter(t) {
         let (area, group, serial) = (&c[1], &c[2], &c[3]);
-        if area != b"000" && area != b"666" && area.first() != Some(&b'9') && group != b"00" && serial != b"0000" {
+        if area != b"000"
+            && area != b"666"
+            && area.first() != Some(&b'9')
+            && group != b"00"
+            && serial != b"0000"
+        {
             return true;
         }
     }
     for m in p.card.find_iter(t) {
-        let digits: String = m.as_bytes().iter().filter(|b| b.is_ascii_digit()).map(|&b| char::from(b)).collect();
+        let digits: String = m
+            .as_bytes()
+            .iter()
+            .filter(|b| b.is_ascii_digit())
+            .map(|&b| char::from(b))
+            .collect();
         let distinct: BTreeSet<char> = digits.chars().collect();
         if (13..=19).contains(&digits.len()) && distinct.len() > 1 && luhn(&digits) {
             return true;
@@ -315,7 +330,10 @@ fn result_strings<'a>(v: &'a Json, out: &mut Vec<&'a str>, depth: usize) {
 #[must_use]
 pub fn inspect_result(result: &Json, budget: usize) -> ResultInspection {
     let Some(p) = patterns() else {
-        return ResultInspection { flags: vec!["truncated"], bytes: 0 };
+        return ResultInspection {
+            flags: vec!["truncated"],
+            bytes: 0,
+        };
     };
     let mut strings = Vec::new();
     result_strings(result, &mut strings, 0);
@@ -341,10 +359,16 @@ pub fn inspect_result(result: &Json, budget: usize) -> ResultInspection {
         if text.is_empty() {
             continue;
         }
-        if !flags.contains("secret") && decoded_views(p, text).iter().any(|v| p.secret.iter().any(|r| r.is_match(v))) {
+        if !flags.contains("secret")
+            && decoded_views(p, text)
+                .iter()
+                .any(|v| p.secret.iter().any(|r| r.is_match(v)))
+        {
             flags.insert("secret");
         }
-        if !flags.contains("instruction") && p.instruction.iter().any(|r| r.is_match(text.as_bytes())) {
+        if !flags.contains("instruction")
+            && p.instruction.iter().any(|r| r.is_match(text.as_bytes()))
+        {
             flags.insert("instruction");
         }
         if !flags.contains("hidden_unicode") && text.chars().any(hidden_rune) {
@@ -356,13 +380,21 @@ pub fn inspect_result(result: &Json, budget: usize) -> ResultInspection {
     }
     let mut flags: Vec<&'static str> = flags.into_iter().collect();
     flags.sort_unstable();
-    ResultInspection { flags, bytes: total }
+    ResultInspection {
+        flags,
+        bytes: total,
+    }
 }
 
 /// Session-taint trigger: secret/steering or truncated output taints the context.
 #[must_use]
 pub fn result_taints_context(flags: &[&str]) -> bool {
-    flags.iter().any(|f| matches!(*f, "secret" | "instruction" | "hidden_unicode" | "truncated"))
+    flags.iter().any(|f| {
+        matches!(
+            *f,
+            "secret" | "instruction" | "hidden_unicode" | "truncated"
+        )
+    })
 }
 
 /// Provenance labeling with strict-ingress anti-laundering — the counterpart of
@@ -389,7 +421,11 @@ impl Ingress {
 
     #[must_use]
     pub fn new(strict: bool) -> Self {
-        Self { strict, window: VecDeque::new(), seen: BTreeMap::new() }
+        Self {
+            strict,
+            window: VecDeque::new(),
+            seen: BTreeMap::new(),
+        }
     }
 
     fn fingerprint(data: &str) -> [u8; 32] {

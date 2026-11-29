@@ -9,6 +9,7 @@ every vector in their own tests.
 
 Run from xtrom-engine/:  python3 scripts/gen_allowance_golden.py
 """
+
 from __future__ import annotations
 
 import json
@@ -33,47 +34,143 @@ def H(reason=CTX, action="send_email", dest=FA, **kw):
 
 
 VECTORS = [
-    {"note": "window covers same tool+destination", "hold": H(context_tainted=True), "allowances": [A("w", "window")], "want": "w"},
+    {
+        "note": "window covers same tool+destination",
+        "hold": H(context_tainted=True),
+        "allowances": [A("w", "window")],
+        "want": "w",
+    },
     {"note": "covers cleaner data", "hold": H(), "allowances": [A("w", "window", data="context")], "want": "w"},
-    {"note": "never covers dirtier data", "hold": H(tainted=True, reason="ifc.untrusted_content_stepup"),
-     "allowances": [A("w", "window", data="context")], "want": None},
-    {"note": "other destination", "hold": H(dest=FB, context_tainted=True), "allowances": [A("w", "window")], "want": None},
-    {"note": "other tool", "hold": H(action="http_post", context_tainted=True), "allowances": [A("w", "window")], "want": None},
-    {"note": "hold with no destination never matches a wide scope", "hold": H(dest="", context_tainted=True),
-     "allowances": [A("w", "window", dest="")], "want": None},
-    {"note": "probabilistic hold is never covered", "hold": H(reason="risk.elevated_stepup"),
-     "allowances": [A("w", "window", data="clean")], "want": None},
-    {"note": "unknown reason is never covered", "hold": H(reason="scope.deny"), "allowances": [A("w", "window")], "want": None},
-    {"note": "expired", "hold": H(context_tainted=True), "allowances": [A("w", "window", expires_at=NOW)], "want": None},
-    {"note": "revoked", "hold": H(context_tainted=True), "allowances": [A("w", "window", revoked_at=NOW - 1)], "want": None},
-    {"note": "session scope same session", "hold": H(session_id="s1", context_tainted=True),
-     "allowances": [A("s", "session", session_id="s1")], "want": "s"},
-    {"note": "session scope other session", "hold": H(session_id="s2", context_tainted=True),
-     "allowances": [A("s", "session", session_id="s1")], "want": None},
-    {"note": "session scope hold without session", "hold": H(context_tainted=True),
-     "allowances": [A("s", "session", session_id="s1")], "want": None},
-    {"note": "call scope matches its fingerprint", "hold": H(call_fp=CALL, dest=""),
-     "allowances": [A("c", "call", dest="", call_fp=CALL, uses_left=1)], "want": "c"},
-    {"note": "call scope other fingerprint", "hold": H(call_fp=FB, dest=""),
-     "allowances": [A("c", "call", dest="", call_fp=CALL, uses_left=1)], "want": None},
-    {"note": "call scope already spent locally", "hold": H(call_fp=CALL), "spent": ["c"],
-     "allowances": [A("c", "call", call_fp=CALL, uses_left=1)], "want": None},
-    {"note": "call scope used up", "hold": H(call_fp=CALL),
-     "allowances": [A("c", "call", call_fp=CALL, uses_left=0)], "want": None},
-    {"note": "narrowest scope first", "hold": H(call_fp=CALL, session_id="s1", context_tainted=True),
-     "allowances": [A("w", "window"), A("s", "session", session_id="s1"), A("c", "call", call_fp=CALL, uses_left=1)],
-     "want": "c"},
-    {"note": "ties break by id", "hold": H(context_tainted=True), "allowances": [A("w2", "window"), A("w1", "window")],
-     "want": "w1"},
-    {"note": "transfer threshold takes call scope only", "hold": H(reason="policy.transfer_threshold_stepup",
-                                                                 action="wire_transfer", call_fp=CALL),
-     "allowances": [A("w", "window", data="clean", action="wire_transfer"),
-                    A("c", "call", data="clean", action="wire_transfer", call_fp=CALL, uses_left=1)], "want": "c"},
-    {"note": "transfer threshold ignores window", "hold": H(reason="policy.transfer_threshold_stepup", action="wire_transfer"),
-     "allowances": [A("w", "window", data="clean", action="wire_transfer")], "want": None},
-    {"note": "destructive prod with window", "hold": H(reason="policy.destructive_prod_stepup", action="rds_delete"),
-     "allowances": [A("w", "window", data="clean", action="rds_delete")], "want": "w"},
-    {"note": "unknown data class never matches", "hold": H(), "allowances": [A("w", "window", data="weird")], "want": None},
+    {
+        "note": "never covers dirtier data",
+        "hold": H(tainted=True, reason="ifc.untrusted_content_stepup"),
+        "allowances": [A("w", "window", data="context")],
+        "want": None,
+    },
+    {
+        "note": "other destination",
+        "hold": H(dest=FB, context_tainted=True),
+        "allowances": [A("w", "window")],
+        "want": None,
+    },
+    {
+        "note": "other tool",
+        "hold": H(action="http_post", context_tainted=True),
+        "allowances": [A("w", "window")],
+        "want": None,
+    },
+    {
+        "note": "hold with no destination never matches a wide scope",
+        "hold": H(dest="", context_tainted=True),
+        "allowances": [A("w", "window", dest="")],
+        "want": None,
+    },
+    {
+        "note": "probabilistic hold is never covered",
+        "hold": H(reason="risk.elevated_stepup"),
+        "allowances": [A("w", "window", data="clean")],
+        "want": None,
+    },
+    {
+        "note": "unknown reason is never covered",
+        "hold": H(reason="scope.deny"),
+        "allowances": [A("w", "window")],
+        "want": None,
+    },
+    {
+        "note": "expired",
+        "hold": H(context_tainted=True),
+        "allowances": [A("w", "window", expires_at=NOW)],
+        "want": None,
+    },
+    {
+        "note": "revoked",
+        "hold": H(context_tainted=True),
+        "allowances": [A("w", "window", revoked_at=NOW - 1)],
+        "want": None,
+    },
+    {
+        "note": "session scope same session",
+        "hold": H(session_id="s1", context_tainted=True),
+        "allowances": [A("s", "session", session_id="s1")],
+        "want": "s",
+    },
+    {
+        "note": "session scope other session",
+        "hold": H(session_id="s2", context_tainted=True),
+        "allowances": [A("s", "session", session_id="s1")],
+        "want": None,
+    },
+    {
+        "note": "session scope hold without session",
+        "hold": H(context_tainted=True),
+        "allowances": [A("s", "session", session_id="s1")],
+        "want": None,
+    },
+    {
+        "note": "call scope matches its fingerprint",
+        "hold": H(call_fp=CALL, dest=""),
+        "allowances": [A("c", "call", dest="", call_fp=CALL, uses_left=1)],
+        "want": "c",
+    },
+    {
+        "note": "call scope other fingerprint",
+        "hold": H(call_fp=FB, dest=""),
+        "allowances": [A("c", "call", dest="", call_fp=CALL, uses_left=1)],
+        "want": None,
+    },
+    {
+        "note": "call scope already spent locally",
+        "hold": H(call_fp=CALL),
+        "spent": ["c"],
+        "allowances": [A("c", "call", call_fp=CALL, uses_left=1)],
+        "want": None,
+    },
+    {
+        "note": "call scope used up",
+        "hold": H(call_fp=CALL),
+        "allowances": [A("c", "call", call_fp=CALL, uses_left=0)],
+        "want": None,
+    },
+    {
+        "note": "narrowest scope first",
+        "hold": H(call_fp=CALL, session_id="s1", context_tainted=True),
+        "allowances": [A("w", "window"), A("s", "session", session_id="s1"), A("c", "call", call_fp=CALL, uses_left=1)],
+        "want": "c",
+    },
+    {
+        "note": "ties break by id",
+        "hold": H(context_tainted=True),
+        "allowances": [A("w2", "window"), A("w1", "window")],
+        "want": "w1",
+    },
+    {
+        "note": "transfer threshold takes call scope only",
+        "hold": H(reason="policy.transfer_threshold_stepup", action="wire_transfer", call_fp=CALL),
+        "allowances": [
+            A("w", "window", data="clean", action="wire_transfer"),
+            A("c", "call", data="clean", action="wire_transfer", call_fp=CALL, uses_left=1),
+        ],
+        "want": "c",
+    },
+    {
+        "note": "transfer threshold ignores window",
+        "hold": H(reason="policy.transfer_threshold_stepup", action="wire_transfer"),
+        "allowances": [A("w", "window", data="clean", action="wire_transfer")],
+        "want": None,
+    },
+    {
+        "note": "destructive prod with window",
+        "hold": H(reason="policy.destructive_prod_stepup", action="rds_delete"),
+        "allowances": [A("w", "window", data="clean", action="rds_delete")],
+        "want": "w",
+    },
+    {
+        "note": "unknown data class never matches",
+        "hold": H(),
+        "allowances": [A("w", "window", data="weird")],
+        "want": None,
+    },
 ]
 
 
@@ -87,8 +184,11 @@ def main() -> int:
             bad += 1
     if bad:
         return 1
-    out = {"_comment": "Generated by scripts/gen_allowance_golden.py from xtrom/allowances.py. Do not edit.",
-           "now": NOW, "vectors": VECTORS}
+    out = {
+        "_comment": "Generated by scripts/gen_allowance_golden.py from xtrom/allowances.py. Do not edit.",
+        "now": NOW,
+        "vectors": VECTORS,
+    }
     path = os.path.join(os.path.dirname(__file__), "..", "allowance_golden.json")
     with open(path, "w") as f:
         json.dump(out, f, indent=1, sort_keys=True)

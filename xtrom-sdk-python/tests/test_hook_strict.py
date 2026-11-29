@@ -1,9 +1,9 @@
 """Strict mode for managed fleets: a hook that can't decide blocks the call."""
+
 import io
 import json
 
 import pytest
-
 from xtrom_sdk.local import hook as H
 from xtrom_sdk.local import install as I
 from xtrom_sdk.local import state as S
@@ -38,10 +38,11 @@ def test_an_unreadable_payload_passes_by_default_and_blocks_in_strict_mode(monke
 def test_an_internal_failure_blocks_in_strict_mode(monkeypatch, home):
     def boom(*a, **k):
         raise RuntimeError("bug")
+
     monkeypatch.setattr(H, "handle_agent", boom)
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "x"}})
     code, out = _run(monkeypatch, payload)
-    assert code == 0 and not _denied(code, out)            # default: a read with no objection, as before
+    assert code == 0 and not _denied(code, out)  # default: a read with no objection, as before
     monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
     assert _denied(*_run(monkeypatch, payload))
 
@@ -59,5 +60,5 @@ def test_strict_is_set_by_install_and_kept_on_reinstall(monkeypatch, home):
     assert not S.strict(paths.config)
     I.install("user", strict=True, home=home)
     assert S.strict(paths.config)
-    I.install("user", home=home)                            # a later plain re-install keeps it
+    I.install("user", home=home)  # a later plain re-install keeps it
     assert S.strict(paths.config)

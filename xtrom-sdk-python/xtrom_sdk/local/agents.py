@@ -18,6 +18,7 @@ Fail-closed rules shared by every adapter:
 To add an agent: subclass ``Adapter``, implement the protocol hooks, append it to ``_ADAPTERS``, and
 mirror it in xtrom-sdk-ts/src/local/agents.ts (the parity test compares the two).
 """
+
 from __future__ import annotations
 
 import json
@@ -25,9 +26,10 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Mapping
+from typing import Any, ClassVar
 
 PRE, POST = "PreToolUse", "PostToolUse"
 # Our entries are recognised by a marker argument on the hook command (schema-clean: no custom keys
@@ -42,6 +44,7 @@ _URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>)]+", re.I)
 @dataclass(frozen=True)
 class HookCommand:
     """How the agent should start the hook. `argv` is the exec form; `line` the shell-string form."""
+
     argv: tuple[str, ...]
 
     @property
@@ -77,15 +80,15 @@ def mcp_name(server: str, tool: str) -> str:
 class Adapter:
     id: ClassVar[str]
     label: ClassVar[str]
-    client: ClassVar[str]                      # attribution recorded on every decision
-    detect: ClassVar[tuple[str, ...]]          # dir under $HOME whose presence means "installed"
+    client: ClassVar[str]  # attribution recorded on every decision
+    detect: ClassVar[tuple[str, ...]]  # dir under $HOME whose presence means "installed"
     user_config: ClassVar[tuple[str, ...]]
     project_config: ClassVar[tuple[str, ...]]
     events: ClassVar[tuple[tuple[str, str], ...]]  # (native event, canonical event)
     can_ask: ClassVar[bool] = False
     tool_map: ClassVar[dict[str, str]] = {}
-    owns_file: ClassVar[bool] = False          # config file exists only for Xtrom (delete when empty)
-    home_env: ClassVar[str | None] = None      # env var that relocates the agent's user dir (detect[0])
+    owns_file: ClassVar[bool] = False  # config file exists only for Xtrom (delete when empty)
+    home_env: ClassVar[str | None] = None  # env var that relocates the agent's user dir (detect[0])
 
     def user_dir(self, home: Path, env: Mapping[str, str] | None = None) -> Path:
         """The agent's user-level dir. `env` is consulted only for the real home (tests pass none), so
@@ -99,7 +102,7 @@ class Adapter:
             raise ValueError("scope must be 'user' or 'project'")
         if scope == "project":
             return project_dir.joinpath(*self.project_config)
-        return self.user_dir(home, env).joinpath(*self.user_config[len(self.detect):])
+        return self.user_dir(home, env).joinpath(*self.user_config[len(self.detect) :])
 
     # ---- protocol: input
     def tool_name(self, name: str, tool_input: Json, raw: Json) -> str:
@@ -117,8 +120,9 @@ class Adapter:
             "session_id": raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id"),
             "tool_name": name,
             "tool_input": tool_input,
-            "tool_response": next((raw[k] for k in ("tool_response", "tool_output", "tool_result", "toolResult")
-                                   if k in raw), None),
+            "tool_response": next(
+                (raw[k] for k in ("tool_response", "tool_output", "tool_result", "toolResult") if k in raw), None
+            ),
         }
 
     def canonical_event(self, native: str, hint: str | None) -> str:
@@ -138,12 +142,21 @@ class Adapter:
         return self.verdict(decision, reason)
 
     def verdict(self, decision: str, reason: str) -> HookOutput:
-        return HookOutput({"hookSpecificOutput": {"hookEventName": PRE, "permissionDecision": decision,
-                                                  "permissionDecisionReason": reason}})
+        return HookOutput(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": PRE,
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": reason,
+                }
+            }
+        )
 
     def _no_ask(self, reason: str) -> str:
-        return (f"{reason.rstrip('.')}. {self.label} can't pause for your approval, so Xtrom blocked it. "
-                "If you intended this, run it yourself in a terminal.")
+        return (
+            f"{reason.rstrip('.')}. {self.label} can't pause for your approval, so Xtrom blocked it. "
+            "If you intended this, run it yourself in a terminal."
+        )
 
     # ---- protocol: config
     def prepare(self, data: Json) -> None:
@@ -161,13 +174,16 @@ class ClaudeCode(Adapter):
     can_ask = True
 
     def entry(self, canonical_event: str, cmd: HookCommand) -> Json:
-        return {"matcher": "*", "hooks": [{"type": "command", "command": cmd.argv[0], "args": list(cmd.argv[1:]),
-                                           "timeout": 10}]}
+        return {
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": cmd.argv[0], "args": list(cmd.argv[1:]), "timeout": 10}],
+        }
 
 
 class CopilotCLI(Adapter):
     """GitHub Copilot CLI (also VS Code's Copilot agent host). Native camelCase events, so the payload
     is camelCase with runtime tool names; MCP tools surface as `<server>-<tool>`."""
+
     id, label, client = "copilot", "GitHub Copilot CLI", "copilot-cli"
     detect = (".copilot",)
     user_config = (".copilot", "hooks", "xtrom.json")
@@ -176,9 +192,20 @@ class CopilotCLI(Adapter):
     can_ask = True
     owns_file = True
     home_env = "COPILOT_HOME"
-    tool_map = {"bash": "Bash", "powershell": "Bash", "view": "Read", "create": "Write", "edit": "Edit",
-                "str_replace_editor": "Edit", "apply_patch": "Edit", "grep": "Grep", "rg": "Grep", "glob": "Glob",
-                "web_fetch": "WebFetch", "web_search": "WebSearch"}
+    tool_map = {
+        "bash": "Bash",
+        "powershell": "Bash",
+        "view": "Read",
+        "create": "Write",
+        "edit": "Edit",
+        "str_replace_editor": "Edit",
+        "apply_patch": "Edit",
+        "grep": "Grep",
+        "rg": "Grep",
+        "glob": "Glob",
+        "web_fetch": "WebFetch",
+        "web_search": "WebSearch",
+    }
 
     def tool_name(self, name: str, tool_input: Json, raw: Json) -> str:
         if name in self.tool_map:
@@ -205,9 +232,20 @@ class Cursor(Adapter):
     detect = (".cursor",)
     user_config = project_config = (".cursor", "hooks.json")
     events = (("preToolUse", PRE), ("postToolUse", POST))
-    tool_map = {"Shell": "Bash", "Read": "Read", "Write": "Write", "Edit": "Edit", "StrReplace": "Edit",
-                "MultiEdit": "Edit", "Delete": "Edit", "Grep": "Grep", "Glob": "Glob", "LS": "Glob",
-                "WebFetch": "WebFetch", "WebSearch": "WebSearch"}
+    tool_map = {
+        "Shell": "Bash",
+        "Read": "Read",
+        "Write": "Write",
+        "Edit": "Edit",
+        "StrReplace": "Edit",
+        "MultiEdit": "Edit",
+        "Delete": "Edit",
+        "Grep": "Grep",
+        "Glob": "Glob",
+        "LS": "Glob",
+        "WebFetch": "WebFetch",
+        "WebSearch": "WebSearch",
+    }
 
     def tool_name(self, name: str, tool_input: Json, raw: Json) -> str:
         if name.startswith("MCP:"):
@@ -236,6 +274,7 @@ class Cursor(Adapter):
 class CodexCLI(Adapter):
     """OpenAI Codex CLI. Claude-shaped protocol, but "ask" is unsupported (Codex marks the hook failed
     and runs the tool), so it must never be emitted. New hooks need a one-time trust in /hooks."""
+
     id, label, client = "codex", "OpenAI Codex CLI", "codex"
     detect = (".codex",)
     user_config = project_config = (".codex", "hooks.json")
@@ -244,8 +283,9 @@ class CodexCLI(Adapter):
     home_env = "CODEX_HOME"
 
     def entry(self, canonical_event: str, cmd: HookCommand) -> Json:
-        return {"hooks": [{"type": "command", "command": cmd.line, "timeout": 10,
-                           "statusMessage": "Xtrom policy check"}]}
+        return {
+            "hooks": [{"type": "command", "command": cmd.line, "timeout": 10, "statusMessage": "Xtrom policy check"}]
+        }
 
 
 class GeminiCLI(Adapter):
@@ -253,10 +293,20 @@ class GeminiCLI(Adapter):
     detect = (".gemini",)
     user_config = project_config = (".gemini", "settings.json")
     events = (("BeforeTool", PRE), ("AfterTool", POST))
-    tool_map = {"run_shell_command": "Bash", "read_file": "Read", "read_many_files": "Read", "write_file": "Write",
-                "replace": "Edit", "edit": "Edit", "list_directory": "Glob", "glob": "Glob",
-                "search_file_content": "Grep", "grep": "Grep", "web_fetch": "WebFetch",
-                "google_web_search": "WebSearch"}
+    tool_map = {
+        "run_shell_command": "Bash",
+        "read_file": "Read",
+        "read_many_files": "Read",
+        "write_file": "Write",
+        "replace": "Edit",
+        "edit": "Edit",
+        "list_directory": "Glob",
+        "glob": "Glob",
+        "search_file_content": "Grep",
+        "grep": "Grep",
+        "web_fetch": "WebFetch",
+        "google_web_search": "WebSearch",
+    }
 
     def tool_name(self, name: str, tool_input: Json, raw: Json) -> str:
         if name in self.tool_map:
@@ -270,24 +320,41 @@ class GeminiCLI(Adapter):
         return HookOutput({"decision": "deny", "reason": reason})
 
     def entry(self, canonical_event: str, cmd: HookCommand) -> Json:
-        return {"matcher": "*", "hooks": [{"type": "command", "command": cmd.line, "name": "xtrom",
-                                          "timeout": 10000, "description": "Xtrom runtime firewall"}]}
+        return {
+            "matcher": "*",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": cmd.line,
+                    "name": "xtrom",
+                    "timeout": 10000,
+                    "description": "Xtrom runtime firewall",
+                }
+            ],
+        }
 
 
 class Windsurf(Adapter):
     """Windsurf / Devin Desktop Cascade. One event per action kind; the only way to block is exit 2
     with the reason on stderr."""
+
     id, label, client = "windsurf", "Windsurf", "windsurf"
     detect = (".codeium", "windsurf")
     user_config = (".codeium", "windsurf", "hooks.json")
     project_config = (".devin", "hooks.json")
-    events = (("pre_run_command", PRE), ("pre_read_code", PRE), ("pre_write_code", PRE),
-              ("pre_mcp_tool_use", PRE), ("post_run_command", POST), ("post_mcp_tool_use", POST))
+    events = (
+        ("pre_run_command", PRE),
+        ("pre_read_code", PRE),
+        ("pre_write_code", PRE),
+        ("pre_mcp_tool_use", PRE),
+        ("post_run_command", POST),
+        ("post_mcp_tool_use", POST),
+    )
     _tools = {"run_command": "Bash", "read_code": "Read", "write_code": "Edit", "mcp_tool_use": "mcp"}
 
     def normalize(self, raw: Json, event_hint: str | None = None) -> Json:
         action = str(raw.get("agent_action_name") or "")
-        info = raw.get("tool_info") if isinstance(raw.get("tool_info"), dict) else {}
+        info = _got_tool_info if isinstance(_got_tool_info := raw.get("tool_info"), dict) else {}
         tool = self._tools.get(action.split("_", 1)[-1], "")
         if tool == "Bash":
             tool_input: Json = {"command": str(info.get("command_line") or ""), "cwd": info.get("cwd")}
@@ -296,9 +363,13 @@ class Windsurf(Adapter):
             tool_input = _obj(info.get("mcp_tool_arguments"))
         else:
             tool_input = {k: info[k] for k in ("file_path", "edits") if k in info}
-        return {"hook_event_name": self.canonical_event(action, event_hint),
-                "session_id": raw.get("trajectory_id") or raw.get("execution_id"),
-                "tool_name": tool, "tool_input": tool_input, "tool_response": info.get("mcp_result")}
+        return {
+            "hook_event_name": self.canonical_event(action, event_hint),
+            "session_id": raw.get("trajectory_id") or raw.get("execution_id"),
+            "tool_name": tool,
+            "tool_input": tool_input,
+            "tool_response": info.get("mcp_result"),
+        }
 
     def verdict(self, decision: str, reason: str) -> HookOutput:
         return HookOutput(None, 2, reason)
@@ -322,15 +393,21 @@ def detected(home: Path, env: Mapping[str, str] | None = None) -> list[str]:
 
 
 # Names people type for an agent (its product name or CLI), mapped to the id. Same in the TypeScript SDK.
-ALIASES = {"claude-code": "claude", "copilot-cli": "copilot", "github-copilot": "copilot", "codex-cli": "codex",
-           "openai-codex": "codex", "gemini-cli": "gemini"}
+ALIASES = {
+    "claude-code": "claude",
+    "copilot-cli": "copilot",
+    "github-copilot": "copilot",
+    "codex-cli": "codex",
+    "openai-codex": "codex",
+    "gemini-cli": "gemini",
+}
 
 
 def resolve(spec: str | None, home: Path, env: Mapping[str, str] | None = None) -> list[str]:
     """`auto` → agents found on this machine (Claude Code if none); `all` → every adapter; otherwise a
     comma list. Unknown ids raise, so a typo never silently protects nothing."""
     spec = (spec or "auto").strip().lower()
-    for alias, aid in ALIASES.items():          # the names people type: "claude-code", "copilot-cli", …
+    for alias, aid in ALIASES.items():  # the names people type: "claude-code", "copilot-cli", …
         spec = ",".join(aid if s.strip() == alias else s for s in spec.split(","))
     if spec == "auto":
         return detected(home, env) or [DEFAULT_AGENT]
@@ -339,19 +416,21 @@ def resolve(spec: str | None, home: Path, env: Mapping[str, str] | None = None) 
     ids = list(dict.fromkeys(s.strip() for s in spec.split(",") if s.strip()))
     unknown = [i for i in ids if i not in AGENTS]
     if unknown or not ids:
-        raise ValueError(f"unknown agent {', '.join(unknown) or repr(spec)}; "
-                         f"choose from {', '.join(AGENTS)}, auto or all")
+        raise ValueError(
+            f"unknown agent {', '.join(unknown) or repr(spec)}; choose from {', '.join(AGENTS)}, auto or all"
+        )
     return ids
 
 
 # ---------------------------------------------------------------- config entries (runtime-neutral)
+
 
 def commands_in(entry: Any) -> list[list[str]]:
     """Each hook command inside one entry (flat or matcher-group form), as argv token lists."""
     if not isinstance(entry, dict):
         return []
     out: list[list[str]] = []
-    nested = entry.get("hooks") if isinstance(entry.get("hooks"), list) else []
+    nested: list[Any] = _got_hooks if isinstance(_got_hooks := entry.get("hooks"), list) else []
     for h in (entry, *nested):
         if not isinstance(h, dict):
             continue
@@ -394,7 +473,8 @@ def apply(adapter: Adapter, data: Json, command_for: Callable[[str], HookCommand
     hooks = _hooks(data)
     for native, canonical in adapter.events:
         hooks[native] = [e for e in _list(hooks, native) if not is_ours(e, marker)] + [
-            adapter.entry(canonical, command_for(canonical))]
+            adapter.entry(canonical, command_for(canonical))
+        ]
 
 
 def remove(adapter: Adapter, data: Json, marker: str) -> None:
@@ -408,8 +488,11 @@ def remove(adapter: Adapter, data: Json, marker: str) -> None:
 def only_xtrom(adapter: Adapter, data: Json) -> bool:
     """True when a file we own holds nothing but empty hook lists (safe to delete)."""
     hooks = data.get("hooks")
-    return adapter.owns_file and set(data) <= {"version", "hooks"} and not (
-        isinstance(hooks, dict) and any(hooks.values()))
+    return (
+        adapter.owns_file
+        and set(data) <= {"version", "hooks"}
+        and not (isinstance(hooks, dict) and any(hooks.values()))
+    )
 
 
 def installed(adapter: Adapter, data: Json, marker: str) -> bool:
@@ -419,5 +502,10 @@ def installed(adapter: Adapter, data: Json, marker: str) -> bool:
 
 def our_scripts(adapter: Adapter, data: Json, marker: str) -> list[str | None]:
     hooks = data.get("hooks") if isinstance(data, dict) else None
-    return [hook_script(argv) for n, _ in adapter.events for e in _list(hooks, n) if is_ours(e, marker)
-            for argv in commands_in(e)]
+    return [
+        hook_script(argv)
+        for n, _ in adapter.events
+        for e in _list(hooks, n)
+        if is_ours(e, marker)
+        for argv in commands_in(e)
+    ]

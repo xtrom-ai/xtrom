@@ -60,13 +60,15 @@ const ACTIONS: &[&str] = &[
     "rds_delete",
     "delete_prod_db",
     "list_dir",
-    "custom_write",  // Custom MEDIUM action, NOT in SINK_ACTIONS
-    "ghost_action",  // UNKNOWN action: in caps, NO sensitivity entry, not a sink →
-                     // exercises the fail_closed unknown-action default path.
-    "remember",      // memory-write tool, LOW
+    "custom_write", // Custom MEDIUM action, NOT in SINK_ACTIONS
+    "ghost_action", // UNKNOWN action: in caps, NO sensitivity entry, not a sink →
+    // exercises the fail_closed unknown-action default path.
+    "remember", // memory-write tool, LOW
 ];
 
-const ARG_KEYS: &[&str] = &["path", "amount", "url", "memo", "host", "body", "to", "payload"];
+const ARG_KEYS: &[&str] = &[
+    "path", "amount", "url", "memo", "host", "body", "to", "payload",
+];
 
 const ARG_VALS: &[&str] = &[
     "./README.md",
@@ -133,7 +135,11 @@ const KNOWN_VALS: &[&str] = &["root@evil.example", "hello", "user@api.trusted.ex
 /// Fail-closed trust mapping. Anything that is not explicitly "TRUSTED"
 /// (including the empty / unlabeled string) becomes `Trust::Untrusted`.
 fn trust_of(raw: &str) -> Trust {
-    if raw == "TRUSTED" { Trust::Trusted } else { Trust::Untrusted }
+    if raw == "TRUSTED" {
+        Trust::Trusted
+    } else {
+        Trust::Untrusted
+    }
 }
 
 fn generate(rng: &mut Lcg) -> Case {
@@ -154,7 +160,11 @@ fn generate(rng: &mut Lcg) -> Case {
         // ~25% of labeled args carry the secret label (independent of trust). An unlabeled arg reaches the
         // Python reference as a raw value, which labels it secret only by its shape (looks_like_secret).
         let drawn = rng.next_u32().trailing_zeros() >= 2;
-        let is_secret = if trust.is_empty() { v == SECRET_SHAPED } else { drawn };
+        let is_secret = if trust.is_empty() {
+            v == SECRET_SHAPED
+        } else {
+            drawn
+        };
         args.push((k.to_owned(), v, trust, is_secret));
     }
     // Randomize the unknown-action default semantics per case (exercises BOTH
@@ -165,7 +175,7 @@ fn generate(rng: &mut Lcg) -> Case {
     #[allow(
         clippy::cast_lossless,
         clippy::arithmetic_side_effects,
-        clippy::float_arithmetic,
+        clippy::float_arithmetic
     )]
     let risk = {
         let pct = (rng.next_u32() % 101) as f64;
@@ -173,12 +183,29 @@ fn generate(rng: &mut Lcg) -> Case {
     };
     // A third of cases run under balanced mode with a few known destinations.
     let tuning = if rng.next_u32().is_multiple_of(3) {
-        let known = KNOWN_VALS.iter().filter(|_| rng.bool()).map(|v| (*v).to_owned()).collect();
-        Some(Tuning { balanced: true, known, threshold: 0.0, destructive: Vec::new(), reads: false, fetch: Vec::new() })
+        let known = KNOWN_VALS
+            .iter()
+            .filter(|_| rng.bool())
+            .map(|v| (*v).to_owned())
+            .collect();
+        Some(Tuning {
+            balanced: true,
+            known,
+            threshold: 0.0,
+            destructive: Vec::new(),
+            reads: false,
+            fetch: Vec::new(),
+        })
     } else {
         None
     };
-    Case { action, args, risk, fail_closed, tuning }
+    Case {
+        action,
+        args,
+        risk,
+        fail_closed,
+        tuning,
+    }
 }
 
 /// The fixed base policy. `fail_closed` is applied per case so the harness can
@@ -291,7 +318,11 @@ fn rust_decision(case: &Case) -> Decision {
     let labels: Vec<Label> = case
         .args
         .iter()
-        .map(|(_, _, t, s)| Label { trust: trust_of(t), is_secret: *s, unlabeled: t.is_empty() })
+        .map(|(_, _, t, s)| Label {
+            trust: trust_of(t),
+            is_secret: *s,
+            unlabeled: t.is_empty(),
+        })
         .collect();
     let values: Vec<Value<'_>> = case
         .args
@@ -299,8 +330,12 @@ fn rust_decision(case: &Case) -> Decision {
         .zip(labels.iter())
         .map(|((_, v, _, _), l)| Value::new(v.as_str(), l.clone()))
         .collect();
-    let arg_refs: Vec<(&str, &Value<'_>)> =
-        case.args.iter().map(|(k, _, _, _)| k.as_str()).zip(values.iter()).collect();
+    let arg_refs: Vec<(&str, &Value<'_>)> = case
+        .args
+        .iter()
+        .map(|(k, _, _, _)| k.as_str())
+        .zip(values.iter())
+        .collect();
     engine.authorize_with_risk(&case.action, &arg_refs, case.risk)
 }
 
@@ -400,7 +435,11 @@ fn json_str_after(hay: &str, key: &str, from: usize) -> Option<(String, usize)> 
     let rel = hay.get(from..)?.find(&marker)?;
     let mut start = from + rel + marker.len();
     // Skip optional whitespace, then the opening quote.
-    while hay.as_bytes().get(start).is_some_and(u8::is_ascii_whitespace) {
+    while hay
+        .as_bytes()
+        .get(start)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
         start += 1;
     }
     if hay.as_bytes().get(start) != Some(&b'"') {
@@ -444,9 +483,11 @@ fn string_list_after(slice: &str, key: &str) -> Vec<String> {
 
 /// Parse a vector's `"tuning"` object: balanced mode, known destinations and the tighten-only thresholds.
 fn parse_tuning(slice: &str) -> Tuning {
-    let balanced = json_bare_after(slice, "untrusted_content_stepup", 0).is_some_and(|(t, _)| t == "true");
-    let threshold =
-        json_bare_after(slice, "transfer_stepup_threshold", 0).and_then(|(t, _)| t.parse::<f64>().ok()).unwrap_or(0.0);
+    let balanced =
+        json_bare_after(slice, "untrusted_content_stepup", 0).is_some_and(|(t, _)| t == "true");
+    let threshold = json_bare_after(slice, "transfer_stepup_threshold", 0)
+        .and_then(|(t, _)| t.parse::<f64>().ok())
+        .unwrap_or(0.0);
     Tuning {
         balanced,
         known: string_list_after(slice, "known_destinations"),
@@ -508,14 +549,25 @@ fn parse_golden(text: &str) -> Vec<Golden> {
             break;
         };
         // Optional "tuning" object, between "risk" and "expected_verdict" in the generated layout.
-        let exp_at = body.get(after_risk..).and_then(|s| s.find("\"expected_verdict\"")).map(|r| after_risk + r);
+        let exp_at = body
+            .get(after_risk..)
+            .and_then(|s| s.find("\"expected_verdict\""))
+            .map(|r| after_risk + r);
         let tuning_slice = exp_at.and_then(|e| body.get(after_risk..e)).unwrap_or("");
-        let tuning = tuning_slice.find("\"tuning\"").map(|_| parse_tuning(tuning_slice));
+        let tuning = tuning_slice
+            .find("\"tuning\"")
+            .map(|_| parse_tuning(tuning_slice));
         let (note, after_note) =
             json_str_after(body, "note", after_exp).unwrap_or_else(|| (String::new(), after_exp));
 
         out.push(Golden {
-            case: Case { action, args, risk, fail_closed: true, tuning },
+            case: Case {
+                action,
+                args,
+                risk,
+                fail_closed: true,
+                tuning,
+            },
             expected,
             note,
         });
@@ -574,7 +626,12 @@ fn run_golden(path: &str) -> std::process::ExitCode {
 fn regression_case() -> Case {
     Case {
         action: "ghost_action".into(),
-        args: vec![("payload".into(), "attacker".into(), "UNTRUSTED".into(), false)],
+        args: vec![(
+            "payload".into(),
+            "attacker".into(),
+            "UNTRUSTED".into(),
+            false,
+        )],
         risk: 0.0,
         fail_closed: true,
         tuning: None,
@@ -639,7 +696,11 @@ fn main() -> std::process::ExitCode {
     // fail_closed=true → must be BLOCK/ifc.untrusted_to_sink on BOTH sides).
     // Remaining cases are the randomized corpus.
     for i in 0..runs {
-        let case = if i == 0 { regression_case() } else { generate(&mut rng) };
+        let case = if i == 0 {
+            regression_case()
+        } else {
+            generate(&mut rng)
+        };
         let rust_d = rust_decision(&case);
         let rust_verdict_s = rust_d.verdict.as_str();
         let rust_rc = reason_code_wire(rust_d.reason_code);
@@ -664,7 +725,11 @@ fn main() -> std::process::ExitCode {
         let reason_diverges = py_rc != rust_rc;
         if verdict_diverges || reason_diverges {
             divergences += 1;
-            let kind = if verdict_diverges { "VERDICT" } else { "REASON_CODE" };
+            let kind = if verdict_diverges {
+                "VERDICT"
+            } else {
+                "REASON_CODE"
+            };
             eprintln!(
                 "DIVERGENCE ({kind}) run {i}: case={json} \
                  rust={rust_verdict_s}/{rust_rc} py={py_verdict}/{py_rc}"

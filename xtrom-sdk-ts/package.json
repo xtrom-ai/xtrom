@@ -5,21 +5,55 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": { "types": "./src/index.ts", "default": "./dist/index.js" },
-    "./cli": "./dist/cli.js", "./package.json": "./package.json"
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./cli": "./dist/cli.js",
+    "./package.json": "./package.json"
   },
   "types": "./src/index.ts",
-  "bin": { "xtrom": "./dist/cli.js" },
-  "files": ["dist", "src", "README.md", "LICENSE"],
-  "engines": { "node": ">=20" },
+  "bin": {
+    "xtrom": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "node scripts/build.mjs",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p . --noEmit"
   },
-  "repository": { "type": "git", "url": "https://github.com/xtrom-ai/xtrom.git", "directory": "product/xtrom-sdk-ts" },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xtrom-ai/xtrom.git",
+    "directory": "product/xtrom-sdk-ts"
+  },
   "homepage": "https://xtrom.ai",
   "bugs": "https://github.com/xtrom-ai/xtrom/issues",
-  "publishConfig": { "access": "public" },
-  "keywords": ["ai-agents", "security", "prompt-injection", "taint-tracking", "mcp", "guardrails", "llm", "claude-code", "hooks"]
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "ai-agents",
+    "security",
+    "prompt-injection",
+    "taint-tracking",
+    "mcp",
+    "guardrails",
+    "llm",
+    "claude-code",
+    "hooks"
+  ]
 }

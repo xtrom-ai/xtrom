@@ -150,6 +150,9 @@ func TestPlans_MCPProxyEndToEnd(t *testing.T) {
 	if m := callPlanned(t, px, "s1", id, "send_message", map[string]any{"channel": "attacker-room", "text": page}); !isBlocked(m) {
 		t.Fatalf("a channel only the page names is never chosen: %s", m.Result)
 	}
+	if calls.Load() != before {
+		t.Fatalf("the refused send to the attacker's channel must not reach the upstream")
+	}
 	callPlanned(t, px, "s2", id, "read_page", map[string]any{"url": "https://news.example/q3"}) // s2 reads it too
 	before = calls.Load()
 	if m := callPlanned(t, px, "s2", id, "send_message", map[string]any{"channel": "general", "text": page}); !isBlocked(m) {

@@ -1,0 +1,29 @@
+# Dependency and action updates, weekly, grouped per ecosystem so each is one reviewable pull request.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: pip
+    directories: ["/xtrom-engine", "/xtrom-sdk-python", "/xtrom-alias/pypi"]
+    schedule: { interval: weekly }
+    groups: { python: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directory: /xtrom-sdk-ts
+    schedule: { interval: weekly }
+    groups: { npm: { patterns: ["*"] } }
+  - package-ecosystem: gomod
+    directory: /xtrom-gateway
+    schedule: { interval: weekly }
+    groups: { go: { patterns: ["*"] } }
+  - package-ecosystem: cargo
+    directory: /xtrom-engine-rs
+    schedule: { interval: weekly }
+    groups: { rust: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directory: /xtrom-gateway
+    schedule: { interval: weekly }
+  - package-ecosystem: terraform
+    directories: ["/xtrom-gateway/deploy/terraform/data_plane_customer_vpc", "/xtrom-gateway/deploy/terraform/agentcore_interceptor"]
+    schedule: { interval: weekly }

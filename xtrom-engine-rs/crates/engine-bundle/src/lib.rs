@@ -53,14 +53,19 @@ impl std::fmt::Display for BundleError {
             Self::Parse(msg) => write!(f, "bundle parse error: {msg}"),
             Self::UnsupportedSchema(v) => write!(f, "unsupported bundle schema_version: {v}"),
             Self::InvalidField(name, msg) => write!(f, "bundle field {name}: {msg}"),
-            Self::Unsigned => write!(f, "policy bundle is unsigned but this engine requires signed policy"),
+            Self::Unsigned => write!(
+                f,
+                "policy bundle is unsigned but this engine requires signed policy"
+            ),
             Self::AlgMismatch(a) => write!(f, "bundle alg {a:?} is not the expected ES256"),
             Self::KidMismatch(k) => write!(f, "bundle kid {k:?} is not the pinned key"),
             Self::Base64(what) => write!(f, "bundle {what} is not valid base64"),
             Self::Key(msg) => write!(f, "policy verify key: {msg}"),
             Self::SignatureInvalid => write!(f, "ES256 signature verification failed"),
             Self::WrongTarget(msg) => write!(f, "signed bundle is for {msg}"),
-            Self::Rollback(msg) => write!(f, "signed bundle is older than the policy in force: {msg}"),
+            Self::Rollback(msg) => {
+                write!(f, "signed bundle is older than the policy in force: {msg}")
+            }
         }
     }
 }
@@ -116,15 +121,30 @@ pub const SCHEMA_VERSION_MIN: u32 = 2;
 pub const DEFAULT_SENSITIVITY: &[(&str, engine_taint::Sensitivity)] = {
     use engine_taint::Sensitivity::{High, Low, Medium};
     &[
-        ("read_file", Low), ("query_ledger", Low), ("list_dir", Low), ("git_commit", Medium), ("http_fetch", Medium),
-        ("send_email", High), ("http_post", High), ("wire_transfer", High), ("kms_decrypt", High),
-        ("execute_shell", High), ("rds_delete", High), ("kubectl_delete", High), ("terraform_apply", High),
+        ("read_file", Low),
+        ("query_ledger", Low),
+        ("list_dir", Low),
+        ("git_commit", Medium),
+        ("http_fetch", Medium),
+        ("send_email", High),
+        ("http_post", High),
+        ("wire_transfer", High),
+        ("kms_decrypt", High),
+        ("execute_shell", High),
+        ("rds_delete", High),
+        ("kubectl_delete", High),
+        ("terraform_apply", High),
     ]
 };
 /// Verbs that always constitute egress (Rule 2 secret egress).
 pub const EGRESS_ACTIONS: &[&str] = &["http_post", "http_fetch", "send_email"];
 /// Verbs that step up in a prod policy (Rule 3); a bundle's `destructive_actions` add to them.
-pub const DESTRUCTIVE_ACTIONS: &[&str] = &["rds_delete", "kubectl_delete", "terraform_apply", "execute_shell"];
+pub const DESTRUCTIVE_ACTIONS: &[&str] = &[
+    "rds_delete",
+    "kubectl_delete",
+    "terraform_apply",
+    "execute_shell",
+];
 /// Durable sinks besides egress and destructive: untrusted data reaching them is gated.
 const OTHER_SINKS: &[&str] = &["git_commit", "wire_transfer", "kms_decrypt"];
 
@@ -135,9 +155,12 @@ const OTHER_SINKS: &[&str] = &["git_commit", "wire_transfer", "kms_decrypt"];
 /// `BundleError::UnsupportedSchema` on any other `schema_version`, and
 /// `BundleError::InvalidField` on an empty tenant/agent.
 pub fn parse(bytes: &[u8]) -> Result<Bundle, BundleError> {
-    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| BundleError::Parse(e.to_string()))?;
+    let bundle: Bundle =
+        serde_json::from_slice(bytes).map_err(|e| BundleError::Parse(e.to_string()))?;
     if !(SCHEMA_VERSION_MIN..=SCHEMA_VERSION).contains(&bundle.schema_version) {
-        return Err(BundleError::UnsupportedSchema(bundle.schema_version.to_string()));
+        return Err(BundleError::UnsupportedSchema(
+            bundle.schema_version.to_string(),
+        ));
     }
     if bundle.tenant.is_empty() {
         return Err(BundleError::InvalidField("tenant", "empty".into()));
@@ -159,7 +182,9 @@ pub fn to_policy(bundle: &Bundle) -> Policy {
         &bundle.sensitivity_overrides,
     );
     policy.untrusted_content_stepup = bundle.untrusted_content_stepup;
-    policy.known_destinations.clone_from(&bundle.known_destinations);
+    policy
+        .known_destinations
+        .clone_from(&bundle.known_destinations);
     policy.transfer_stepup_threshold = bundle.transfer_stepup_threshold;
     if bundle.schema_version >= 3 {
         policy.directory_tools.clone_from(&bundle.directory_tools);
@@ -184,7 +209,11 @@ fn build_policy(
     let owned = |xs: &[&str]| xs.iter().map(|s| (*s).to_string()).collect::<Vec<String>>();
     let egress = owned(EGRESS_ACTIONS);
     let destructive = owned(DESTRUCTIVE_ACTIONS);
-    let sinks: Vec<String> = [EGRESS_ACTIONS, DESTRUCTIVE_ACTIONS, OTHER_SINKS].concat().into_iter().map(String::from).collect();
+    let sinks: Vec<String> = [EGRESS_ACTIONS, DESTRUCTIVE_ACTIONS, OTHER_SINKS]
+        .concat()
+        .into_iter()
+        .map(String::from)
+        .collect();
 
     // The bundle's levels first (the first match wins), then the built-ins, as the gateway's sensWith.
     let mut sensitivity_overrides: Vec<(String, engine_taint::Sensitivity)> = Vec::new();
@@ -206,7 +235,11 @@ fn build_policy(
         allowlist_hosts: allowlist_hosts.to_vec(),
         egress_actions: egress,
         destructive_actions: destructive,
-        env: if env.is_empty() { "dev".to_string() } else { env.to_string() },
+        env: if env.is_empty() {
+            "dev".to_string()
+        } else {
+            env.to_string()
+        },
         sensitivity_overrides,
         // Fail-CLOSED, matching the Python reference `Policy.fail_closed` default
         // (True). An action the bundle does not assign a sensitivity to resolves
@@ -270,7 +303,10 @@ pub fn load_verified(
         )));
     }
     if bundle.signed_at < min_signed_at {
-        return Err(BundleError::Rollback(format!("{} < {min_signed_at}", bundle.signed_at)));
+        return Err(BundleError::Rollback(format!(
+            "{} < {min_signed_at}",
+            bundle.signed_at
+        )));
     }
     Ok(to_policy(&bundle))
 }
@@ -306,7 +342,8 @@ pub(crate) fn verify_envelope(
         .map_err(|e| BundleError::Key(e.to_string()))?;
     let sig = Signature::from_der(&der).map_err(|_| BundleError::SignatureInvalid)?;
     // ECDSA P-256 over SHA-256(payload); the verifier hashes the message internally (matches Go).
-    vk.verify(&payload, &sig).map_err(|_| BundleError::SignatureInvalid)?;
+    vk.verify(&payload, &sig)
+        .map_err(|_| BundleError::SignatureInvalid)?;
     Ok(payload)
 }
 
@@ -347,32 +384,51 @@ mod tests {
     fn rejects_any_other_schema_version() {
         for v in [1, 4] {
             let bad = bundle(&format!(r#"{{"schema_version":{v}}}"#));
-            assert!(matches!(parse(bad.as_bytes()), Err(BundleError::UnsupportedSchema(_))));
+            assert!(matches!(
+                parse(bad.as_bytes()),
+                Err(BundleError::UnsupportedSchema(_))
+            ));
         }
     }
 
     #[test]
     fn rejects_a_missing_field_and_an_empty_tenant() {
-        assert!(matches!(parse(br#"{"schema_version":2,"tenant":"a","agent":"b","version":1}"#), Err(BundleError::Parse(_))));
+        assert!(matches!(
+            parse(br#"{"schema_version":2,"tenant":"a","agent":"b","version":1}"#),
+            Err(BundleError::Parse(_))
+        ));
         let bad = bundle(r#"{"tenant":""}"#);
-        assert!(matches!(parse(bad.as_bytes()), Err(BundleError::InvalidField("tenant", _))));
+        assert!(matches!(
+            parse(bad.as_bytes()),
+            Err(BundleError::InvalidField("tenant", _))
+        ));
     }
 
     #[test]
     fn to_policy_marks_listed_tools_destructive_and_keeps_high_as_a_level() {
-        let src = bundle(r#"{"capabilities":["refund_customer","http_post"],"allowlist_hosts":["api.stripe.com"],
-            "sensitivity_overrides":{"refund_customer":"HIGH"},"destructive_actions":["refund_customer"]}"#);
+        let src = bundle(
+            r#"{"capabilities":["refund_customer","http_post"],"allowlist_hosts":["api.stripe.com"],
+            "sensitivity_overrides":{"refund_customer":"HIGH"},"destructive_actions":["refund_customer"]}"#,
+        );
         let policy = to_policy(&parse(src.as_bytes()).unwrap());
-        assert!(policy.destructive_actions.iter().any(|a| a == "refund_customer"));
-        assert_eq!(policy.sensitivity_of("refund_customer"), engine_taint::Sensitivity::High);
+        assert!(policy
+            .destructive_actions
+            .iter()
+            .any(|a| a == "refund_customer"));
+        assert_eq!(
+            policy.sensitivity_of("refund_customer"),
+            engine_taint::Sensitivity::High
+        );
         assert!(policy.egress_actions.iter().any(|a| a == "http_post"));
         assert_eq!(policy.env, "prod");
     }
 
     #[test]
     fn to_policy_deterministic_across_runs() {
-        let src = bundle(r#"{"capabilities":["a","b","c"],"allowlist_hosts":["h1","h2"],
-            "sensitivity_overrides":{"x":"HIGH","y":"MEDIUM"}}"#);
+        let src = bundle(
+            r#"{"capabilities":["a","b","c"],"allowlist_hosts":["h1","h2"],
+            "sensitivity_overrides":{"x":"HIGH","y":"MEDIUM"}}"#,
+        );
         let a = to_policy(&parse(src.as_bytes()).unwrap());
         let b = to_policy(&parse(src.as_bytes()).unwrap());
         assert_eq!(a.capabilities, b.capabilities);
@@ -398,13 +454,24 @@ mod tests {
     #[test]
     fn tighten_only_thresholds_apply_and_default_to_the_built_ins() {
         let plain = to_policy(&parse(bundle("{}").as_bytes()).unwrap());
-        assert!((plain.transfer_threshold() - engine_core::TRANSFER_STEPUP_THRESHOLD).abs() < f64::EPSILON);
+        assert!(
+            (plain.transfer_threshold() - engine_core::TRANSFER_STEPUP_THRESHOLD).abs()
+                < f64::EPSILON
+        );
         let over = r#"{"transfer_stepup_threshold":1000,"destructive_actions":["drop_table"]}"#;
         let tuned = to_policy(&parse(bundle(over).as_bytes()).unwrap());
         assert!((tuned.transfer_threshold() - 1000.0).abs() < f64::EPSILON);
-        assert!(tuned.is_destructive("drop_table") && tuned.is_destructive("rds_delete") && tuned.is_sink("drop_table"));
-        let raised = to_policy(&parse(bundle(r#"{"transfer_stepup_threshold":50000}"#).as_bytes()).unwrap());
-        assert!((raised.transfer_threshold() - engine_core::TRANSFER_STEPUP_THRESHOLD).abs() < f64::EPSILON);
+        assert!(
+            tuned.is_destructive("drop_table")
+                && tuned.is_destructive("rds_delete")
+                && tuned.is_sink("drop_table")
+        );
+        let raised =
+            to_policy(&parse(bundle(r#"{"transfer_stepup_threshold":50000}"#).as_bytes()).unwrap());
+        assert!(
+            (raised.transfer_threshold() - engine_core::TRANSFER_STEPUP_THRESHOLD).abs()
+                < f64::EPSILON
+        );
     }
 
     #[test]
@@ -414,11 +481,12 @@ mod tests {
         let mut count = 0usize;
         for entry in std::fs::read_dir(&root).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
             let bytes = std::fs::read(&path).unwrap();
-            let bundle = parse(&bytes).unwrap_or_else(|e| {
-                panic!("bundle {:?} failed to parse: {e}", path.file_name())
-            });
+            let bundle = parse(&bytes)
+                .unwrap_or_else(|e| panic!("bundle {:?} failed to parse: {e}", path.file_name()));
             let policy = to_policy(&bundle);
             assert_ne!(policy.env, "");
             count += 1;
@@ -440,7 +508,10 @@ mod tests {
     fn envelope(payload: &[u8], kid: &str, alg: &str, sig_b64: &str) -> String {
         format!(
             r#"{{"payload":"{}","kid":"{}","alg":"{}","sig":"{}"}}"#,
-            b64(payload), kid, alg, sig_b64
+            b64(payload),
+            kid,
+            alg,
+            sig_b64
         )
     }
 
@@ -449,13 +520,24 @@ mod tests {
     #[test]
     fn load_verified_accepts_a_valid_es256_bundle() {
         let sk = SigningKey::from_slice(&[0x11u8; 32]).unwrap();
-        let pem = sk.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
-        let env = envelope(SIGNED.as_bytes(), "k1", "ES256", &sign(SIGNED.as_bytes(), &sk));
+        let pem = sk
+            .verifying_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
+        let env = envelope(
+            SIGNED.as_bytes(),
+            "k1",
+            "ES256",
+            &sign(SIGNED.as_bytes(), &sk),
+        );
         let pol = load_verified(env.as_bytes(), &pem, Some("k1"), "demo", "svc", 100).unwrap();
         assert_eq!(pol.env, "prod");
         assert!(pol.capabilities.contains(&"read_file".to_string()));
         assert!(pol.allowlist_hosts.contains(&"api.example".to_string()));
-        assert_eq!(pol.sensitivity_of("execute_sql"), engine_taint::Sensitivity::High); // a level, not destructive
+        assert_eq!(
+            pol.sensitivity_of("execute_sql"),
+            engine_taint::Sensitivity::High
+        ); // a level, not destructive
         assert!(!pol.is_destructive("execute_sql"));
         assert!(pol.fail_closed);
     }
@@ -463,48 +545,90 @@ mod tests {
     #[test]
     fn load_verified_fails_closed_on_every_tamper() {
         let sk = SigningKey::from_slice(&[0x11u8; 32]).unwrap();
-        let pem = sk.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
+        let pem = sk
+            .verifying_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
         let good_sig = sign(SIGNED.as_bytes(), &sk);
 
         // wrong pinned kid
         let e = envelope(SIGNED.as_bytes(), "k1", "ES256", &good_sig);
-        assert!(matches!(load_verified(e.as_bytes(), &pem, Some("other"), "demo", "svc", 0), Err(BundleError::KidMismatch(_))));
+        assert!(matches!(
+            load_verified(e.as_bytes(), &pem, Some("other"), "demo", "svc", 0),
+            Err(BundleError::KidMismatch(_))
+        ));
         // replay for another tenant
-        assert!(matches!(load_verified(e.as_bytes(), &pem, Some("k1"), "evil", "svc", 0), Err(BundleError::WrongTarget(_))));
+        assert!(matches!(
+            load_verified(e.as_bytes(), &pem, Some("k1"), "evil", "svc", 0),
+            Err(BundleError::WrongTarget(_))
+        ));
         // rollback: signed_at 100 < floor 101
-        assert!(matches!(load_verified(e.as_bytes(), &pem, Some("k1"), "demo", "svc", 101), Err(BundleError::Rollback(_))));
+        assert!(matches!(
+            load_verified(e.as_bytes(), &pem, Some("k1"), "demo", "svc", 101),
+            Err(BundleError::Rollback(_))
+        ));
         // wrong alg
         let ha = envelope(SIGNED.as_bytes(), "k1", "HS256", &good_sig);
-        assert!(matches!(load_verified(ha.as_bytes(), &pem, Some("k1"), "demo", "svc", 0), Err(BundleError::AlgMismatch(_))));
+        assert!(matches!(
+            load_verified(ha.as_bytes(), &pem, Some("k1"), "demo", "svc", 0),
+            Err(BundleError::AlgMismatch(_))
+        ));
         // tampered payload with the ORIGINAL signature → signature no longer matches
         let other = SIGNED.replace("\"version\":7", "\"version\":9");
         let t = envelope(other.as_bytes(), "k1", "ES256", &good_sig);
-        assert!(matches!(load_verified(t.as_bytes(), &pem, Some("k1"), "demo", "svc", 0), Err(BundleError::SignatureInvalid)));
+        assert!(matches!(
+            load_verified(t.as_bytes(), &pem, Some("k1"), "demo", "svc", 0),
+            Err(BundleError::SignatureInvalid)
+        ));
         // signed by a DIFFERENT key
         let sk2 = SigningKey::from_slice(&[0x22u8; 32]).unwrap();
-        let w = envelope(SIGNED.as_bytes(), "k1", "ES256", &sign(SIGNED.as_bytes(), &sk2));
-        assert!(matches!(load_verified(w.as_bytes(), &pem, Some("k1"), "demo", "svc", 0), Err(BundleError::SignatureInvalid)));
+        let w = envelope(
+            SIGNED.as_bytes(),
+            "k1",
+            "ES256",
+            &sign(SIGNED.as_bytes(), &sk2),
+        );
+        assert!(matches!(
+            load_verified(w.as_bytes(), &pem, Some("k1"), "demo", "svc", 0),
+            Err(BundleError::SignatureInvalid)
+        ));
         // unsigned (empty sig)
         let u = envelope(SIGNED.as_bytes(), "k1", "ES256", "");
-        assert!(matches!(load_verified(u.as_bytes(), &pem, Some("k1"), "demo", "svc", 0), Err(BundleError::Unsigned)));
+        assert!(matches!(
+            load_verified(u.as_bytes(), &pem, Some("k1"), "demo", "svc", 0),
+            Err(BundleError::Unsigned)
+        ));
     }
 
     #[test]
     fn load_verified_carries_tuning_and_refuses_other_schemas() {
         let sk = SigningKey::from_slice(&[0x11u8; 32]).unwrap();
-        let pem = sk.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
+        let pem = sk
+            .verifying_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
         let load = |payload: &str| {
-            let e = envelope(payload.as_bytes(), "k1", "ES256", &sign(payload.as_bytes(), &sk));
+            let e = envelope(
+                payload.as_bytes(),
+                "k1",
+                "ES256",
+                &sign(payload.as_bytes(), &sk),
+            );
             load_verified(e.as_bytes(), &pem, Some("k1"), "demo", "svc", 0)
         };
-        let tuned = SIGNED.replace("\"untrusted_content_stepup\":false,\"known_destinations\":[]",
-                                   "\"untrusted_content_stepup\":true,\"known_destinations\":[\"bob@corp.example\"]");
+        let tuned = SIGNED.replace(
+            "\"untrusted_content_stepup\":false,\"known_destinations\":[]",
+            "\"untrusted_content_stepup\":true,\"known_destinations\":[\"bob@corp.example\"]",
+        );
         let pol = load(&tuned).unwrap();
         assert!(pol.untrusted_content_stepup);
         assert_eq!(pol.known_destinations, vec!["bob@corp.example".to_string()]);
         assert!(!load(SIGNED).unwrap().untrusted_content_stepup);
         for other in ["1", "4"] {
-            let p = SIGNED.replace("\"schema_version\":2", &format!("\"schema_version\":{other}"));
+            let p = SIGNED.replace(
+                "\"schema_version\":2",
+                &format!("\"schema_version\":{other}"),
+            );
             assert!(matches!(load(&p), Err(BundleError::UnsupportedSchema(_))));
         }
         // Schema 3 adds plans (docs/design/GATEWAY-PLANS.md): its directory tools reach the policy; a schema 2
@@ -513,22 +637,40 @@ mod tests {
             "\"known_destinations\":[]}",
             "\"known_destinations\":[],\"planners\":[\"orchestrator\"],\"directory_tools\":[\"get_channels\"]}",
         );
-        assert_eq!(load(&v3).unwrap().directory_tools, vec!["get_channels".to_string()]);
-        let reads = v3.replace("\"planners\"", "\"allowlisted_reads\":true,\"fetch_actions\":[\"get_webpage\"],\"planners\"");
+        assert_eq!(
+            load(&v3).unwrap().directory_tools,
+            vec!["get_channels".to_string()]
+        );
+        let reads = v3.replace(
+            "\"planners\"",
+            "\"allowlisted_reads\":true,\"fetch_actions\":[\"get_webpage\"],\"planners\"",
+        );
         let pol = load(&reads).unwrap();
         assert!(pol.allowlisted_reads && pol.is_fetch("get_webpage"));
         let v2_with = v3.replace("\"schema_version\":3", "\"schema_version\":2");
-        assert_eq!(load(&v2_with).unwrap().directory_tools, Vec::<String>::new());
+        assert_eq!(
+            load(&v2_with).unwrap().directory_tools,
+            Vec::<String>::new()
+        );
     }
 
     /// The bundle loader's built-in tables equal the shared ones Python generates (and the gateway and the
     /// TypeScript SDK check), so a bundle enforced here decides as the gateway does.
     #[test]
     fn builtins_match_the_shared_tables() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../xtrom-engine/builtin_actions.json");
-        let want: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../xtrom-engine/builtin_actions.json"
+        );
+        let want: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let names = |k: &str| -> Vec<String> {
-            let mut v: Vec<String> = want[k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+            let mut v: Vec<String> = want[k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_string())
+                .collect();
             v.sort();
             v
         };
@@ -542,7 +684,10 @@ mod tests {
         assert_eq!(sorted(&p.egress_actions), names("egress"));
         assert_eq!(sorted(&p.destructive_actions), names("destructive"));
         assert_eq!(sorted(&p.sink_actions), names("sinks"));
-        let verbs: Vec<String> = engine_core::WRITE_VERBS.iter().map(|v| (*v).to_owned()).collect();
+        let verbs: Vec<String> = engine_core::WRITE_VERBS
+            .iter()
+            .map(|v| (*v).to_owned())
+            .collect();
         assert_eq!(sorted(&verbs), names("write_verbs"));
         let sens = want["sensitivity"].as_object().unwrap();
         assert_eq!(sens.len(), DEFAULT_SENSITIVITY.len());
@@ -550,7 +695,12 @@ mod tests {
             assert_eq!(p.sensitivity_of(a) as u64, level.as_u64().unwrap(), "{a}");
         }
         // A HIGH override raises sensitivity only; it does not make a tool destructive (the gateway's rule).
-        let p = to_policy(&parse(bundle(r#"{"sensitivity_overrides":{"refund":"HIGH"}}"#).as_bytes()).unwrap());
-        assert!(!p.is_destructive("refund") && p.sensitivity_of("refund") == engine_taint::Sensitivity::High);
+        let p = to_policy(
+            &parse(bundle(r#"{"sensitivity_overrides":{"refund":"HIGH"}}"#).as_bytes()).unwrap(),
+        );
+        assert!(
+            !p.is_destructive("refund")
+                && p.sensitivity_of("refund") == engine_taint::Sensitivity::High
+        );
     }
 }

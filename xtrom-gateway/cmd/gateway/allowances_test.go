@@ -260,8 +260,7 @@ type goldenHold struct {
 }
 
 func (g goldenHold) hold() hold {
-	return hold{Action: g.Action, ReasonCode: g.ReasonCode, DestFp: g.DestFp, SessionID: g.SessionID,
-		CallFp: g.CallFp, Tainted: g.Tainted, ContextTainted: g.ContextTainted}
+	return hold(g)
 }
 
 // The allowance fetch carries the enrollment token, so like every control-plane call it refuses to follow a

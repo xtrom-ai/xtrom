@@ -48,7 +48,8 @@ func TestDecisionIDsAreUniqueTimeOrderedUUIDv7(t *testing.T) {
 // process-local counter left to repeat.
 func TestDecisionIDsDoNotRepeatAcrossProcesses(t *testing.T) {
 	at := time.UnixMilli(1_700_000_000_000)
-	if newDecisionID(at) == newDecisionID(at) {
+	first, second := newDecisionID(at), newDecisionID(at)
+	if first == second {
 		t.Fatal("two ids minted in the same millisecond must differ")
 	}
 }

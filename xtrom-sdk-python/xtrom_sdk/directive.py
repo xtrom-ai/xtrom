@@ -11,6 +11,7 @@ the mode is taken from the response over TLS, as before.
 ES256 needs the optional `cryptography` package (`pip install xtrom-sdk[update]`). With a key configured and
 the package missing, nothing verifies, so monitor is never honoured (fail safe).
 """
+
 from __future__ import annotations
 
 import base64
@@ -43,8 +44,11 @@ class DirectiveVerifier:
                 return None
             payload = base64.b64decode(envelope["payload"], validate=True)
             sig = base64.b64decode(envelope["sig"], validate=True)
+            key = load_pem_public_key(self._pem.encode())
+            if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+                return None  # ES256 only: any other pinned key type is refused, never tried
             try:
-                load_pem_public_key(self._pem.encode()).verify(sig, payload, ec.ECDSA(hashes.SHA256()))
+                key.verify(sig, payload, ec.ECDSA(hashes.SHA256()))
             except InvalidSignature:
                 return None
             d = json.loads(payload.decode("utf-8"))
@@ -55,7 +59,7 @@ class DirectiveVerifier:
                 return None
             with self._lock:
                 if signed_at < self._min_signed_at:
-                    return None                     # older than the one in force: a replay
+                    return None  # older than the one in force: a replay
                 self._min_signed_at = signed_at
             return d
         except Exception:  # noqa: BLE001 — malformed → not verified

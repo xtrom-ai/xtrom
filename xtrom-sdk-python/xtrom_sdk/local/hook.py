@@ -10,27 +10,54 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from xtrom.core import (_SECRET_PATTERNS, Engine, Label, Policy, Sensitivity, Trust, Value, Verdict,
-                        looks_like_secret, origin_tag)
+from xtrom.core import (
+    _SECRET_PATTERNS,
+    Engine,
+    Label,
+    Policy,
+    Sensitivity,
+    Trust,
+    Value,
+    Verdict,
+    looks_like_secret,
+    origin_tag,
+)
 
 try:
     from xtrom.core import inspect_result as _inspect_result
-except ImportError:          # an older engine: taint still works, results just aren't inspected
-    _inspect_result = None
-from xtrom_sdk.reporter import attribution, decision_event
-from xtrom_sdk.local.spool import ensure_shipper, spool_event
+except ImportError:  # an older engine: taint still works, results just aren't inspected
+    _inspect_result = None  # type: ignore[assignment]
 from xtrom_sdk.local import agents as _agents
 from xtrom_sdk.local import browser as _browser
+from xtrom_sdk.local.spool import ensure_shipper, spool_event
+
 # Session-state I/O lives in state.py (persistence timestamps / TTL — not the verdict), re-exported
 # here so callers keep `from xtrom_sdk.local.hook import paths`. The decision path below stays pure.
 from xtrom_sdk.local.state import (  # noqa: F401
-    LocalPaths, _SAFE_ID, _ensure_private_dirs, cleanup_stale, load_state, paths, resolve_mode, save_state,
+    _SAFE_ID,
+    LocalPaths,
+    _ensure_private_dirs,
+    cleanup_stale,
+    load_state,
+    paths,
+    resolve_mode,
+    save_state,
 )
-_OUTBOUND_RE = re.compile(r"(^|[;&|()\s])(curl|wget|nc|netcat|ssh|scp|rsync|ftp|sftp)\b|(^|[;&|()\s])git\s+push\b", re.I)
+from xtrom_sdk.reporter import attribution, decision_event
+
+_OUTBOUND_RE = re.compile(
+    r"(^|[;&|()\s])(curl|wget|nc|netcat|ssh|scp|rsync|ftp|sftp)\b|(^|[;&|()\s])git\s+push\b", re.I
+)
 # Matched against the tool name split into words (camelCase and kebab-case become snake_case), so
 # `createIssue` and `notion-create-pages` count as writes just like `create_issue`.
-_WRITE_MCP_RE = re.compile(r"(^|_)(send|post|create|update|write|delete|remove|publish|push|merge|invite|upload|edit|add|set|put|patch|insert|execute|exec|run|comment|reply|transfer|share|assign|close|approve|submit|deploy|trigger|move|rename|archive|drop|revoke|grant)(_|$)", re.I)
-_DESTRUCTIVE_RE = re.compile(r"(^|[;&|()\s])(rm\s+-[A-Za-z]*[rf]|sudo\b|chmod\b|chown\b|dd\b|mkfs|git\s+(reset\s+--hard|clean\s+-[A-Za-z]*f|push\s+.*--force))", re.I)
+_WRITE_MCP_RE = re.compile(
+    r"(^|_)(send|post|create|update|write|delete|remove|publish|push|merge|invite|upload|edit|add|set|put|patch|insert|execute|exec|run|comment|reply|transfer|share|assign|close|approve|submit|deploy|trigger|move|rename|archive|drop|revoke|grant)(_|$)",
+    re.I,
+)
+_DESTRUCTIVE_RE = re.compile(
+    r"(^|[;&|()\s])(rm\s+-[A-Za-z]*[rf]|sudo\b|chmod\b|chown\b|dd\b|mkfs|git\s+(reset\s+--hard|clean\s+-[A-Za-z]*f|push\s+.*--force))",
+    re.I,
+)
 # Context-taint gates what can LEAVE the machine or destroy state. Local edits and benign shell stay
 # visible in the developer's diff/terminal, so prompting on every one after a web fetch is noise.
 _LOCAL_ONLY = {"write_file", "local_shell", "list_dir", "read_file"}
@@ -50,15 +77,21 @@ _XTROM_HOME_RE = re.compile(r"(^|[^A-Za-z0-9_-])\.xtrom(?![A-Za-z0-9_-])", re.I)
 # tools an agent config dir and a config file name anywhere in the command are enough to ask.
 _SHELL_AGENT_DIR_RE = re.compile(
     r"\.(claude|cursor|copilot|codex|gemini|codeium|devin|windsurf)(?![A-Za-z0-9_-])|\.github[/\\]+hooks"
-    r"|github-copilot|gemini-cli|COPILOT_HOME|CODEX_HOME", re.I)
+    r"|github-copilot|gemini-cli|COPILOT_HOME|CODEX_HOME",
+    re.I,
+)
 _SHELL_AGENT_FILE_RE = re.compile(
     r"(^|[^A-Za-z0-9_-])(settings(\.local)?\.json|managed-settings\.json|hooks(\.json)?|config\.(json|toml)"
-    r"|xtrom\.json)(?![A-Za-z0-9_-])", re.I)
+    r"|xtrom\.json)(?![A-Za-z0-9_-])",
+    re.I,
+)
 # Re-running the installer can switch to monitor mode or remove the hooks entirely; `connect` can switch the team's
 # reporting off or send this machine's decisions to someone else's console.
 _SELF_MANAGE_RE = re.compile(
     r"(^|[^A-Za-z0-9_-])xtrom[A-Za-z0-9_.-]*[^;&|\n]*\s((un)?install|connect)(?![A-Za-z0-9_-])"
-    r"|xtrom_sdk\.local\.(cli|install)", re.I)
+    r"|xtrom_sdk\.local\.(cli|install)",
+    re.I,
+)
 _AGENT_SETTINGS_RE = re.compile(
     r"\.claude[/\\]+settings(\.local)?\.json|managed-settings\.json"
     r"|\.cursor[/\\]+hooks\.json|Cursor[/\\]+hooks\.json"
@@ -66,7 +99,8 @@ _AGENT_SETTINGS_RE = re.compile(
     r"|\.codex[/\\]+(hooks\.json|config\.toml)"
     r"|\.gemini[/\\]+settings\.json|gemini-cli[/\\]+settings\.json"
     r"|\.codeium[/\\]+(windsurf[/\\]+)?hooks\.json|\.(devin|windsurf)[/\\]+hooks\.json|Devin[/\\]+hooks\.json",
-    re.I)
+    re.I,
+)
 
 # The env vars that move or loosen protection. They are only honored with XTROM_DEV_OVERRIDES=1 (see
 # state.py), but setting any of them — or the flag itself — is still a protection change, so ask.
@@ -76,7 +110,9 @@ _XTROM_ENV_RE = re.compile(r"(?<![A-Za-z0-9_])XTROM_(MODE|LOCAL_HOME|SHIPPER_DIS
 _SHELL_STARTUP_RE = re.compile(
     r"(^|[^A-Za-z0-9_-])\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin"
     r"|kshrc|cshrc|tcshrc|envrc)(?![A-Za-z0-9_-])|fish[/\\]+config\.fish|[/\\]etc[/\\]+(profile|environment"
-    r"|zshenv|zshrc|bash\.bashrc)(?![A-Za-z0-9_-])|profile\.ps1|launchctl\s+setenv|\bsetx\b", re.I)
+    r"|zshenv|zshrc|bash\.bashrc)(?![A-Za-z0-9_-])|profile\.ps1|launchctl\s+setenv|\bsetx\b",
+    re.I,
+)
 
 # After untrusted input, a shell command runs silently only if every segment is a recognised local
 # developer command. Anything else (interpreter one-liners, unknown binaries, path-invoked tools,
@@ -85,16 +121,80 @@ _SHELL_STARTUP_RE = re.compile(
 _SHELL_META_RE = re.compile(r"\$\(|`|<\(|>\(|/dev/(tcp|udp)/|(^|[\s;&|(])(eval|exec|source|xargs)\b")
 _SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|&\n]")
 _ENV_PREFIX_RE = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
-_SAFE_HEADS = frozenset({
-    "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "grep", "rg", "sort", "uniq", "cut",
-    "tr", "diff", "tree", "which", "file", "stat", "du", "df", "date", "true", "false", "cd", "mkdir",
-    "touch", "cp", "mv", "ln", "jq", "basename", "dirname", "realpath", "find",
-    "tsc", "eslint", "prettier", "ruff", "mypy", "black", "pytest", "jest", "vitest", "make",
-})
+_SAFE_HEADS = frozenset(
+    {
+        "ls",
+        "pwd",
+        "echo",
+        "printf",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "grep",
+        "rg",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "diff",
+        "tree",
+        "which",
+        "file",
+        "stat",
+        "du",
+        "df",
+        "date",
+        "true",
+        "false",
+        "cd",
+        "mkdir",
+        "touch",
+        "cp",
+        "mv",
+        "ln",
+        "jq",
+        "basename",
+        "dirname",
+        "realpath",
+        "find",
+        "tsc",
+        "eslint",
+        "prettier",
+        "ruff",
+        "mypy",
+        "black",
+        "pytest",
+        "jest",
+        "vitest",
+        "make",
+    }
+)
 _SAFE_SUBCOMMANDS = {
-    "git": frozenset({"status", "diff", "log", "show", "add", "commit", "branch", "checkout", "switch",
-                      "restore", "stash", "rev-parse", "merge", "rebase", "blame", "ls-files", "mv", "rm",
-                      "init", "tag"}),
+    "git": frozenset(
+        {
+            "status",
+            "diff",
+            "log",
+            "show",
+            "add",
+            "commit",
+            "branch",
+            "checkout",
+            "switch",
+            "restore",
+            "stash",
+            "rev-parse",
+            "merge",
+            "rebase",
+            "blame",
+            "ls-files",
+            "mv",
+            "rm",
+            "init",
+            "tag",
+        }
+    ),
     "npm": frozenset({"test", "t", "run", "lint", "build"}),
     "pnpm": frozenset({"test", "t", "run", "lint", "build"}),
     "yarn": frozenset({"test", "run", "lint", "build"}),
@@ -143,8 +243,6 @@ def _config(p: LocalPaths) -> dict[str, Any]:
         return {}
 
 
-
-
 def device_label() -> str:
     """This machine as attribution and the local inventory name it: the short host label, made safe."""
     try:
@@ -154,7 +252,7 @@ def device_label() -> str:
     return _SAFE_ID.sub("-", host)[:64].strip(".-_") or "device"
 
 
-def _local_attribution(client: str = "claude-code") -> dict[str, str]:
+def _local_attribution(client: str = "claude-code") -> dict[str, Any]:
     try:
         owner = getpass.getuser()
     except Exception:
@@ -236,9 +334,14 @@ def mcp_words(tool_name: str) -> str:
 # Browser op kind -> engine action. Observe/input/interact are LOW (not sinks); the rest are sinks.
 # Navigation is an HTTP fetch, so the engine's egress rules (secret in URL, session taint) apply.
 _BROWSER_ACTION = {
-    "observe": "browser_observe", "input": "browser_input", "interact": "browser_interact",
-    "submit": "browser_submit", "navigate": "http_fetch", "exec": "browser_exec",
-    "upload": "browser_upload", "credentials": "browser_credentials",
+    "observe": "browser_observe",
+    "input": "browser_input",
+    "interact": "browser_interact",
+    "submit": "browser_submit",
+    "navigate": "http_fetch",
+    "exec": "browser_exec",
+    "upload": "browser_upload",
+    "credentials": "browser_credentials",
 }
 _BROWSER_PENDING = "browser_input_pending"
 _PAGE_STORAGE_RE = re.compile(r"document\.cookie|localStorage|sessionStorage|indexedDB|cookieStore", re.I)
@@ -267,26 +370,37 @@ def classify_tool(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, bool
 
 def _policy() -> Policy:
     p = Policy.default()
-    extra = {"local_shell", "local_destructive", "write_file", "git_push", "mcp_read", "mcp_write", "tool_call",
-             "shell_unrecognized", *_BROWSER_ACTION.values()}
+    extra = {
+        "local_shell",
+        "local_destructive",
+        "write_file",
+        "git_push",
+        "mcp_read",
+        "mcp_write",
+        "tool_call",
+        "shell_unrecognized",
+        *_BROWSER_ACTION.values(),
+    }
     p.capabilities = set(p.capabilities) | extra | {"execute_shell"}
-    p.sensitivity.update({
-        "local_shell": Sensitivity.MEDIUM,
-        "local_destructive": Sensitivity.HIGH,
-        "write_file": Sensitivity.MEDIUM,
-        "git_push": Sensitivity.HIGH,
-        "mcp_read": Sensitivity.LOW,
-        "mcp_write": Sensitivity.HIGH,
-        "tool_call": Sensitivity.HIGH,
-        "shell_unrecognized": Sensitivity.HIGH,
-        "browser_observe": Sensitivity.LOW,
-        "browser_input": Sensitivity.LOW,
-        "browser_interact": Sensitivity.LOW,
-        "browser_submit": Sensitivity.HIGH,
-        "browser_exec": Sensitivity.HIGH,
-        "browser_upload": Sensitivity.HIGH,
-        "browser_credentials": Sensitivity.HIGH,
-    })
+    p.sensitivity.update(
+        {
+            "local_shell": Sensitivity.MEDIUM,
+            "local_destructive": Sensitivity.HIGH,
+            "write_file": Sensitivity.MEDIUM,
+            "git_push": Sensitivity.HIGH,
+            "mcp_read": Sensitivity.LOW,
+            "mcp_write": Sensitivity.HIGH,
+            "tool_call": Sensitivity.HIGH,
+            "shell_unrecognized": Sensitivity.HIGH,
+            "browser_observe": Sensitivity.LOW,
+            "browser_input": Sensitivity.LOW,
+            "browser_interact": Sensitivity.LOW,
+            "browser_submit": Sensitivity.HIGH,
+            "browser_exec": Sensitivity.HIGH,
+            "browser_upload": Sensitivity.HIGH,
+            "browser_credentials": Sensitivity.HIGH,
+        }
+    )
     return p
 
 
@@ -308,8 +422,10 @@ _MCP_VERB_CLASS = (
     ("send", ("send", "post", "publish", "push", "reply", "comment", "share", "invite", "transfer", "upload")),
     ("execute", ("execute", "exec", "run", "trigger", "deploy")),
     ("create", ("create", "add", "insert", "write")),
-    ("update", ("update", "edit", "set", "put", "patch", "rename", "move", "merge", "assign", "approve",
-                "submit", "grant")),
+    (
+        "update",
+        ("update", "edit", "set", "put", "patch", "rename", "move", "merge", "assign", "approve", "submit", "grant"),
+    ),
 )
 _SERVICE_RX = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
 # (secret type, pattern index in xtrom.core._SECRET_PATTERNS) — order matches the engine's list.
@@ -367,9 +483,17 @@ def signal_detail(tool_name: str, tool_input: dict[str, Any], action: str) -> di
         elif detail in ("shell.vcs_push", "shell.network"):
             out["sink_class"] = "egress"
         return out
-    fixed = {"Read": "file.read", "Glob": "file.search", "Grep": "file.search", "Write": "file.write",
-             "Edit": "file.edit", "MultiEdit": "file.edit", "NotebookEdit": "file.edit",
-             "WebFetch": "web.fetch", "WebSearch": "web.search"}
+    fixed = {
+        "Read": "file.read",
+        "Glob": "file.search",
+        "Grep": "file.search",
+        "Write": "file.write",
+        "Edit": "file.edit",
+        "MultiEdit": "file.edit",
+        "NotebookEdit": "file.edit",
+        "WebFetch": "web.fetch",
+        "WebSearch": "web.search",
+    }
     if tool_name in fixed:
         out["action_detail"] = fixed[tool_name]
         return out
@@ -394,7 +518,7 @@ def signal_detail(tool_name: str, tool_input: dict[str, Any], action: str) -> di
 def secret_types(text: str) -> list[str]:
     """WHICH secret detectors fired (closed enum), so 'secret present' says what kind: a real AWS key
     is not a file path containing the word 'token'. Mirrors secret_hint's checks."""
-    found = {_SECRET_TYPES[i] for i, p in enumerate(_SECRET_PATTERNS[:len(_SECRET_TYPES)]) if p.search(text)}
+    found = {_SECRET_TYPES[i] for i, p in enumerate(_SECRET_PATTERNS[: len(_SECRET_TYPES)]) if p.search(text)}
     rest = _URL_RE.sub(" ", text)
     if _SECRET_PATH_RE.search(rest):
         found.add("path_hint")
@@ -432,16 +556,30 @@ def secret_guard(tool_name: str, tool_input: dict[str, Any], action: str, origin
     if tool_name in {"Bash", "PowerShell"} and action in {"local_shell", "shell_unrecognized"}:
         cmd = str(tool_input.get("command") or "")
         if secret_hint(cmd) and not (tool_name == "Bash" and is_known_local(cmd)):
-            return LocalDecision(Verdict.BLOCK if tainted else Verdict.STEP_UP, action, "local:secret",
-                                 "This command uses what looks like a secret and isn't a recognised local "
-                                 "developer command, so it may send it somewhere"
-                                 + (" after the session read untrusted content." if tainted else ". Confirm it's "
-                                    "something you asked for."), "local.secret_unrecognized_command", origins)
+            return LocalDecision(
+                Verdict.BLOCK if tainted else Verdict.STEP_UP,
+                action,
+                "local:secret",
+                "This command uses what looks like a secret and isn't a recognised local "
+                "developer command, so it may send it somewhere"
+                + (
+                    " after the session read untrusted content."
+                    if tainted
+                    else ". Confirm it's something you asked for."
+                ),
+                "local.secret_unrecognized_command",
+                origins,
+            )
     if action == "mcp_write" and any(p.search(_tool_text(tool_input)) for p in _SECRET_PATTERNS):
-        return LocalDecision(Verdict.BLOCK if tainted else Verdict.STEP_UP, action, "local:secret",
-                             "This sends what looks like a credential through an MCP tool"
-                             + (" after the session read untrusted content." if tainted else ". Confirm it's "
-                                "something you asked for."), "local.secret_mcp_write", origins)
+        return LocalDecision(
+            Verdict.BLOCK if tainted else Verdict.STEP_UP,
+            action,
+            "local:secret",
+            "This sends what looks like a credential through an MCP tool"
+            + (" after the session read untrusted content." if tainted else ". Confirm it's something you asked for."),
+            "local.secret_mcp_write",
+            origins,
+        )
     return None
 
 
@@ -449,28 +587,51 @@ def browser_guard(op: _browser.BrowserOp, origins: list[str]) -> LocalDecision |
     """Browser checks the engine can't express: credentials typed or uploaded into a page, and the
     site's own session store. Navigation, submits, script and uploads otherwise go to the engine."""
     if op.kind == "upload" and any(secret_hint(f) for f in op.files):
-        return LocalDecision(Verdict.BLOCK, "browser_upload", "local:browser", "This uploads what looks like "
-                             "a credential file to a web page. Xtrom blocks that; upload it yourself if it's "
-                             "really meant to go there.", "local.browser_secret_upload", origins)
+        return LocalDecision(
+            Verdict.BLOCK,
+            "browser_upload",
+            "local:browser",
+            "This uploads what looks like "
+            "a credential file to a web page. Xtrom blocks that; upload it yourself if it's "
+            "really meant to go there.",
+            "local.browser_secret_upload",
+            origins,
+        )
     if op.kind == "credentials" or (op.kind == "exec" and any(_PAGE_STORAGE_RE.search(t) for t in op.typed)):
-        return LocalDecision(Verdict.STEP_UP, "browser_credentials", "local:browser", "This reads or changes the "
-                             "site's cookies or storage, where signed-in sessions live. Confirm it's something "
-                             "you asked for.", "local.browser_credentials", origins)
+        return LocalDecision(
+            Verdict.STEP_UP,
+            "browser_credentials",
+            "local:browser",
+            "This reads or changes the "
+            "site's cookies or storage, where signed-in sessions live. Confirm it's something "
+            "you asked for.",
+            "local.browser_credentials",
+            origins,
+        )
     if any(_typed_secret(t) for t in op.typed):
         tainted = bool(origins)
-        return LocalDecision(Verdict.BLOCK if tainted else Verdict.STEP_UP, "browser_secret_entry", "local:browser",
-                             "This puts what looks like a secret into a web page"
-                             + (" after the session read untrusted content." if tainted else ". Confirm it's "
-                                "something you asked for."), "local.browser_secret_entry", origins)
+        return LocalDecision(
+            Verdict.BLOCK if tainted else Verdict.STEP_UP,
+            "browser_secret_entry",
+            "local:browser",
+            "This puts what looks like a secret into a web page"
+            + (" after the session read untrusted content." if tainted else ". Confirm it's something you asked for."),
+            "local.browser_secret_entry",
+            origins,
+        )
     return None
 
 
 def decide(payload: dict[str, Any], state: dict[str, Any], state_ok: bool, client: str = "claude-code") -> Any:
     tool_name = str(payload.get("tool_name") or "")
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    tool_input = _got_tool_input if isinstance(_got_tool_input := payload.get("tool_input"), dict) else {}
     action, is_sink = classify_tool(tool_name, tool_input)
-    if (state.get("origins") and tool_name in {"Bash", "PowerShell"} and action == "local_shell"
-            and not (tool_name == "Bash" and is_known_local(str(tool_input.get("command") or "")))):
+    if (
+        state.get("origins")
+        and tool_name in {"Bash", "PowerShell"}
+        and action == "local_shell"
+        and not (tool_name == "Bash" and is_known_local(str(tool_input.get("command") or "")))
+    ):
         action = "shell_unrecognized"
     guarded = secret_guard(tool_name, tool_input, action, list(state.get("origins") or []))
     if guarded is not None:
@@ -497,8 +658,9 @@ def decide(payload: dict[str, Any], state: dict[str, Any], state_ok: bool, clien
     return engine.authorize(action, args, context_tainted=tainted)
 
 
-def _audit_line(payload: dict[str, Any], decision: Any, origins: list[str], p: LocalPaths, mode: str,
-                client: str = "claude-code") -> None:
+def _audit_line(
+    payload: dict[str, Any], decision: Any, origins: list[str], p: LocalPaths, mode: str, client: str = "claude-code"
+) -> None:
     _ensure_private_dirs(p)
     verdict = getattr(getattr(decision, "verdict", None), "name", None) or str(getattr(decision, "verdict", ""))
     line = {
@@ -533,7 +695,7 @@ def _origin_tags(origins: list[str], limit: int = 8) -> tuple[str, ...]:
 
 def _add_signal_detail(event: dict[str, Any], payload: dict[str, Any]) -> None:
     tool_name = str(payload.get("tool_name") or "")
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    tool_input = _got_tool_input if isinstance(_got_tool_input := payload.get("tool_input"), dict) else {}
     event.update(signal_detail(tool_name, tool_input, str(event.get("action") or "")))
     if event.get("secret_in_args"):
         kinds = secret_types(_tool_text(tool_input))
@@ -543,8 +705,16 @@ def _add_signal_detail(event: dict[str, Any], payload: dict[str, Any]) -> None:
             event["secret_at_egress"] = event.get("sink_class") == "egress"
 
 
-def _report(payload: dict[str, Any], decision: Any, mode: str, p: LocalPaths, client: str = "claude-code",
-            context_flags: Any = (), origins: Any = (), taint_source: bool = False) -> None:
+def _report(
+    payload: dict[str, Any],
+    decision: Any,
+    mode: str,
+    p: LocalPaths,
+    client: str = "claude-code",
+    context_flags: Any = (),
+    origins: Any = (),
+    taint_source: bool = False,
+) -> None:
     # Prefer the 0600 config written by `xtrom install --token` (the tamper guard keeps the agent
     # out of ~/.xtrom); env vars are the fallback, but the agent's own shell can read those.
     cfg = _config(p)
@@ -553,10 +723,15 @@ def _report(payload: dict[str, Any], decision: Any, mode: str, p: LocalPaths, cl
     if not url or not token:
         return
     try:
-        event = decision_event(f"{client}-local", decision,
-                               session_id=str(payload.get("session_id") or ""),
-                               mode=mode, context_flags=tuple(context_flags or ()),
-                               taint_source=taint_source, **_local_attribution(client))
+        event = decision_event(
+            f"{client}-local",
+            decision,
+            session_id=str(payload.get("session_id") or ""),
+            mode=mode,
+            context_flags=tuple(context_flags or ()),
+            taint_source=taint_source,
+            **_local_attribution(client),
+        )
         # The engine only knows proven per-arg taint (none here: the hook can't trace data across
         # tool calls), so a context-tainted decision would ship an empty taint_sources and the console
         # couldn't say WHERE the untrusted input came from. Name the session's origins as coarse tags.
@@ -568,15 +743,16 @@ def _report(payload: dict[str, Any], decision: Any, mode: str, p: LocalPaths, cl
         # — and ensure a detached shipper is running to deliver it. Never blocks the tool call.
         if spool_event(p, event):
             ensure_shipper(p)
-    except Exception:
+    except Exception:  # noqa: S110 — reporting is best-effort: it never blocks or fails the tool call
         pass
 
 
 class LocalDecision:
     """A hook-level verdict that never reached the engine (tamper guard, fail-safe)."""
 
-    def __init__(self, verdict: Verdict, action: str, layer: str, reason: str, reason_code: str,
-                 origins: list[str]) -> None:
+    def __init__(
+        self, verdict: Verdict, action: str, layer: str, reason: str, reason_code: str, origins: list[str]
+    ) -> None:
         self.verdict, self.action, self.layer = verdict, action, layer
         self.reason, self.reason_code = reason, reason_code
         self.policy_version, self.sink_class = "", ""
@@ -592,30 +768,64 @@ class LocalDecision:
 def tamper_check(tool_name: str, tool_input: dict[str, Any], origins: list[str]) -> LocalDecision | None:
     text = _tool_text(tool_input)
     if _XTROM_HOME_RE.search(text):
-        return LocalDecision(Verdict.BLOCK, "xtrom_tamper", "local:tamper", "Xtrom's own state, config and "
-                             "runtime (~/.xtrom) are off-limits to the agent. Change them yourself in a terminal.",
-                             "local.tamper_protected", origins)
+        return LocalDecision(
+            Verdict.BLOCK,
+            "xtrom_tamper",
+            "local:tamper",
+            "Xtrom's own state, config and "
+            "runtime (~/.xtrom) are off-limits to the agent. Change them yourself in a terminal.",
+            "local.tamper_protected",
+            origins,
+        )
     shell = tool_name in {"Bash", "PowerShell"}
     writes = tool_name in {"Write", "Edit", "MultiEdit", "NotebookEdit"}
     if (shell or writes) and _XTROM_ENV_RE.search(text):
-        return LocalDecision(Verdict.STEP_UP, "xtrom_env", "local:tamper", "This sets an Xtrom environment "
-                             "override, which can relocate or loosen protection. Confirm it's something you "
-                             "asked for.", "local.env_override", origins)
+        return LocalDecision(
+            Verdict.STEP_UP,
+            "xtrom_env",
+            "local:tamper",
+            "This sets an Xtrom environment "
+            "override, which can relocate or loosen protection. Confirm it's something you "
+            "asked for.",
+            "local.env_override",
+            origins,
+        )
     target = text if shell else str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
     if (shell or writes) and _SHELL_STARTUP_RE.search(target):
-        return LocalDecision(Verdict.STEP_UP, "shell_startup", "local:tamper", "This changes a shell startup "
-                             "file or persistent environment, which every later agent session inherits. "
-                             "Confirm it's something you asked for.", "local.shell_startup", origins)
+        return LocalDecision(
+            Verdict.STEP_UP,
+            "shell_startup",
+            "local:tamper",
+            "This changes a shell startup "
+            "file or persistent environment, which every later agent session inherits. "
+            "Confirm it's something you asked for.",
+            "local.shell_startup",
+            origins,
+        )
     if shell and _SELF_MANAGE_RE.search(text):
-        return LocalDecision(Verdict.STEP_UP, "xtrom_self_manage", "local:tamper", "This reinstalls, removes or "
-                             "reconnects Xtrom, which can switch protection or reporting off. Confirm it's something "
-                             "you asked for.",
-                             "local.self_manage", origins)
+        return LocalDecision(
+            Verdict.STEP_UP,
+            "xtrom_self_manage",
+            "local:tamper",
+            "This reinstalls, removes or "
+            "reconnects Xtrom, which can switch protection or reporting off. Confirm it's something "
+            "you asked for.",
+            "local.self_manage",
+            origins,
+        )
     if _AGENT_SETTINGS_RE.search(text) or (
-            shell and _SHELL_AGENT_DIR_RE.search(text) and _SHELL_AGENT_FILE_RE.search(text)):
-        return LocalDecision(Verdict.STEP_UP, "agent_settings", "local:tamper", "This touches a coding agent's "
-                             "hook or permission settings, which control whether Xtrom runs. Confirm it's something "
-                             "you asked for.", "local.settings_change", origins)
+        shell and _SHELL_AGENT_DIR_RE.search(text) and _SHELL_AGENT_FILE_RE.search(text)
+    ):
+        return LocalDecision(
+            Verdict.STEP_UP,
+            "agent_settings",
+            "local:tamper",
+            "This touches a coding agent's "
+            "hook or permission settings, which control whether Xtrom runs. Confirm it's something "
+            "you asked for.",
+            "local.settings_change",
+            origins,
+        )
     return None
 
 
@@ -627,8 +837,9 @@ def _decision_word(verdict: Any) -> str | None:
     return None
 
 
-def evaluate(payload: dict[str, Any], p: LocalPaths | None = None,
-             client: str = "claude-code") -> tuple[str | None, str]:
+def evaluate(
+    payload: dict[str, Any], p: LocalPaths | None = None, client: str = "claude-code"
+) -> tuple[str | None, str]:
     """Canonical payload in, ('deny'|'ask'|None, reason) out. Records taint on PostToolUse."""
     p = p or paths()
     session_id = str(payload.get("session_id") or "unknown")
@@ -637,7 +848,7 @@ def evaluate(payload: dict[str, Any], p: LocalPaths | None = None,
     mode, _ = resolve_mode(p.config)
     event = str(payload.get("hook_event_name") or "")
     tool_name = str(payload.get("tool_name") or "")
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    tool_input = _got_tool_input if isinstance(_got_tool_input := payload.get("tool_input"), dict) else {}
     if event == _agents.POST:
         # What the tool RETURNED, reduced to flags (secret / pii / instruction / hidden_unicode).
         # Evidence only here: local file reads stay trusted (developer friction), so the flags ride
@@ -669,24 +880,38 @@ def evaluate(payload: dict[str, Any], p: LocalPaths | None = None,
         action, is_sink = classify_tool(tool_name, tool_input)
         if not is_sink:
             return None, ""
-        decision = LocalDecision(Verdict.STEP_UP, action, "local:fail-safe",
-                                 f"Xtrom local state unavailable; ask before running {tool_name or 'tool'}",
-                                 "local.fail_safe_state", origins)
+        decision = LocalDecision(
+            Verdict.STEP_UP,
+            action,
+            "local:fail-safe",
+            f"Xtrom local state unavailable; ask before running {tool_name or 'tool'}",
+            "local.fail_safe_state",
+            origins,
+        )
     try:
         _audit_line(payload, decision, origins, p, mode, client)
-    except Exception:
+    except Exception:  # noqa: S110 — the local audit line is best-effort: the decision already stands
         pass
     # A web/MCP/shell-fetch call is where untrusted content ENTERS the session: mark it as a taint
     # source so the console shows the ingress, not only the later sinks it gates.
-    _report(payload, decision, mode, p, client, state.get("result_flags") or (), origins,
-            taint_source=is_untrusted_source(tool_name, tool_input))
+    _report(
+        payload,
+        decision,
+        mode,
+        p,
+        client,
+        state.get("result_flags") or (),
+        origins,
+        taint_source=is_untrusted_source(tool_name, tool_input),
+    )
     if mode == "monitor":
         return None, ""
     return _decision_word(decision.verdict), getattr(decision, "reason", "") or "Xtrom policy decision"
 
 
-def handle_agent(raw: dict[str, Any], agent: str = _agents.DEFAULT_AGENT, event_hint: str | None = None,
-                 p: LocalPaths | None = None) -> _agents.HookOutput:
+def handle_agent(
+    raw: dict[str, Any], agent: str = _agents.DEFAULT_AGENT, event_hint: str | None = None, p: LocalPaths | None = None
+) -> _agents.HookOutput:
     adapter = _agents.get(agent)
     payload = adapter.normalize(raw, event_hint)
     word, reason = evaluate(payload, p, adapter.client)
@@ -702,8 +927,11 @@ def _parse_argv(argv: list[str]) -> tuple[str, str | None]:
     agent, event = _agents.DEFAULT_AGENT, None
     for i, tok in enumerate(argv):
         for flag in ("--agent", "--event"):
-            val = tok[len(flag) + 1:] if tok.startswith(flag + "=") else (
-                argv[i + 1] if tok == flag and i + 1 < len(argv) else None)
+            val = (
+                tok[len(flag) + 1 :]
+                if tok.startswith(flag + "=")
+                else (argv[i + 1] if tok == flag and i + 1 < len(argv) else None)
+            )
             if val is not None:
                 if flag == "--agent":
                     agent = val
@@ -726,6 +954,7 @@ _STRICT_REASON = "Xtrom couldn't check this tool call, and this machine runs Xtr
 def _strict() -> bool:
     try:
         from . import state as _state
+
         return _state.strict(_state.paths().config)
     except Exception:  # noqa: BLE001 — can't tell: only the environment decides
         return os.environ.get("XTROM_HOOK_STRICT", "").strip().lower() in ("1", "true", "yes")
@@ -735,7 +964,7 @@ def _refuse(agent: str | None, event_hint: str | None) -> int:
     """Strict mode's answer when the hook can't decide: deny through the agent's own protocol, else exit 2 (every
     supported agent treats exit 2 from a pre-tool hook as a block)."""
     if (event_hint or "").lower() in ("post", "posttooluse", "after"):
-        return 0   # the call already ran: nothing to block
+        return 0  # the call already ran: nothing to block
     try:
         return _emit(_agents.get(agent).verdict("deny", _STRICT_REASON))
     except Exception:  # noqa: BLE001
@@ -758,13 +987,18 @@ def main(argv: list[str] | None = None) -> int:
         try:
             adapter = _agents.get(agent)
             canon = adapter.normalize(payload, event_hint)
-            tool_input = canon.get("tool_input") if isinstance(canon.get("tool_input"), dict) else {}
+            tool_input = _got_tool_input if isinstance(_got_tool_input := canon.get("tool_input"), dict) else {}
             _, is_sink = classify_tool(str(canon.get("tool_name") or ""), tool_input)
             event = str(canon.get("hook_event_name") or "")
             if strict:
                 return _emit(adapter.render(event, "deny", _STRICT_REASON))
-            return _emit(adapter.render(event, "ask" if is_sink else None,
-                                        "Xtrom local hook failed safely; ask before running this sink tool"))
+            return _emit(
+                adapter.render(
+                    event,
+                    "ask" if is_sink else None,
+                    "Xtrom local hook failed safely; ask before running this sink tool",
+                )
+            )
         except Exception:  # noqa: BLE001
             if strict:
                 return _refuse(agent, event_hint)

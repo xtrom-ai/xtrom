@@ -4,6 +4,7 @@ These run against InMemoryWormAuditSink so CI never needs AWS. The exact
 same tests will run against a LocalStack-backed S3WormAuditSink in a
 gated integration suite (`ns-w2-worm-s3-it`, follow-up).
 """
+
 from __future__ import annotations
 
 from xtrom.interfaces import CorpusEvent, CorpusSinkError

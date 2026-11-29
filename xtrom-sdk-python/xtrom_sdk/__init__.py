@@ -1,8 +1,9 @@
 """Xtrom SDK — wrap agent tools with runtime enforcement (taint/IFC + policy)."""
-from .session import Session, BlockedError, StepUpRequired
+
+from .session import BlockedError, Session, StepUpRequired
 
 __all__ = ["Session", "BlockedError", "StepUpRequired", "xtrom_headers", "API_VERSION"]
-__version__ = "0.5.3"
+__version__ = "0.5.4"
 
 # Version headers any future HTTP integration (e.g. remote authorize call,
 # telemetry ship, control-plane sync) should attach so the server can log SDK

@@ -1,9 +1,9 @@
 """Multi-region retention overrides on WORM sinks."""
+
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timedelta, timezone
-
+from datetime import UTC, datetime, timedelta
 
 from xtrom.interfaces import CorpusEvent, CorpusSinkError  # noqa: E402
 from xtrom.sinks import InMemoryWormAuditSink, RetentionPolicy  # noqa: E402
@@ -11,9 +11,12 @@ from xtrom.sinks import InMemoryWormAuditSink, RetentionPolicy  # noqa: E402
 
 def _event(tenant="demo", eid="e1"):
     return CorpusEvent(
-        event_id=eid, tenant=tenant, kind="decision",
+        event_id=eid,
+        tenant=tenant,
+        kind="decision",
         ts_iso="2026-10-18T12:00:00+00:00",
-        actor="svc-x", policy_version=1,
+        actor="svc-x",
+        policy_version=1,
         payload={"verdict": "ALLOW"},
     )
 
@@ -37,7 +40,7 @@ class TestRetentionMultiRegion(unittest.TestCase):
 
     def test_retain_until_uses_region_override(self):
         r = RetentionPolicy(days=30, per_region_days={"eu-west-1": 2555})
-        now = datetime(2026, 10, 18, tzinfo=timezone.utc)
+        now = datetime(2026, 10, 18, tzinfo=UTC)
         self.assertEqual(r.retain_until(now, region="eu-west-1"), now + timedelta(days=2555))
         self.assertEqual(r.retain_until(now, region="us-east-1"), now + timedelta(days=30))
 
@@ -47,10 +50,10 @@ class TestRetentionMultiRegion(unittest.TestCase):
             region="eu-west-1",
         )
         sink.write(_event())
-        (_body, retain_until), = sink._events.values()  # noqa: SLF001
+        ((_body, retain_until),) = sink._events.values()  # noqa: SLF001
         self.assertEqual(
             retain_until,
-            datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc) + timedelta(days=2555),
+            datetime(2026, 10, 18, 12, 0, tzinfo=UTC) + timedelta(days=2555),
         )
 
     def test_invalid_region_rejected_by_s3_sink(self):
@@ -58,13 +61,16 @@ class TestRetentionMultiRegion(unittest.TestCase):
         # runs in __post_init__ before boto3 is consulted when _client is
         # already injected. Injecting a stub keeps this unit-test-safe.
         from xtrom.sinks import S3WormAuditSink  # noqa: PLC0415
+
         class _Stub:
             class exceptions:
                 class ClientError(Exception):
                     pass
+
         with self.assertRaises(CorpusSinkError):
             S3WormAuditSink(
-                bucket="b", prefix="worm",
+                bucket="b",
+                prefix="worm",
                 retention=RetentionPolicy(days=30),
                 region="not-a-region",
                 _client=_Stub(),

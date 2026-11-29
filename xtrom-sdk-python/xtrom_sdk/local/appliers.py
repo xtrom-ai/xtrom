@@ -14,6 +14,7 @@ safety state machine (same shape as the TS RuntimeSwapApplier):
 The OS leaves (pip / subprocess) are injected so the ordering/guarantees are unit-tested offline. This
 module is post-decision delivery machinery (like reporter/spool/shipper), never the enforcement verdict.
 """
+
 from __future__ import annotations
 
 import os
@@ -48,7 +49,7 @@ class PipApplier:
         wheel = work / f"xtrom_sdk-{plan.get('version', 'new')}.whl"
         try:
             wheel.write_bytes(artifact)
-            if not self._preflight(wheel):          # broken wheel rejected BEFORE touching the live env
+            if not self._preflight(wheel):  # broken wheel rejected BEFORE touching the live env
                 return False
             if not self._install(wheel):
                 return False
@@ -57,7 +58,7 @@ class PipApplier:
                 return False
             return True
         except Exception:
-            return False                            # never let an install error break the agent
+            return False  # never let an install error break the agent
         finally:
             _rm(wheel)
 

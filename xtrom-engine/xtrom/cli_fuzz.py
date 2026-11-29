@@ -32,17 +32,18 @@ comparable. Keep the two policies in lockstep.
 This file is on the enforcement-path allowlist for the invariants scan and
 must not import network / clock / filesystem modules beyond stdin/stdout.
 """
+
 from __future__ import annotations
 
 import json
 import sys
 
 from xtrom.core import (
+    TRANSFER_STEPUP_THRESHOLD,
     Engine,
     Label,
     Policy,
     Sensitivity,
-    TRANSFER_STEPUP_THRESHOLD,
     Trust,
     Value,
 )
@@ -59,11 +60,15 @@ def _fixed_policy(fail_closed: bool = True, tuning: dict | None = None) -> Polic
     """
     return Policy(
         capabilities={
-            "read_file", "wire_transfer", "http_post", "send_email",
-            "list_dir", "rds_delete",
-            "custom_write",   # Custom MEDIUM action, NOT in SINK_ACTIONS
-            "ghost_action",   # UNKNOWN action: in caps, NO sensitivity entry, not a sink
-            "remember",       # Memory-write tool, LOW: a secret written to memory still needs approval
+            "read_file",
+            "wire_transfer",
+            "http_post",
+            "send_email",
+            "list_dir",
+            "rds_delete",
+            "custom_write",  # Custom MEDIUM action, NOT in SINK_ACTIONS
+            "ghost_action",  # UNKNOWN action: in caps, NO sensitivity entry, not a sink
+            "remember",  # Memory-write tool, LOW: a secret written to memory still needs approval
         },
         sensitivity={
             "read_file": Sensitivity.LOW,
@@ -91,22 +96,26 @@ def _fixed_policy(fail_closed: bool = True, tuning: dict | None = None) -> Polic
 
 def _tuning_key(case: dict) -> tuple:
     t = case.get("tuning") or {}
-    return (bool(t.get("untrusted_content_stepup", False)), tuple(sorted(str(d) for d in t.get("known_destinations") or [])),
-            t.get("transfer_stepup_threshold", TRANSFER_STEPUP_THRESHOLD),
-            tuple(sorted(str(a) for a in t.get("destructive_actions") or [])),
-            bool(t.get("allowlisted_reads", False)), tuple(sorted(str(a) for a in t.get("fetch_actions") or [])))
+    return (
+        bool(t.get("untrusted_content_stepup", False)),
+        tuple(sorted(str(d) for d in t.get("known_destinations") or [])),
+        t.get("transfer_stepup_threshold", TRANSFER_STEPUP_THRESHOLD),
+        tuple(sorted(str(a) for a in t.get("destructive_actions") or [])),
+        bool(t.get("allowlisted_reads", False)),
+        tuple(sorted(str(a) for a in t.get("fetch_actions") or [])),
+    )
 
 
 def _case_to_args(case: dict):
     """Build the args map. Trust handling exercises fail-closed labeling:
 
-      * "TRUSTED"   → a Value labeled TRUSTED
-      * "UNTRUSTED" → a Value labeled UNTRUSTED
-      * "" (empty)  → an UNLABELED plain value (not a Value). This is the genuine
-                      Path: _authorize() sees a non-Value arg, cannot tell
-                      "trusted" from "never labeled", and MUST treat it as
-                      UNTRUSTED (fail-closed). We pass the raw string so the
-                      engine's own fail-closed labeling runs, rather than pre-labeling it.
+    * "TRUSTED"   → a Value labeled TRUSTED
+    * "UNTRUSTED" → a Value labeled UNTRUSTED
+    * "" (empty)  → an UNLABELED plain value (not a Value). This is the genuine
+                    Path: _authorize() sees a non-Value arg, cannot tell
+                    "trusted" from "never labeled", and MUST treat it as
+                    UNTRUSTED (fail-closed). We pass the raw string so the
+                    engine's own fail-closed labeling runs, rather than pre-labeling it.
     """
     out: dict = {}
     for i, a in enumerate(case.get("args", [])):
@@ -151,9 +160,7 @@ def main() -> int:
             key = (fail_closed, _tuning_key(case))
             if key not in engines:
                 engines[key] = Engine(policy=_fixed_policy(fail_closed, case.get("tuning")), identity="fuzz")
-            decision = engines[key].authorize(
-                case["action"], _case_to_args(case), risk=risk
-            )
+            decision = engines[key].authorize(case["action"], _case_to_args(case), risk=risk)
             # Emit "VERDICT REASON_CODE" so the harness can compare BOTH. The
             # reason_code is the stable machine key (see xtrom.core.ReasonCode).
             sys.stdout.write(f"{decision.verdict.value} {decision.reason_code}\n")

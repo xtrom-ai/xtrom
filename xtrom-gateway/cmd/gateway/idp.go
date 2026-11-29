@@ -333,11 +333,12 @@ func parseJWKS(b []byte) (map[string]crypto.PublicKey, error) {
 			}
 			x, err1 := base64.RawURLEncoding.DecodeString(k.X)
 			y, err2 := base64.RawURLEncoding.DecodeString(k.Y)
-			if err1 != nil || err2 != nil {
+			if err1 != nil || err2 != nil || len(x) != 32 || len(y) != 32 { // RFC 7518: exactly the curve size
 				continue
 			}
-			pk := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-			if !pk.Curve.IsOnCurve(pk.X, pk.Y) {
+			// The uncompressed point; ParseUncompressedPublicKey rejects anything not on the curve.
+			pk, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+			if err != nil {
 				continue
 			}
 			out[k.Kid] = pk

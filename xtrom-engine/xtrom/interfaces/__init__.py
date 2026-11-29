@@ -24,9 +24,10 @@ Three contracts:
 These interfaces are intentionally small. New capabilities are added by
 composing them, never by extending a single interface with more methods.
 """
+
+from .corpus_sink import CorpusEvent, CorpusSink, CorpusSinkError
 from .idp_broker import IdPBroker, IdPBrokerError, IssuedCredential
-from .policy_engine import PolicyEngine, PolicyEngineError, Verdict, EnforcementDecision
-from .corpus_sink import CorpusSink, CorpusSinkError, CorpusEvent
+from .policy_engine import EnforcementDecision, PolicyEngine, PolicyEngineError, Verdict
 
 __all__ = [
     "IdPBroker",

@@ -46,16 +46,17 @@ References
 * AWS: `S3 Object Lock` (docs/awsdoc/latest/userguide/object-lock.html)
 * Xtrom: `CorpusSink` ABC — invariant #3 (replayability), append-only.
 """
+
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from xtrom.interfaces import CorpusEvent, CorpusSink, CorpusSinkError
-
 
 _SAFE_COMPONENT = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
@@ -85,6 +86,7 @@ class RetentionPolicy:
     Zero and negatives are refused for both the default and any override —
     a WORM sink with no retention is a lie.
     """
+
     days: int
     per_region_days: dict[str, int] = field(default_factory=dict)
 
@@ -95,9 +97,7 @@ class RetentionPolicy:
             if not isinstance(region, str) or not region:
                 raise CorpusSinkError(f"per_region_days key {region!r} must be non-empty str")
             if not isinstance(d, int) or d <= 0 or d > 36_500:
-                raise CorpusSinkError(
-                    f"per_region_days[{region!r}] must be int in (0, 36500]"
-                )
+                raise CorpusSinkError(f"per_region_days[{region!r}] must be int in (0, 36500]")
 
     def days_for(self, region: str | None) -> int:
         if region and region in self.per_region_days:
@@ -153,6 +153,7 @@ class InMemoryWormAuditSink(CorpusSink):
     (docs build). ``region`` is honoured for retention
     override, exactly as in the S3 backend.
     """
+
     retention: RetentionPolicy
     region: str | None = None
     _events: dict[str, tuple[bytes, datetime]] = field(default_factory=dict)
@@ -166,7 +167,8 @@ class InMemoryWormAuditSink(CorpusSink):
         except ValueError as ex:
             raise CorpusSinkError(f"bad ts_iso: {event.ts_iso!r}") from ex
         retain_until = self.retention.retain_until(
-            now.astimezone(timezone.utc), region=self.region,
+            now.astimezone(UTC),
+            region=self.region,
         )
         self._events[key] = (_serialize(event), retain_until)
 
@@ -207,6 +209,7 @@ class InMemoryWormAuditSink(CorpusSink):
                 break
         return out
 
+
 # ── S3 Object Lock backend ───────────────────────────────────────────────
 @dataclass
 class S3WormAuditSink(CorpusSink):
@@ -230,6 +233,7 @@ class S3WormAuditSink(CorpusSink):
     object encode "7 years in EU, 3 years in US" without a second sink
     subclass.
     """
+
     bucket: str
     prefix: str
     retention: RetentionPolicy
@@ -260,7 +264,8 @@ class S3WormAuditSink(CorpusSink):
         except ValueError as ex:
             raise CorpusSinkError(f"bad ts_iso: {event.ts_iso!r}") from ex
         retain_until = self.retention.retain_until(
-            now.astimezone(timezone.utc), region=self.region,
+            now.astimezone(UTC),
+            region=self.region,
         )
         try:
             self._client.put_object(

@@ -15,6 +15,7 @@ short-lived hook process. Exactly one runs per machine at a time (single-instanc
 Entry point: ``python -m xtrom_sdk.local.shipper``. Never raises out of run(): a background telemetry
 drainer must never crash loudly on a developer's machine.
 """
+
 from __future__ import annotations
 
 import json
@@ -22,16 +23,15 @@ import os
 import sys
 import time
 
-from ..reporter import (BACKOFF_MAX_S, BACKOFF_MIN_S, INGEST_PATH, _OK, _PAUSE, _REJECT,
-                        post_events, require_secure_url)
+from ..reporter import _OK, _PAUSE, _REJECT, BACKOFF_MAX_S, BACKOFF_MIN_S, INGEST_PATH, post_events, require_secure_url
 from . import spool as _spool
 from .state import paths, resolve_mode, write_workspace_mode
 
-BATCH = 50               # events per POST (the edge caps a request; stay well under it)
-POLL_S = 1.0             # how often to re-scan the spool when it's empty
-IDLE_EXIT_S = 30.0       # exit (release the lock) after this long with nothing to ship
+BATCH = 50  # events per POST (the edge caps a request; stay well under it)
+POLL_S = 1.0  # how often to re-scan the spool when it's empty
+IDLE_EXIT_S = 30.0  # exit (release the lock) after this long with nothing to ship
 HEARTBEAT_INTERVAL_S = 60
-MAX_RETRIES = 6          # consecutive transient failures before giving up this run (files kept)
+MAX_RETRIES = 6  # consecutive transient failures before giving up this run (files kept)
 HEARTBEAT_MAX_IDENTITIES = 200
 MEDIATOR = "sdk-py"
 
@@ -46,7 +46,7 @@ def _creds(p) -> tuple[str | None, str | None]:
         cfg = json.loads(p.config.read_text())
         if isinstance(cfg, dict):
             return url or cfg.get("control_plane_url"), token or cfg.get("token")
-    except Exception:
+    except Exception:  # noqa: S110 — no readable config: use only the arguments given
         pass
     return url, token
 
@@ -65,9 +65,9 @@ def _acquire_lock(p, now: float) -> bool:
             except OSError:
                 age = 1e9
             if age < _spool.LOCK_STALE_S:
-                return False                 # a live shipper holds it
+                return False  # a live shipper holds it
             try:
-                lp.unlink()                  # steal the dead lock, then retry the exclusive create
+                lp.unlink()  # steal the dead lock, then retry the exclusive create
             except OSError:
                 return False
             continue
@@ -98,18 +98,31 @@ def _mode(p) -> str:
     return resolve_mode(p.config)[0]
 
 
-def _heartbeat(instance: str, counts: dict, ids: set, now: float, mode: str, status: str = "",
-               mode_source: str = "", accounting: dict | None = None) -> dict:
+def _heartbeat(
+    instance: str,
+    counts: dict,
+    ids: set,
+    now: float,
+    mode: str,
+    status: str = "",
+    mode_source: str = "",
+    accounting: dict | None = None,
+) -> dict:
     hb = {
-        "kind": "heartbeat", "mediator": MEDIATOR,
-        "instance_id": instance, "interval_s": HEARTBEAT_INTERVAL_S,
+        "kind": "heartbeat",
+        "mediator": MEDIATOR,
+        "instance_id": instance,
+        "interval_s": HEARTBEAT_INTERVAL_S,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-        "counts": dict(counts), "dropped": 0, "mode": mode,
-        **(accounting or {}),   # stream / last_seq / dropped_total / pending (see spool.ledger)
+        "counts": dict(counts),
+        "dropped": 0,
+        "mode": mode,
+        **(accounting or {}),  # stream / last_seq / dropped_total / pending (see spool.ledger)
     }
     if mode_source:
-        hb["mode_source"] = mode_source     # dev_override / env_ignored flag a loosening attempt
+        hb["mode_source"] = mode_source  # dev_override / env_ignored flag a loosening attempt
     from .. import __version__
+
     hb["mediator_version"] = __version__
     if ids:
         hb["identities"] = sorted(ids)[:HEARTBEAT_MAX_IDENTITIES]
@@ -126,17 +139,20 @@ def _update_check(p, base_url: str, token: str) -> None:
     default this does nothing and makes no update traffic. Never raises into the shipper."""
     try:
         from . import updater
+
         if not updater.pinned_keys():
             return
         import urllib.request
-        from .appliers import PipApplier
+
         from .. import __version__
+        from .appliers import PipApplier
+
         auth = {"authorization": "Bearer " + token, "x-xtrom-api-version": "1"}
 
         from ..reporter import token_opener
 
         def _get(u: str, headers: dict, timeout: float) -> bytes:
-            req = urllib.request.Request(u, headers=headers)
+            req = urllib.request.Request(u, headers=headers)  # noqa: S310 — https enforced by the directive/base (require_secure_url)
             # The token never follows a redirect; the public signed objects may (they carry no credential).
             opener = token_opener if "authorization" in headers else urllib.request.build_opener()
             # nosemgrep: dynamic-urllib-use-detected -- https enforced by the directive/base (require_secure_url)
@@ -145,7 +161,8 @@ def _update_check(p, base_url: str, token: str) -> None:
 
         directive_url = base_url.rstrip("/") + "/v1/update-directive"
         updater.run_update_check(
-            MEDIATOR, __version__,
+            MEDIATOR,
+            __version__,
             fetch_directive=lambda: json.loads(_get(directive_url, auth, 10)),
             # The signed manifest + artifact are PUBLIC signed objects — fetched with NO token, so the
             # enrollment token is never sent to the (operator-set) pkgs host.
@@ -153,20 +170,22 @@ def _update_check(p, base_url: str, token: str) -> None:
             fetch_artifact=lambda u: _get(u, {}, 60),
             applier=PipApplier(p.base).apply,
             stable_id=_spool.stable_id(),
-            trust_path=str(p.base / "update-trust.json"),   # revocations + newest manifest seen
+            trust_path=str(p.base / "update-trust.json"),  # revocations + newest manifest seen
         )
-    except Exception:
+    except Exception:  # noqa: S110 — the update check is advisory: it never stops shipping
         pass
 
 
 INVENTORY_RESEND_S = 24 * 3600
-INVENTORY_CHECK_S = 3600   # configs can be large (~/.claude.json): look for changes at most hourly
+INVENTORY_CHECK_S = 3600  # configs can be large (~/.claude.json): look for changes at most hourly
 
 
 def _default_inventory() -> dict:
     from pathlib import Path
+
     from .install import hooked
     from .inventory import build_inventory
+
     return build_inventory(Path.home(), env=os.environ, hooked=hooked)
 
 
@@ -183,6 +202,7 @@ def _send_inventory(p, full: str, token: str, instance: str, now: float, build, 
     try:
         from .hook import device_label
         from .inventory import inventory_fingerprint
+
         state = p.base / "inventory-sent.json"
         try:
             prev = json.loads(state.read_text())
@@ -194,16 +214,29 @@ def _send_inventory(p, full: str, token: str, instance: str, now: float, build, 
         inv = build()
         fp = inventory_fingerprint(inv)
         at = prev.get("at") if isinstance(prev, dict) else None
-        if isinstance(prev, dict) and prev.get("fp") == fp and isinstance(at, (int, float)) and 0 <= now - at < INVENTORY_RESEND_S:
+        if (
+            isinstance(prev, dict)
+            and prev.get("fp") == fp
+            and isinstance(at, (int, float))
+            and 0 <= now - at < INVENTORY_RESEND_S
+        ):
             _write_state(state, {**prev, "checked": now})
             return
         from .. import __version__
-        ev = {"kind": "local_inventory", "mediator": MEDIATOR, "mediator_version": __version__, "instance_id": instance,
-              "machine": device_label(), "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), **inv}
+
+        ev = {
+            "kind": "local_inventory",
+            "mediator": MEDIATOR,
+            "mediator_version": __version__,
+            "instance_id": instance,
+            "machine": device_label(),
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+            **inv,
+        }
         result, _ = post_events(full, token, [ev], on_workspace_mode=hear)
         if result in (_OK, _REJECT):
             _write_state(state, {"fp": fp, "at": now, "checked": now})
-    except Exception:   # the inventory is advisory: it never breaks the shipper
+    except Exception:  # noqa: S110 — the inventory is advisory: it never breaks the shipper
         pass
 
 
@@ -219,7 +252,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
         return 0
     if not _acquire_lock(p, now()):
         return 0
-    instance = _spool.instance_id(p.base)   # STABLE per install — one enforcement point, not one per process
+    instance = _spool.instance_id(p.base)  # STABLE per install — one enforcement point, not one per process
     mode, mode_source = resolve_mode(p.config)
 
     def hear(wm: dict) -> None:
@@ -228,11 +261,11 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
         write_workspace_mode(p.base, wm, now())
         mode, mode_source = resolve_mode(p.config, now())
 
-    _update_check(p, url, token)        # inert unless a release key is pinned in this build
+    _update_check(p, url, token)  # inert unless a release key is pinned in this build
     _send_inventory(p, full, token, instance, now(), inventory or _default_inventory, hear)
     counts = {"allow": 0, "step_up": 0, "block": 0}
     ids: set[str] = set()
-    hb_next = monotonic()               # beat promptly so even a <60s burst registers one live heartbeat
+    hb_next = monotonic()  # beat promptly so even a <60s burst registers one live heartbeat
     attempt = 0
     idle = 0.0
     try:
@@ -246,7 +279,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                         events.append(json.loads(f.read_text()))
                         good.append(f)
                     except Exception:
-                        _unlink(f)             # corrupt spool file → drop it, never wedge the queue
+                        _unlink(f)  # corrupt spool file → drop it, never wedge the queue
                         _spool.record_dropped(p)
                 if not events:
                     idle = 0.0
@@ -255,7 +288,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                 if result in (_OK, _REJECT):
                     for f in good:
                         _unlink(f)
-                    if result == _REJECT:              # definitively refused: these never arrive
+                    if result == _REJECT:  # definitively refused: these never arrive
                         _spool.record_dropped(p, len(good))
                     idle = 0.0
                     attempt = 0
@@ -268,8 +301,8 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                             if isinstance(ident, str) and ident and len(ids) < HEARTBEAT_MAX_IDENTITIES:
                                 ids.add(ident)
                 elif result == _PAUSE:
-                    break                       # token revoked/rotated: stop; a later run retries the kept files
-                else:                           # transient (_RETRY): keep the files and back off
+                    break  # token revoked/rotated: stop; a later run retries the kept files
+                else:  # transient (_RETRY): keep the files and back off
                     attempt += 1
                     if attempt > MAX_RETRIES:
                         break
@@ -279,8 +312,16 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                 idle += POLL_S
                 sleep(POLL_S)
             if monotonic() >= hb_next:
-                post_events(full, token, [_heartbeat(instance, counts, ids, now(), mode, mode_source=mode_source,
-                                                     accounting=_spool.ledger(p))], on_workspace_mode=hear)
+                post_events(
+                    full,
+                    token,
+                    [
+                        _heartbeat(
+                            instance, counts, ids, now(), mode, mode_source=mode_source, accounting=_spool.ledger(p)
+                        )
+                    ],
+                    on_workspace_mode=hear,
+                )
                 counts = {"allow": 0, "step_up": 0, "block": 0}
                 ids = set()
                 hb_next = monotonic() + HEARTBEAT_INTERVAL_S
@@ -289,9 +330,23 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
             # final POST would only fail): a clean shutdown. Tell the console so this point goes "stopped"
             # rather than aging into a stale "enforcement stopped reporting" page.
             try:
-                post_events(full, token, [_heartbeat(instance, counts, ids, now(), mode, status="stopped",
-                                                     mode_source=mode_source, accounting=_spool.ledger(p))])
-            except Exception:
+                post_events(
+                    full,
+                    token,
+                    [
+                        _heartbeat(
+                            instance,
+                            counts,
+                            ids,
+                            now(),
+                            mode,
+                            status="stopped",
+                            mode_source=mode_source,
+                            accounting=_spool.ledger(p),
+                        )
+                    ],
+                )
+            except Exception:  # noqa: S110 — the inventory is advisory: it never stops shipping
                 pass
     finally:
         _release_lock(p)
@@ -312,10 +367,13 @@ def main(argv: list[str] | None = None) -> int:
         p = None
         if "--home" in args and args.index("--home") + 1 < len(args):
             from pathlib import Path
+
             from .state import LocalPaths
+
             base = Path(args[args.index("--home") + 1])
-            p = LocalPaths(base=base, sessions=base / "sessions", audit=base / "audit.jsonl",
-                           config=base / "config.json")
+            p = LocalPaths(
+                base=base, sessions=base / "sessions", audit=base / "audit.jsonl", config=base / "config.json"
+            )
         return run(p)
     except Exception:
         return 0

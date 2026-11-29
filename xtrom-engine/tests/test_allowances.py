@@ -1,4 +1,5 @@
 """Allowance matching reference (xtrom/allowances.py) against its golden vectors."""
+
 import json
 import os
 

@@ -3,6 +3,7 @@
 Lets Windows users (and anyone whose per-user Scripts dir isn't on PATH) run the
 CLI without the installed ``xtrom``/``xtrom.exe`` launcher being resolvable.
 """
+
 from __future__ import annotations
 
 from .local.cli import main

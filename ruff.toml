@@ -1,0 +1,23 @@
+# Python lint and format rules. The rule selection matches Xtrom's other repository exactly
+# (scripts/export_oss.py checks it); only the per-path exemptions differ, because the paths do.
+line-length = 120
+target-version = "py312"
+extend-exclude = ["**/node_modules", "**/.terraform", "**/dist", "**/pkg-out"]
+
+[lint]
+# pyflakes, pycodestyle, bugbear, pyupgrade, bandit (security), import order.
+select = ["E", "F", "W", "B", "UP", "S", "I"]
+# UP042 (str+Enum → StrEnum) changes str() and f-string output of the members: the wire and log formats
+# of Verdict and Trust depend on it.
+ignore = ["UP042"]
+
+[lint.per-file-ignores]
+# Tests assert, use fixed fake credentials, temp paths and seeded randomness, and spawn local processes and
+# servers on purpose.
+"**/tests/**" = ["S101", "S105", "S106", "S108", "S311", "B011", "S104", "S310", "S603", "S607"]
+"**/test_*.py" = ["S101", "S105", "S106", "S108", "S311", "B011", "S104", "S310", "S603", "S607"]
+# Developer tooling, never shipped: runs fixed local commands (git, the fuzz adapter), writes scratch files and
+# uses seeded randomness on purpose.
+"scripts/**" = ["S603", "S607", "S310", "S311", "S108"]
+"*/scripts/**" = ["S603", "S607", "S310", "S311", "S108", "S105"]
+"xtrom-engine/xtrom/cli_fuzz_cross.py" = ["S603"]  # differential fuzz: spawns the built adapter

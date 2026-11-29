@@ -23,8 +23,12 @@ struct Golden {
 
 #[test]
 fn allowance_golden_vectors() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../xtrom-engine/allowance_golden.json");
-    let g: Golden = serde_json::from_slice(&std::fs::read(path).expect("golden file")).expect("golden parse");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../xtrom-engine/allowance_golden.json"
+    );
+    let g: Golden =
+        serde_json::from_slice(&std::fs::read(path).expect("golden file")).expect("golden parse");
     assert!(!g.vectors.is_empty(), "parsed 0 vectors");
     for v in &g.vectors {
         let spent: BTreeSet<String> = v.spent.iter().cloned().collect();

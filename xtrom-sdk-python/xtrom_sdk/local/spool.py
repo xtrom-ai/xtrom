@@ -24,6 +24,7 @@ or shed — including spool files deleted before they were shipped.
 Kept out of the determinism scan for the same reason as reporter.py / state.py: this is telemetry
 I/O, never the enforcement verdict.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -114,7 +115,7 @@ def record_dropped(p: LocalPaths, n: int = 1) -> None:
         return
     try:
         _append(p.base / DROPPED_LOG, n)
-    except Exception:
+    except Exception:  # noqa: S110 — counting drops is best-effort: the event is already dropped
         pass
 
 
@@ -125,8 +126,12 @@ def ledger(p: LocalPaths) -> dict:
         if not s:
             return {}
         size = lambda name: (p.base / name).stat().st_size if (p.base / name).exists() else 0  # noqa: E731
-        return {"stream": s, "last_seq": size(SEQ_LOG), "dropped_total": size(DROPPED_LOG),
-                "pending": len(spool_files(p))}
+        return {
+            "stream": s,
+            "last_seq": size(SEQ_LOG),
+            "dropped_total": size(DROPPED_LOG),
+            "pending": len(spool_files(p)),
+        }
     except Exception:
         return {}
 
@@ -181,26 +186,32 @@ def ensure_shipper(p: LocalPaths) -> None:
     try:
         if shipper_running(p):
             return
-        if os.environ.get("XTROM_SHIPPER_DISABLE") and dev_overrides():   # tests / debugging only
+        if os.environ.get("XTROM_SHIPPER_DISABLE") and dev_overrides():  # tests / debugging only
             return
-        kwargs: dict = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.base))
+        kwargs: dict = dict(
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            cwd=str(p.base),
+        )
         if os.name == "nt":
             # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP — the shipper outlives the agent, no console.
             kwargs["creationflags"] = 0x00000008 | 0x00000200
         else:
-            kwargs["start_new_session"] = True   # new session: survives the hook process group exiting
+            kwargs["start_new_session"] = True  # new session: survives the hook process group exiting
         # PYTHONSAFEPATH stops `-m` from prepending cwd/script-dir to sys.path, so a stray `xtrom_sdk`
         # in the working directory can never shadow the installed package (the shipper always runs OUR
         # code). The package is on sys.path via its install, so this only removes the unsafe prepend.
         env = {**os.environ, "PYTHONSAFEPATH": "1"}
-        subprocess.Popen([os.path.abspath(sys.executable), "-m", "xtrom_sdk.local.shipper",
-                          "--home", str(p.base)], env=env, **kwargs)
-    except Exception:
+        subprocess.Popen(  # noqa: S603 — starts this SDK's own shipper with sys.executable
+            [os.path.abspath(sys.executable), "-m", "xtrom_sdk.local.shipper", "--home", str(p.base)], env=env, **kwargs
+        )
+    except Exception:  # noqa: S110 — no shipper starts now; the next hook call tries again
         pass
 
 
-def instance_id(base: "os.PathLike[str] | str | None" = None) -> str:
+def instance_id(base: os.PathLike[str] | str | None = None) -> str:
     """STABLE per-install heartbeat id — ONE logical enforcement point per machine/install, NOT per
     shipper process. The shipper is single-instance (lock-guarded), so a restarted shipper must reuse
     the same identity; a pid+random id made a single agent show up as many churning "stale" points in
@@ -211,11 +222,14 @@ def instance_id(base: "os.PathLike[str] | str | None" = None) -> str:
     except Exception:
         host = "sdk"
     try:
-        home = str(base) if base is not None else (
-            (os.environ.get("XTROM_LOCAL_HOME") if dev_overrides() else None) or host)
+        home = (
+            str(base)
+            if base is not None
+            else ((os.environ.get("XTROM_LOCAL_HOME") if dev_overrides() else None) or host)
+        )
     except Exception:
         home = host
-    suffix = hashlib.sha256(f"{host}|{home}".encode("utf-8")).hexdigest()[:8]
+    suffix = hashlib.sha256(f"{host}|{home}".encode()).hexdigest()[:8]
     return f"{host}-{suffix}"[:64]
 
 

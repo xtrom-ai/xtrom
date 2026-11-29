@@ -22,6 +22,7 @@ Usage:
 Exit 0 and "N runs, 0 divergences" on success; exit 1 and the first 5 divergences
 (with the exact case JSON) on failure.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -69,15 +70,15 @@ ACTIONS = [
     "http_post",
     "send_email",
     "rds_delete",
-    "delete_prod_db",   # not in caps → Rule 0 scope BLOCK
+    "delete_prod_db",  # not in caps → Rule 0 scope BLOCK
     "list_dir",
-    "custom_write",     # Custom MEDIUM action, NOT in SINK_ACTIONS
-    "ghost_action",     # UNKNOWN action: in caps, NO sensitivity entry, not a sink →
-                        # exercises the fail-closed unknown-action default (sens==HIGH).
-                        # The Go gateway/adapter are permanently fail-closed, so this
-                        # path is driven against Python's fail_closed=True default — the
-                        # security-relevant direction (unknown + untrusted → BLOCK).
-    "remember",         # memory-write tool, LOW: a secret written to memory still needs approval
+    "custom_write",  # Custom MEDIUM action, NOT in SINK_ACTIONS
+    "ghost_action",  # UNKNOWN action: in caps, NO sensitivity entry, not a sink →
+    # exercises the fail-closed unknown-action default (sens==HIGH).
+    # The Go gateway/adapter are permanently fail-closed, so this
+    # path is driven against Python's fail_closed=True default — the
+    # security-relevant direction (unknown + untrusted → BLOCK).
+    "remember",  # memory-write tool, LOW: a secret written to memory still needs approval
 ]
 
 ARG_KEYS = ["path", "amount", "url", "memo", "host", "body", "to", "payload"]
@@ -94,9 +95,9 @@ ARG_VALS = [
     "root@evil.example",
     # Host edge cases exercising the CANONICAL host_of fix (must stay in EXACT
     # lockstep with engine-fuzz::ARG_VALS — same list, same order):
-    "ftp://api.trusted.example/x",   # non-http scheme → raw → NOT allowlisted → secret egress BLOCK (was FAIL-OPEN)
-    "a@b@api.trusted.example",       # multi-@: last-@ host resolves to allowlisted (http:// prefix absent → raw, see note)
-    "user@api.trusted.example",      # userinfo host (no scheme → raw)
+    "ftp://api.trusted.example/x",  # non-http scheme → raw → NOT allowlisted → secret egress BLOCK (was FAIL-OPEN)
+    "a@b@api.trusted.example",  # multi-@: last-@ host resolves to allowlisted (http:// prefix absent → raw, see note)
+    "user@api.trusted.example",  # userinfo host (no scheme → raw)
 ]
 
 # Trust corpus: explicit TRUSTED/UNTRUSTED plus "" (unlabeled) to exercise fail-closed labeling.
@@ -133,20 +134,27 @@ def case_to_json(case: dict) -> str:
     parts = []
     for a in case["args"]:
         parts.append(
-            '{"k":"%s","v":"%s","trust":"%s","secret":%s}'
-            % (a["k"], a["v"], a["trust"], "true" if a["secret"] else "false")
+            '{{"k":"{}","v":"{}","trust":"{}","secret":{}}}'.format(
+                a["k"], a["v"], a["trust"], "true" if a["secret"] else "false"
+            )
         )
     tuning = ""
     if case.get("tuning"):
         t = case["tuning"]
-        wire = {"untrusted_content_stepup": bool(t.get("untrusted_content_stepup")),
-                "known_destinations": list(t.get("known_destinations") or [])}
-        for k in ("transfer_stepup_threshold", "destructive_actions",   # design/POLICY-THRESHOLDS.md
-                  "allowlisted_reads", "fetch_actions"):                 # known-site reads (GATEWAY-PLANS.md)
+        wire = {
+            "untrusted_content_stepup": bool(t.get("untrusted_content_stepup")),
+            "known_destinations": list(t.get("known_destinations") or []),
+        }
+        for k in (
+            "transfer_stepup_threshold",
+            "destructive_actions",  # design/POLICY-THRESHOLDS.md
+            "allowlisted_reads",
+            "fetch_actions",
+        ):  # known-site reads (GATEWAY-PLANS.md)
             if k in t:
                 wire[k] = t[k]
         tuning = ',"tuning":' + json.dumps(wire, separators=(",", ":"))
-    return '{"action":"%s","risk":%.2f,"args":[%s]%s}' % (
+    return '{{"action":"{}","risk":{:.2f},"args":[{}]{}}}'.format(
         case["action"],
         case["risk"],
         ",".join(parts),
@@ -175,10 +183,15 @@ def run_golden(adapter: str, golden_path: str) -> int:
     vectors = doc["vectors"]
 
     proc = subprocess.Popen(
-        [adapter], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=sys.stderr, text=True, bufsize=1,
+        [adapter],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=sys.stderr,
+        text=True,
+        bufsize=1,
     )
-    assert proc.stdin is not None and proc.stdout is not None
+    if proc.stdin is None or proc.stdout is None:
+        raise RuntimeError("fuzz adapter started without pipes")
 
     failures: list[str] = []
     for i, vec in enumerate(vectors):
@@ -192,24 +205,18 @@ def run_golden(adapter: str, golden_path: str) -> int:
         proc.stdin.flush()
         go_v = proc.stdout.readline().strip()
         if py_v != expected:
-            failures.append(
-                "vector %d (%s): PYTHON=%s expected=%s | %s"
-                % (i, vec["action"], py_v, expected, vec.get("note", ""))
-            )
+            failures.append(f"vector {i} ({vec['action']}): PYTHON={py_v} expected={expected} | {vec.get('note', '')}")
         if go_v != expected:
-            failures.append(
-                "vector %d (%s): GO=%s expected=%s | %s"
-                % (i, vec["action"], go_v, expected, vec.get("note", ""))
-            )
+            failures.append(f"vector {i} ({vec['action']}): GO={go_v} expected={expected} | {vec.get('note', '')}")
     proc.stdin.close()
     proc.wait()
 
     if not failures:
-        print("cli_fuzz_cross --golden: %d vectors, Python ✓ Go ✓ (all match oracle)" % len(vectors))
+        print(f"cli_fuzz_cross --golden: {len(vectors)} vectors, Python ✓ Go ✓ (all match oracle)")
         return 0
-    sys.stderr.write("cli_fuzz_cross --golden: %d mismatch(es) — fail\n" % len(failures))
-    for f in failures:
-        sys.stderr.write("  GOLDEN MISMATCH " + f + "\n")
+    sys.stderr.write(f"cli_fuzz_cross --golden: {len(failures)} mismatch(es) — fail\n")
+    for failure in failures:
+        sys.stderr.write("  GOLDEN MISMATCH " + failure + "\n")
     return 1
 
 
@@ -223,7 +230,7 @@ def main() -> int:
         const=_default_golden_path(),
         default=None,
         help="run the shared golden vectors (JSON path; default ../fuzz_golden.json) "
-             "through BOTH Python and Go and assert both match the baked verdict",
+        "through BOTH Python and Go and assert both match the baked verdict",
     )
     ap.add_argument(
         "--adapter",
@@ -231,7 +238,12 @@ def main() -> int:
             "XTROM_GO_FUZZ_ADAPTER",
             os.path.join(
                 os.path.dirname(__file__),
-                "..", "..", "xtrom-gateway", "cmd", "fuzz-adapter", "fuzz-adapter",
+                "..",
+                "..",
+                "xtrom-gateway",
+                "cmd",
+                "fuzz-adapter",
+                "fuzz-adapter",
             ),
         ),
     )
@@ -240,10 +252,10 @@ def main() -> int:
     adapter = os.path.abspath(a.adapter)
     if not os.path.exists(adapter):
         sys.stderr.write(
-            "cli_fuzz_cross: Go adapter binary not found at %s\n"
+            f"cli_fuzz_cross: Go adapter binary not found at {adapter}\n"
             "Build it first:\n"
             "  (cd product/xtrom-gateway && GOTOOLCHAIN=auto go build "
-            "-o cmd/fuzz-adapter/fuzz-adapter ./cmd/fuzz-adapter/)\n" % adapter
+            "-o cmd/fuzz-adapter/fuzz-adapter ./cmd/fuzz-adapter/)\n"
         )
         return 2
 
@@ -251,8 +263,8 @@ def main() -> int:
         golden_path = os.path.abspath(a.golden)
         if not os.path.exists(golden_path):
             sys.stderr.write(
-                "cli_fuzz_cross: golden file not found at %s\n"
-                "Generate it:  PYTHONPATH=. python3 scripts/gen_golden.py\n" % golden_path
+                f"cli_fuzz_cross: golden file not found at {golden_path}\n"
+                "Generate it:  PYTHONPATH=. python3 scripts/gen_golden.py\n"
             )
             return 2
         return run_golden(adapter, golden_path)
@@ -268,7 +280,8 @@ def main() -> int:
         text=True,
         bufsize=1,
     )
-    assert proc.stdin is not None and proc.stdout is not None
+    if proc.stdin is None or proc.stdout is None:
+        raise RuntimeError("fuzz adapter started without pipes")
 
     divergences: list[tuple[int, str, str, str]] = []
     for i in range(a.runs):
@@ -279,7 +292,7 @@ def main() -> int:
         proc.stdin.flush()
         go_v = proc.stdout.readline().strip()
         if go_v == "":
-            sys.stderr.write("cli_fuzz_cross: Go adapter closed early at run %d\n" % i)
+            sys.stderr.write(f"cli_fuzz_cross: Go adapter closed early at run {i}\n")
             proc.kill()
             return 2
         if go_v != py_v:
@@ -291,14 +304,12 @@ def main() -> int:
     proc.wait()
 
     if not divergences:
-        print("cli_fuzz_cross: %d runs, 0 divergences" % a.runs)
+        print(f"cli_fuzz_cross: {a.runs} runs, 0 divergences")
         return 0
 
-    sys.stderr.write("cli_fuzz_cross: %d divergence(s) — fail\n" % len(divergences))
-    for (i, line, py_v, go_v) in divergences:
-        sys.stderr.write(
-            "DIVERGENCE run %d: case=%s py=%s go=%s\n" % (i, line, py_v, go_v)
-        )
+    sys.stderr.write(f"cli_fuzz_cross: {len(divergences)} divergence(s) — fail\n")
+    for i, line, py_v, go_v in divergences:
+        sys.stderr.write(f"DIVERGENCE run {i}: case={line} py={py_v} go={go_v}\n")
     return 1
 
 

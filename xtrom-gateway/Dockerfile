@@ -12,10 +12,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/gateway ./cmd/gateway
-# Where the last verified signed policy is kept (XTROM_POLICY_CACHE_FILE; docs/design/OUTAGE-RESILIENCE.md).
-# Owned by the runtime user so a volume mounted here (ECS, Kubernetes) starts writable on a read-only root fs.
-RUN mkdir -p /out/state
+# /out/state: where the last verified signed policy is kept (XTROM_POLICY_CACHE_FILE; docs/design/OUTAGE-RESILIENCE.md),
+# owned by the runtime user so a volume mounted here (ECS, Kubernetes) starts writable on a read-only root fs.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/gateway ./cmd/gateway \
+    && mkdir -p /out/state
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=ghcr.io/xtrom-ai/mirror/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 --chmod=0755 /lambda-adapter /opt/extensions/lambda-adapter

@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover
-    tomllib = None
+    tomllib = None  # type: ignore[assignment]  # Python < 3.11: TOML configs are skipped
 
 _SECRET_KEY_PARTS = ("token", "secret", "password", "passwd", "api_key", "apikey", "key", "credential")
 
@@ -92,7 +92,9 @@ def _extract_servers(data: Any, source: Path) -> list[Server]:
     return out
 
 
-def discover(*, home: Path | None = None, project_dir: Path | None = None, vscode_settings: Path | None = None) -> list[Server]:
+def discover(
+    *, home: Path | None = None, project_dir: Path | None = None, vscode_settings: Path | None = None
+) -> list[Server]:
     home = home or Path.home()
     project_dir = project_dir or Path.cwd()
     candidates = [

@@ -8,9 +8,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import agents
+from . import agents, view
 from . import discover as discover_mod
-from . import view
 from .hook import main as hook_main
 from .install import _settings_path, install, paths, read_config, set_reporting, status, uninstall
 
@@ -18,8 +17,10 @@ _IDS = ", ".join(agents.AGENTS)
 
 
 _TOKEN_RX = re.compile(r"^xtrom_dp_[A-Za-z0-9_-]{32,128}$")
-_TOKEN_HELP = ("that doesn't look like an Xtrom enrollment token (they start with xtrom_dp_). "
-               "Copy it from Connect in the console and try again")
+_TOKEN_HELP = (
+    "that doesn't look like an Xtrom enrollment token (they start with xtrom_dp_). "  # noqa: S105 — help text
+    "Copy it from Connect in the console and try again"
+)
 
 
 def _checked(tok: str) -> str:
@@ -52,6 +53,7 @@ def _resolve_install_token(token: str | None, token_stdin: bool) -> str | None:
             return _checked(tok)
         raise ValueError("--token-stdin: stdin was empty and XTROM_INSTALL_TOKEN is unset")
     import getpass
+
     tok = getpass.getpass("Paste your Xtrom install token (hidden): ").strip()
     if tok:
         return _checked(tok)
@@ -68,7 +70,7 @@ def _self_command() -> str:
     if found and os.path.realpath(found) == os.path.realpath(exe):
         return "xtrom"
     home = os.path.expanduser("~")
-    return "~" + exe[len(home):] if exe.startswith(home + os.sep) else exe
+    return "~" + exe[len(home) :] if exe.startswith(home + os.sep) else exe
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,18 +81,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="xtrom")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_install = sub.add_parser("install", help="add Xtrom hooks to your coding agents")
-    p_install.add_argument("--agent", default="auto",
-                           help=f"auto (agents found on this machine, default), all, or a comma list of: {_IDS}")
+    p_install.add_argument(
+        "--agent", default="auto", help=f"auto (agents found on this machine, default), all, or a comma list of: {_IDS}"
+    )
     p_install.add_argument("--project", action="store_true")
     p_install.add_argument("--monitor", action="store_true")
-    p_install.add_argument("--strict", action="store_true",
-                           help="block a tool call whenever the hook can't decide (managed fleets)")
+    p_install.add_argument(
+        "--strict", action="store_true", help="block a tool call whenever the hook can't decide (managed fleets)"
+    )
     p_install.add_argument("--url", help="control-plane URL to report to (https)")
-    p_install.add_argument("--token", help="agent install token from Govern › Connect (stored 0600). "
-                           "Visible in ps/shell history — prefer --token-stdin outside CI.")
-    p_install.add_argument("--token-stdin", action="store_true",
-                           help="read the token off the command line: XTROM_INSTALL_TOKEN, else piped "
-                           "stdin, else a hidden prompt. Keeps it out of argv and shell history.")
+    p_install.add_argument(
+        "--token",
+        help="agent install token from Govern › Connect (stored 0600). "
+        "Visible in ps/shell history — prefer --token-stdin outside CI.",
+    )
+    p_install.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="read the token off the command line: XTROM_INSTALL_TOKEN, else piped "
+        "stdin, else a hidden prompt. Keeps it out of argv and shell history.",
+    )
     p_uninstall = sub.add_parser("uninstall", help="remove only Xtrom's hook entries")
     p_uninstall.add_argument("--agent", default="all", help=f"all (default) or a comma list of: {_IDS}")
     p_uninstall.add_argument("--project", action="store_true")
@@ -105,10 +115,14 @@ def main(argv: list[str] | None = None) -> int:
     p_log.add_argument("--json", action="store_true", help="machine-readable output (the stable contract)")
     p_connect = sub.add_parser("connect", help="report decisions to your team's Xtrom console (or --off)")
     p_connect.add_argument("--url", help="your console's API URL (https)")
-    p_connect.add_argument("--token", help="install token from Connect in the console. Visible in ps/shell history — "
-                           "prefer --token-stdin")
-    p_connect.add_argument("--token-stdin", action="store_true",
-                           help="read the token from XTROM_INSTALL_TOKEN, piped stdin or a hidden prompt")
+    p_connect.add_argument(
+        "--token", help="install token from Connect in the console. Visible in ps/shell history — prefer --token-stdin"
+    )
+    p_connect.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="read the token from XTROM_INSTALL_TOKEN, piped stdin or a hidden prompt",
+    )
     p_connect.add_argument("--off", action="store_true", help="stop reporting; decisions stay on this machine")
     p_discover = sub.add_parser("discover")
     p_discover.add_argument("--json", action="store_true")
@@ -130,7 +144,14 @@ def main(argv: list[str] | None = None) -> int:
         for agent in ids:
             label = agents.AGENTS[agent].label
             try:
-                path = install(scope, monitor=args.monitor, strict=args.strict, control_plane_url=args.url, token=token, agent=agent)
+                path = install(
+                    scope,
+                    monitor=args.monitor,
+                    strict=args.strict,
+                    control_plane_url=args.url,
+                    token=token,
+                    agent=agent,
+                )
             except ValueError as e:  # includes malformed JSON: the file is left untouched
                 print(f"xtrom: {label}: {e}", file=sys.stderr)
                 return 2
@@ -141,8 +162,16 @@ def main(argv: list[str] | None = None) -> int:
         cfg = read_config()
         print()
         cmd = _self_command()
-        print("\n".join(view.install_summary(labels, reporting=bool(cfg.get("control_plane_url") and cfg.get("token")),
-                                             monitor=cfg.get("mode") == "monitor", cmd=cmd)))
+        print(
+            "\n".join(
+                view.install_summary(
+                    labels,
+                    reporting=bool(cfg.get("control_plane_url") and cfg.get("token")),
+                    monitor=cfg.get("mode") == "monitor",
+                    cmd=cmd,
+                )
+            )
+        )
         return 0
     if args.cmd == "uninstall":
         for agent in ids:
@@ -165,7 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as e:
             print(f"xtrom: {e}", file=sys.stderr)
             return 2
-        rows = view.read_audit(paths().audit, since_s=since, include_allowed=args.all, limit=max(1, min(args.limit, 1000)))
+        rows = view.read_audit(
+            paths().audit, since_s=since, include_allowed=args.all, limit=max(1, min(args.limit, 1000))
+        )
         if args.json:
             print(json.dumps(rows, indent=2))
         else:
@@ -178,7 +209,9 @@ def main(argv: list[str] | None = None) -> int:
                 print("Reporting is off. Xtrom keeps deciding on this machine; nothing is sent.")
                 return 0
             if not args.url:
-                print("xtrom: connect needs --url (your console's API URL) and a token (--token-stdin)", file=sys.stderr)
+                print(
+                    "xtrom: connect needs --url (your console's API URL) and a token (--token-stdin)", file=sys.stderr
+                )
                 return 2
             token = _resolve_install_token(args.token, args.token_stdin or not args.token)
             set_reporting(args.url, token)

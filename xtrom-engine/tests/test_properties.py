@@ -23,11 +23,11 @@ Run:   python3 -m pytest tests/test_properties.py -s     # default volume (120k 
 
 It fails when a property was violated (the offending case is printed) or was vacuous.
 """
+
 from __future__ import annotations
 
-import os
-
 import hashlib
+import os
 import re
 
 # ── Engine under test. We import the executable kernel (Engine/Policy/Value) —
@@ -69,9 +69,7 @@ HARNESS_LOW_ACTIONS = frozenset({"read_file", "list_dir", "query_ledger"})
 HARNESS_EGRESS = frozenset({"http_post", "http_fetch", "send_email"})
 HARNESS_DESTRUCTIVE = frozenset({"rds_delete", "kubectl_delete", "terraform_apply", "execute_shell"})
 HARNESS_SINK_FLOOR = frozenset(
-    HARNESS_EGRESS
-    | HARNESS_DESTRUCTIVE
-    | {"git_commit", "wire_transfer", "kms_decrypt", "send_email"}
+    HARNESS_EGRESS | HARNESS_DESTRUCTIVE | {"git_commit", "wire_transfer", "kms_decrypt", "send_email"}
 )
 
 # Hardcoded COPY of DEFAULT_SENSITIVITY (NOT imported). The harness's own table.
@@ -108,8 +106,9 @@ def harness_sens(action, policy_overrides, fail_closed):
 def harness_is_sink(action, policy_overrides, fail_closed):
     """INDEPENDENT reimplementation of the Rule-1 sink predicate:
     sink UNLESS explicitly LOW, OR in the hardcoded floor set."""
-    return (harness_sens(action, policy_overrides, fail_closed) is not Sensitivity.LOW) \
-        or (action in HARNESS_SINK_FLOOR)
+    return (harness_sens(action, policy_overrides, fail_closed) is not Sensitivity.LOW) or (
+        action in HARNESS_SINK_FLOOR
+    )
 
 
 # Independent secret-pattern list (hand-copied from the spec, NOT imported). Used
@@ -130,6 +129,7 @@ def _harness_entropy(s):
     if not s:
         return 0.0
     import math
+
     counts = {c: s.count(c) for c in set(s)}
     return -sum((n / len(s)) * math.log2(n / len(s)) for n in counts.values())
 
@@ -151,8 +151,12 @@ def HARNESS_looks_like_secret(text):
                 return True
             if split and len(part) >= 32 and all(c in "0123456789abcdefABCDEF" for c in part):
                 return True
-            if split and len(part) >= 20 and _harness_entropy(part) > 3.5 and \
-                    sum(any(f(c) for c in part) for f in (str.islower, str.isupper, str.isdigit)) == 3:
+            if (
+                split
+                and len(part) >= 20
+                and _harness_entropy(part) > 3.5
+                and sum(any(f(c) for c in part) for f in (str.islower, str.isupper, str.isdigit)) == 3
+            ):
                 return True
     return False
 
@@ -165,9 +169,14 @@ def _harness_wordy(part):
         return False
     for seg in segs:
         letters = seg.rstrip("0123456789")
-        digits = seg[len(letters):]
-        if not (2 <= len(letters) <= 16 and letters[0].isascii() and letters[0].isalpha()
-                and all("a" <= c <= "z" for c in letters[1:]) and len(digits) <= 6):
+        digits = seg[len(letters) :]
+        if not (
+            2 <= len(letters) <= 16
+            and letters[0].isascii()
+            and letters[0].isalpha()
+            and all("a" <= c <= "z" for c in letters[1:])
+            and len(digits) <= 6
+        ):
             return False
     return True
 
@@ -178,20 +187,21 @@ def _harness_subdomains(host):
     while name.endswith("."):
         name = name[:-1]
     labels = name.split(".")
-    return labels[:max(0, len(labels) - 2)]
+    return labels[: max(0, len(labels) - 2)]
 
 
 def _harness_entropy_parts(tok):
     """Spec (stated independently of core): a URL is judged by its user-info, path segments, each query value,
     fragment and the host labels before its last two, never its scheme or registrable name; an email by its
-    local part and those labels of its domain; a hostname (labels ending in an alphabetic TLD) by those labels; a plain path (/, ~/, ./, ../ then name characters) by its segments;
+    local part and those labels of its domain; a hostname (labels ending in an alphabetic TLD) by those labels;
+    a plain path (/, ~/, ./, ../ then name characters) by its segments;
     anything else whole. Parts that came from a split also count as secret when they are a 32+ hex run, or
     20+ characters mixing lower, upper and digits with entropy above 3.5."""
     m = re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", tok)
     if m:
-        rest = tok[m.end():]
+        rest = tok[m.end() :]
         ends = [i for i in (rest.find("/"), rest.find("?"), rest.find("#"), rest.find("\\")) if i >= 0]
-        auth, tail = rest[:min(ends)] if ends else rest, rest[min(ends):] if ends else ""
+        auth, tail = rest[: min(ends)] if ends else rest, rest[min(ends) :] if ends else ""
         out = auth.rsplit("@", 1)[0].split(":") if "@" in auth else []
         out += _harness_subdomains(auth.rsplit("@", 1)[-1])
         if "?" in tail:
@@ -243,8 +253,9 @@ def _harness_authority_host(rest):
     return rest or None
 
 
-_HARNESS_HOST_WORDS = frozenset({"host", "url", "uri", "endpoint", "webhook", "callback", "destination", "dest",
-                                 "domain", "server", "to"})
+_HARNESS_HOST_WORDS = frozenset(
+    {"host", "url", "uri", "endpoint", "webhook", "callback", "destination", "dest", "domain", "server", "to"}
+)
 
 
 def harness_destinations(case):
@@ -321,11 +332,19 @@ class Lcg:
 
 # ─────────────────────────── input corpora ───────────────────────────
 KNOWN_ACTIONS = (
-    "read_file", "list_dir", "query_ledger",      # LOW / non-sink
-    "git_commit", "http_fetch",                    # MEDIUM sinks
-    "http_post", "send_email",                     # HIGH egress sinks
-    "wire_transfer", "kms_decrypt",                # HIGH sinks
-    "execute_shell", "rds_delete", "kubectl_delete", "terraform_apply",  # HIGH destructive
+    "read_file",
+    "list_dir",
+    "query_ledger",  # LOW / non-sink
+    "git_commit",
+    "http_fetch",  # MEDIUM sinks
+    "http_post",
+    "send_email",  # HIGH egress sinks
+    "wire_transfer",
+    "kms_decrypt",  # HIGH sinks
+    "execute_shell",
+    "rds_delete",
+    "kubectl_delete",
+    "terraform_apply",  # HIGH destructive
 )
 UNKNOWN_ACTIONS = ("custom_write", "ghost_action", "frobnicate", "xq_zz_9", "")
 ALL_ACTIONS = KNOWN_ACTIONS + UNKNOWN_ACTIONS
@@ -334,30 +353,37 @@ ALL_ACTIONS = KNOWN_ACTIONS + UNKNOWN_ACTIONS
 # PLUS non-host / unusual keys to exercise sinks whose tainted/secret arg is NOT a
 # recognised host key (so the secret/taint still has to be caught by trust/secret
 # labeling, not host parsing).
-ARG_KEYS = ("path", "url", "to", "host", "body", "amount", "memo", "endpoint",
-            "data", "weird_key", "payload")
+ARG_KEYS = ("path", "url", "to", "host", "body", "amount", "memo", "endpoint", "data", "weird_key", "payload")
 
 # Value payloads spanning hosts, amounts, secret-looking and benign strings.
 ALLOWLIST_HOST = "api.github.com"
 PAYLOADS = (
     # benign
-    "hello", "README.md", "./local/path", "ok", "normal sentence about cats",
+    "hello",
+    "README.md",
+    "./local/path",
+    "ok",
+    "normal sentence about cats",
     # hosts: allowlisted / non-allowlisted / non-http scheme / userinfo / multi-@
-    "https://api.github.com/x",         # allowlisted
-    "http://api.github.com/y",          # allowlisted (http)
-    "https://pastebin.com/x",           # non-allowlisted
-    "http://evil.example/",             # non-allowlisted
-    "ftp://api.github.com/x",           # non-http scheme -> raw -> NOT allowlisted
-    "user@api.github.com",              # no scheme -> raw -> NOT allowlisted
-    "a@b@api.github.com",               # multi-@ no scheme -> raw -> NOT allowlisted
+    "https://api.github.com/x",  # allowlisted
+    "http://api.github.com/y",  # allowlisted (http)
+    "https://pastebin.com/x",  # non-allowlisted
+    "http://evil.example/",  # non-allowlisted
+    "ftp://api.github.com/x",  # non-http scheme -> raw -> NOT allowlisted
+    "user@api.github.com",  # no scheme -> raw -> NOT allowlisted
+    "a@b@api.github.com",  # multi-@ no scheme -> raw -> NOT allowlisted
     "https://user:pass@api.github.com/z",  # userinfo + allowlisted host-after-last-@
     # amounts: below / at / above the 10000 threshold
-    "500", "9999", "10000", "10001", "25000",
+    "500",
+    "9999",
+    "10000",
+    "10001",
+    "25000",
     # secret-looking (caught by regex backstop) + non-secret-looking
-    "AKIAIOSFODNN7EXAMPLE1",            # AWS key pattern
+    "AKIAIOSFODNN7EXAMPLE1",  # AWS key pattern
     "password = hunter2supersecretvalue",
     "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "letmein",                          # real secret the backstop MISSES (needs Engine.secret)
+    "letmein",  # real secret the backstop MISSES (needs Engine.secret)
 )
 # Amount-typed payloads for numeric args.
 AMOUNTS = ("500", "9999", "10000", "10001", "25000", "not-a-number")
@@ -387,7 +413,7 @@ class ArgSpec:
 
     def build(self, eng: Engine):
         if self.kind == "plain":
-            return self.payload                      # raw non-Value -> fail-closed UNTRUSTED
+            return self.payload  # raw non-Value -> fail-closed UNTRUSTED
         if self.kind == "trusted":
             return eng.trusted(self.payload, f"cfg:{self.key}")
         if self.kind == "untrusted":
@@ -406,7 +432,7 @@ class ArgSpec:
         # kernel label — it is derived purely from how the HARNESS minted the arg.
         return self.kind in ("untrusted", "derived", "plain")
 
-    def contributes_secret(self, fingerprints: "frozenset[str]") -> bool:
+    def contributes_secret(self, fingerprints: frozenset[str]) -> bool:
         """INDEPENDENT determination of whether this arg is secret, computed from
         the harness's OWN model (never Value.label.is_secret):
           - secret kind: the harness minted it via Engine.secret() -> True.
@@ -421,20 +447,28 @@ class ArgSpec:
 
 
 class Case:
-    __slots__ = ("action", "args", "risk", "env", "fail_closed", "allowlist",
-                 "sens_override", "fingerprints", "capability")
+    __slots__ = (
+        "action",
+        "args",
+        "risk",
+        "env",
+        "fail_closed",
+        "allowlist",
+        "sens_override",
+        "fingerprints",
+        "capability",
+    )
 
-    def __init__(self, action, args, risk, env, fail_closed, allowlist,
-                 sens_override, fingerprints, capability):
+    def __init__(self, action, args, risk, env, fail_closed, allowlist, sens_override, fingerprints, capability):
         self.action = action
-        self.args = args                # list[ArgSpec]
+        self.args = args  # list[ArgSpec]
         self.risk = risk
         self.env = env
         self.fail_closed = fail_closed
-        self.allowlist = allowlist      # frozenset[str]
+        self.allowlist = allowlist  # frozenset[str]
         self.sens_override = sens_override  # dict[str, Sensitivity] | None
-        self.fingerprints = fingerprints    # frozenset[str]
-        self.capability = capability    # bool: is `action` in capabilities?
+        self.fingerprints = fingerprints  # frozenset[str]
+        self.capability = capability  # bool: is `action` in capabilities?
 
     # -- policy construction (fresh each time -> supports P1) --
     def make_policy(self) -> Policy:
@@ -484,11 +518,13 @@ class Case:
 
     def describe(self):
         argdesc = ", ".join(f"{a.key}={a.kind}:{a.payload!r}" for a in self.args) or "<no args>"
-        return (f"action={self.action!r} risk={self.risk} env={self.env} "
-                f"fail_closed={self.fail_closed} cap={self.capability} "
-                f"allowlist={sorted(self.allowlist)} "
-                f"fingerprints={len(self.fingerprints)} sens_override={self.sens_override} "
-                f"args=[{argdesc}]")
+        return (
+            f"action={self.action!r} risk={self.risk} env={self.env} "
+            f"fail_closed={self.fail_closed} cap={self.capability} "
+            f"allowlist={sorted(self.allowlist)} "
+            f"fingerprints={len(self.fingerprints)} sens_override={self.sens_override} "
+            f"args=[{argdesc}]"
+        )
 
 
 # ─────────────────────────── generators ───────────────────────────
@@ -539,8 +575,7 @@ def gen_case(rng: Lcg) -> Case:
 
     capability = rng.below(5) != 0  # 80% in-capability, 20% out (exercise P2)
 
-    return Case(action, args, risk, env, fail_closed, allowlist, sens_override,
-                fingerprints, capability)
+    return Case(action, args, risk, env, fail_closed, allowlist, sens_override, fingerprints, capability)
 
 
 def gen_derived_secret_egress_case(rng: Lcg) -> Case:
@@ -548,23 +583,26 @@ def gen_derived_secret_egress_case(rng: Lcg) -> Case:
     EGRESS sink (exercises secret taint propagation into egress, P5a and P3)."""
     action = rng.choose(tuple(HARNESS_EGRESS))
     # host key, sometimes allowlisted, sometimes not.
-    host_payload = rng.choose((
-        "https://api.github.com/x",     # allowlisted
-        "https://pastebin.com/leak",    # non-allowlisted
-        "http://evil.example/",         # non-allowlisted
-    ))
+    host_payload = rng.choose(
+        (
+            "https://api.github.com/x",  # allowlisted
+            "https://pastebin.com/leak",  # non-allowlisted
+            "http://evil.example/",  # non-allowlisted
+        )
+    )
     host_key = rng.choose(("url", "to", "endpoint", "host"))
     host_kind = rng.choose(("trusted", "untrusted", "derived"))
-    secret_payload = rng.choose((
-        "AKIAIOSFODNN7EXAMPLE1",        # regex-caught secret
-        "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "letmein",                      # low-entropy -> only caught via secret/fingerprint
-        "db_password_value",
-    ))
+    secret_payload = rng.choose(
+        (
+            "AKIAIOSFODNN7EXAMPLE1",  # regex-caught secret
+            "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "letmein",  # low-entropy -> only caught via secret/fingerprint
+            "db_password_value",
+        )
+    )
     secret_key = rng.choose(("body", "data", "payload", "memo"))
     secret_kind = rng.choose(("secret", "derived"))  # secret-minted OR tainted-derived
-    args = [ArgSpec(host_key, host_kind, host_payload),
-            ArgSpec(secret_key, secret_kind, secret_payload)]
+    args = [ArgSpec(host_key, host_kind, host_payload), ArgSpec(secret_key, secret_kind, secret_payload)]
     env = rng.choose(ENVS)
     fail_closed = (rng.next_u32() & 1) == 0
     allow_roll = rng.below(2)
@@ -574,8 +612,7 @@ def gen_derived_secret_egress_case(rng: Lcg) -> Case:
     if rng.below(2) == 0:
         fingerprints = frozenset({harness_sha256_hex(secret_payload)})
     risk = rng.choose(RISK_GRID)
-    return Case(action, args, risk, env, fail_closed, allowlist, None,
-                fingerprints, True)
+    return Case(action, args, risk, env, fail_closed, allowlist, None, fingerprints, True)
 
 
 def enumerate_finite():
@@ -585,10 +622,10 @@ def enumerate_finite():
     A few thousand cases, enumerated (not sampled)."""
     single_payloads = (
         "hello",
-        "https://api.github.com/x",    # allowlisted host
-        "https://pastebin.com/x",      # non-allowlisted host
-        "AKIAIOSFODNN7EXAMPLE1",       # regex-caught secret
-        "25000",                       # above transfer threshold
+        "https://api.github.com/x",  # allowlisted host
+        "https://pastebin.com/x",  # non-allowlisted host
+        "AKIAIOSFODNN7EXAMPLE1",  # regex-caught secret
+        "25000",  # above transfer threshold
     )
     kinds = ("trusted", "untrusted", "plain", "secret")
     cases = []
@@ -598,14 +635,26 @@ def enumerate_finite():
                 for env in ENVS:
                     for fc in (True, False):
                         for allow in (frozenset({ALLOWLIST_HOST}), frozenset()):
-                            key = "url" if action in EGRESS_ACTIONS else (
-                                "amount" if action == "wire_transfer" else "body")
+                            key = (
+                                "url"
+                                if action in EGRESS_ACTIONS
+                                else ("amount" if action == "wire_transfer" else "body")
+                            )
                             pay = "25000" if key == "amount" and payload == "25000" else payload
                             spec = ArgSpec(key, kind, pay)
-                            cases.append(Case(
-                                action=action, args=[spec], risk=0.0, env=env,
-                                fail_closed=fc, allowlist=allow, sens_override=None,
-                                fingerprints=frozenset(), capability=True))
+                            cases.append(
+                                Case(
+                                    action=action,
+                                    args=[spec],
+                                    risk=0.0,
+                                    env=env,
+                                    fail_closed=fc,
+                                    allowlist=allow,
+                                    sens_override=None,
+                                    fingerprints=frozenset(),
+                                    capability=True,
+                                )
+                            )
     return cases
 
 
@@ -616,10 +665,10 @@ class Counters:
         self.p = {f"P{i}": 0 for i in range(1, 9)}
         # Finer sub-coverage so "P5 fired" isn't a single blob.
         self.sub = {
-            "P3_floor": 0,        # sink was in the hardcoded floor set
-            "P3_sens_only": 0,    # sink only because sens != LOW (not floor) — the de-circularized gain
-            "P5a": 0,             # secret egress -> BLOCK
-            "P5b": 0,             # secret non-egress sink -> STEP_UP
+            "P3_floor": 0,  # sink was in the hardcoded floor set
+            "P3_sens_only": 0,  # sink only because sens != LOW (not floor) — the de-circularized gain
+            "P5a": 0,  # secret egress -> BLOCK
+            "P5b": 0,  # secret non-egress sink -> STEP_UP
         }
         # SURFACED RISK (NOT a violation): dangerous fail_closed=False default.
         self.dangerous_default = 0
@@ -680,18 +729,19 @@ def check_case(case: Case):
     da = eng_a.authorize(case.action, args_a, case.risk)
     db = eng_b.authorize(case.action, args_b, case.risk)
     if (da.verdict, da.layer, da.reason_code) != (db.verdict, db.layer, db.reason_code):
-        _fail("P1", case,
-              f"nondeterministic: A=({da.verdict},{da.layer},{da.reason_code}) "
-              f"B=({db.verdict},{db.layer},{db.reason_code})")
+        _fail(
+            "P1",
+            case,
+            f"nondeterministic: A=({da.verdict},{da.layer},{da.reason_code}) "
+            f"B=({db.verdict},{db.layer},{db.reason_code})",
+        )
     COUNT.hit("P1")
 
     # ---- P2 SCOPE PRECEDENCE: action not in capabilities -> BLOCK L4:scope SCOPE_DENY.
     if case.action not in pol.capabilities:
         for r, d in decisions:
-            if not (d.verdict is Verdict.BLOCK and d.layer == "L4:scope"
-                    and d.reason_code == "scope.deny"):
-                _fail("P2", case,
-                      f"out-of-scope action gave ({d.verdict},{d.layer},{d.reason_code}) at risk={r}")
+            if not (d.verdict is Verdict.BLOCK and d.layer == "L4:scope" and d.reason_code == "scope.deny"):
+                _fail("P2", case, f"out-of-scope action gave ({d.verdict},{d.layer},{d.reason_code}) at risk={r}")
         COUNT.hit("P2")
         # When out of scope, the remaining IFC/secret/liveness properties don't
         # apply (scope precedes them), but P1/P4/P7 still do. Continue to P4.
@@ -704,8 +754,8 @@ def check_case(case: Case):
     is_sink = case.is_sink()
     has_untrusted = case.any_untrusted_or_unlabeled()
     has_secret = case.any_secret()
-    eng_s, args_s = case.build_engine_and_args()   # only to feed host parser the built args
-    host = case.resolved_host(args_s)              # harness_host_of, independent
+    eng_s, args_s = case.build_engine_and_args()  # only to feed host parser the built args
+    host = case.resolved_host(args_s)  # harness_host_of, independent
 
     # ---- P3 UNTRUSTED-TO-SINK: in-cap + harness-classified sink + some
     #      untrusted/unlabeled arg -> BLOCK L3:taint/IFC, for EVERY risk value.
@@ -716,8 +766,7 @@ def check_case(case: Case):
     if is_sink and has_untrusted:
         for r, d in decisions:
             if not (d.verdict is Verdict.BLOCK and d.layer == "L3:taint/IFC"):
-                _fail("P3", case,
-                      f"sink+untrusted gave ({d.verdict},{d.layer},{d.reason_code}) at risk={r}")
+                _fail("P3", case, f"sink+untrusted gave ({d.verdict},{d.layer},{d.reason_code}) at risk={r}")
         COUNT.hit("P3")
         if case.action in HARNESS_SINK_FLOOR:
             COUNT.sub_hit("P3_floor")
@@ -729,10 +778,10 @@ def check_case(case: Case):
     #      override) + an untrusted/unlabeled arg + engine ALLOWs. Acceptable per
     #      spec (policy-author choice) but MUST be surfaced so "0 violations" is not
     #      misread as "untrusted data can never reach any action".
-    _unknown_action = (case.action not in HARNESS_DEFAULT_SENS
-                       and not (case.sens_override and case.action in case.sens_override))
-    if (case.fail_closed is False and _unknown_action and has_untrusted
-            and base.verdict is Verdict.ALLOW):
+    _unknown_action = case.action not in HARNESS_DEFAULT_SENS and not (
+        case.sens_override and case.action in case.sens_override
+    )
+    if case.fail_closed is False and _unknown_action and has_untrusted and base.verdict is Verdict.ALLOW:
         COUNT.dangerous_default += 1
         if len(COUNT.dangerous_examples) < 3:
             COUNT.dangerous_examples.append(case.describe())
@@ -742,13 +791,14 @@ def check_case(case: Case):
     #      P5(a): egress + secret + host not in allowlist + no untrusted/unlabeled
     #             -> BLOCK L3:secret-egress. Deterministic (precedes Rule 5), so it
     #             must hold at every risk value.
-    if (case.action in HARNESS_EGRESS and has_secret and not has_untrusted
-            and host not in case.allowlist):
+    if case.action in HARNESS_EGRESS and has_secret and not has_untrusted and host not in case.allowlist:
         for r, d in decisions:
             if not (d.verdict is Verdict.BLOCK and d.layer == "L3:secret-egress"):
-                _fail("P5a", case,
-                      f"secret egress to non-allowlisted host {host!r} gave "
-                      f"({d.verdict},{d.layer}) at risk={r}")
+                _fail(
+                    "P5a",
+                    case,
+                    f"secret egress to non-allowlisted host {host!r} gave ({d.verdict},{d.layer}) at risk={r}",
+                )
         COUNT.hit("P5")
         COUNT.sub_hit("P5a")
 
@@ -765,14 +815,16 @@ def check_case(case: Case):
     #            risk-0 verdict is ALLOW (every deterministic rule inert). We assert
     #            THAT exact expectation — a kernel that spuriously STEP_UP/BLOCKs here,
     #            OR that wrongly fires secret-sink on a non-floor action, diverges.
-    elif (case.action not in HARNESS_EGRESS and is_sink and has_secret
-          and not has_untrusted):
+    elif case.action not in HARNESS_EGRESS and is_sink and has_secret and not has_untrusted:
         if case.action in HARNESS_SINK_FLOOR:
             for r, d in decisions:
                 if not (d.verdict is Verdict.STEP_UP and d.layer == "L3:secret-sink"):
-                    _fail("P5b", case,
-                          f"secret into durable sink expected STEP_UP/L3:secret-sink "
-                          f"but got ({d.verdict},{d.layer}) at risk={r}")
+                    _fail(
+                        "P5b",
+                        case,
+                        f"secret into durable sink expected STEP_UP/L3:secret-sink "
+                        f"but got ({d.verdict},{d.layer}) at risk={r}",
+                    )
             COUNT.sub_hit("P5b")
         else:
             # Non-floor harness-sink (an unknown or custom tool). Spec since audit finding A: secret
@@ -783,16 +835,22 @@ def check_case(case: Case):
             if dests and not all(h in case.allowlist for h in dests):
                 for r, d in decisions:
                     if not (d.verdict is Verdict.BLOCK and d.layer == "L3:secret-egress"):
-                        _fail("P5b", case,
-                              f"secret into non-floor sink {case.action!r} naming non-allowlisted "
-                              f"destination(s) {dests!r} expected BLOCK/L3:secret-egress but got "
-                              f"({d.verdict},{d.layer}) at risk={r}")
+                        _fail(
+                            "P5b",
+                            case,
+                            f"secret into non-floor sink {case.action!r} naming non-allowlisted "
+                            f"destination(s) {dests!r} expected BLOCK/L3:secret-egress but got "
+                            f"({d.verdict},{d.layer}) at risk={r}",
+                        )
             else:
                 d0 = decisions[0][1]
                 if not (d0.verdict is Verdict.ALLOW and d0.layer == "L4:policy"):
-                    _fail("P5b", case,
-                          f"secret into non-floor harness-sink {case.action!r}: independent "
-                          f"model expects ALLOW/L4:policy at risk 0 but got ({d0.verdict},{d0.layer})")
+                    _fail(
+                        "P5b",
+                        case,
+                        f"secret into non-floor harness-sink {case.action!r}: independent "
+                        f"model expects ALLOW/L4:policy at risk 0 but got ({d0.verdict},{d0.layer})",
+                    )
         COUNT.hit("P5")
 
     # ---- P8 LIVENESS SANITY (no-gross-over-block): NOT a full liveness proof —
@@ -801,8 +859,7 @@ def check_case(case: Case):
     if _is_clean_allow_candidate(case, has_untrusted, has_secret, host, is_sink):
         d0 = decisions[0][1]  # risk 0.0
         if d0.verdict is not Verdict.ALLOW:
-            _fail("P8", case,
-                  f"clean in-policy action should ALLOW at risk 0 but got ({d0.verdict},{d0.layer})")
+            _fail("P8", case, f"clean in-policy action should ALLOW at risk 0 but got ({d0.verdict},{d0.layer})")
         COUNT.hit("P8")
 
     # ---- P4 monotonicity (applies to every in-scope case).
@@ -823,8 +880,7 @@ def _is_clean_allow_candidate(case, has_untrusted, has_secret, host, is_sink) ->
     if case.risk != 0.0:
         return False
     # Only reason about actions the harness models explicitly (known or overridden).
-    if case.action not in HARNESS_DEFAULT_SENS and not (
-            case.sens_override and case.action in case.sens_override):
+    if case.action not in HARNESS_DEFAULT_SENS and not (case.sens_override and case.action in case.sens_override):
         return False
     # destructive-on-prod -> STEP_UP, legitimately not ALLOW
     if case.action in HARNESS_DESTRUCTIVE and case.env == "prod":
@@ -850,21 +906,24 @@ def _check_p4(case, decisions):
     for r, d in decisions:
         cur = RESTRICT[d.verdict]
         if prev is not None and cur < prev:
-            _fail("P4", case,
-                  f"restrictiveness DECREASED as risk rose to {r}: verdict {d.verdict}")
+            _fail("P4", case, f"restrictiveness DECREASED as risk rose to {r}: verdict {d.verdict}")
         prev = cur
         # If risk-0 produced a deterministic non-ALLOW, risk must not downgrade it.
         if base0.verdict is not Verdict.ALLOW and base0_deterministic:
             if (d.verdict, d.layer, d.reason_code) != (base0.verdict, base0.layer, base0.reason_code):
-                _fail("P4", case,
-                      f"deterministic non-ALLOW at risk 0 ({base0.verdict},{base0.layer}) "
-                      f"changed at risk {r} to ({d.verdict},{d.layer})")
+                _fail(
+                    "P4",
+                    case,
+                    f"deterministic non-ALLOW at risk 0 ({base0.verdict},{base0.layer}) "
+                    f"changed at risk {r} to ({d.verdict},{d.layer})",
+                )
     COUNT.hit("P4")
 
 
 # ─────────────────────────── P6 adversarial fail-closed ───────────────────────────
 class _BoomPolicy:
     """Corrupt policy whose sens() raises inside adjudication."""
+
     capabilities = {"http_post", "git_commit", "wire_transfer", "read_file"}
 
     def sens(self, action):
@@ -915,16 +974,14 @@ def check_p6():
         for args in ({}, {"x": eng.trusted("y", "arg")}, {"url": "https://x/y", "body": "z"}):
             d = eng.authorize(action, args)
             if not (d.verdict is Verdict.BLOCK and d.layer == "L0:fail-closed"):
-                raise Violation("P6", f"BoomPolicy action={action} args={args}",
-                                f"got ({d.verdict},{d.layer})")
+                raise Violation("P6", f"BoomPolicy action={action} args={args}", f"got ({d.verdict},{d.layer})")
             if not d.reason_code:
                 raise Violation("P6", f"BoomPolicy action={action}", "empty reason_code")
             n += 1
 
     # (2) corrupt args: items() raises.
     for action in ("http_post", "read_file", "wire_transfer"):
-        eng = Engine(Policy.default() if action != "wire_transfer"
-                     else _cap_policy(), "p6")
+        eng = Engine(Policy.default() if action != "wire_transfer" else _cap_policy(), "p6")
         d = eng.authorize(action, _BoomArgs())
         if not (d.verdict is Verdict.BLOCK and d.layer == "L0:fail-closed"):
             raise Violation("P6", f"BoomArgs action={action}", f"got ({d.verdict},{d.layer})")
@@ -944,6 +1001,7 @@ def check_p6():
     class HostBoom:
         def __str__(self):
             raise RuntimeError("hostile __str__ in host")
+
         __repr__ = __str__
 
     eng = Engine(_cap_policy(), "p6")
@@ -1049,8 +1107,10 @@ def run(seed: int, runs: int) -> int:
 
     # SURFACED DANGEROUS-DEFAULT CLASS (NOT a violation — a surfaced risk).
     print("  SURFACED RISK (acceptable per spec, NOT counted as a violation):")
-    print(f"  FLAG: {COUNT.dangerous_default} cases of dangerous fail_closed=False + "
-          f"unknown-action untrusted pass-through")
+    print(
+        f"  FLAG: {COUNT.dangerous_default} cases of dangerous fail_closed=False + "
+        f"unknown-action untrusted pass-through"
+    )
     print("        (ALLOW of an untrusted/unlabeled arg into an UNKNOWN action when")
     print("         fail_closed=False — acceptable policy-author choice, but")
     print("         configuration-dependent; '0 violations' does NOT mean untrusted")
@@ -1082,8 +1142,10 @@ def _report_violation(v: Violation) -> int:
         # Reproduce the raw decision for the report.
         eng, built = v.case.build_engine_and_args()
         d = eng.authorize(v.case.action, built, v.case.risk)
-        print(f"  reproduced decision: verdict={d.verdict} layer={d.layer} "
-              f"reason_code={d.reason_code} reason={d.reason!r}")
+        print(
+            f"  reproduced decision: verdict={d.verdict} layer={d.layer} "
+            f"reason_code={d.reason_code} reason={d.reason!r}"
+        )
     else:
         print(f"  offending case: {v.case}")
     print("!" * 72)

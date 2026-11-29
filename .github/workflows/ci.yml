@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
 
+concurrency:   # a newer push to the same branch or PR replaces the run in progress
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -16,21 +20,36 @@ jobs:
         component: [xtrom-engine, xtrom-sdk-python]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - run: pip install pytest
       # The SDK runs without its optional extras, so its zero-dependency paths are what CI tests.
-      - run: cd ${{ matrix.component }} && python3 -m pytest -q
+      - env:
+          COMPONENT: ${{ matrix.component }}
+        run: cd "$COMPONENT" && python3 -m pytest -q
 
   lint-python:
-    # Pyflakes rules only: unused imports and locals, undefined names, shadowing. Style is not gated.
+    # ruff: pyflakes, pycodestyle, bugbear, pyupgrade, bandit and import order (ruff.toml), and formatting.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - run: pip install ruff==0.17.5
-      - run: ruff check --select F --no-cache xtrom-engine xtrom-sdk-python scripts
+      - run: ruff check --no-cache . && ruff format --check .
+
+  type-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: pip install mypy==1.19.1 cryptography
+      - run: cd xtrom-engine && mypy --config-file ../mypy.ini xtrom
+      - run: cd xtrom-sdk-python && MYPYPATH=../xtrom-engine mypy --config-file ../mypy.ini xtrom_sdk
 
   test-go:
     # The gateway, and the Go↔Python parity gate: 10k random cases and the shared golden vectors must
@@ -38,6 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.26.11" }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -47,6 +67,8 @@ jobs:
           bad=$(cd xtrom-gateway && gofmt -l cmd)
           [ -z "$bad" ] || { echo "::error::run gofmt -w on: $bad"; exit 1; }
       - run: cd xtrom-gateway && go vet ./... && go test -race ./...
+      - name: staticcheck (pinned)
+        run: cd xtrom-gateway && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: build the Go fuzz adapter (not committed)
         run: cd xtrom-gateway && go build -o cmd/fuzz-adapter/fuzz-adapter ./cmd/fuzz-adapter/
       - name: Go↔Python cross-fuzz, 10k runs, zero divergence
@@ -60,10 +82,12 @@ jobs:
     defaults: { run: { working-directory: xtrom-engine-rs } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned
-        with: { toolchain: stable, components: clippy }
+        with: { toolchain: stable, components: "clippy, rustfmt" }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
+      - run: cargo fmt --all --check
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -76,8 +100,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: "24" }
+      - name: type-check (tsc, strict)
+        run: cd xtrom-sdk-ts && npm ci --no-audit --no-fund && npm run typecheck
       - run: cd xtrom-sdk-ts && node --test test/*.test.ts
       - name: build dist and smoke the npx bin
         run: cd xtrom-sdk-ts && npm run build && node dist/cli.js version && npm pack --dry-run
@@ -88,6 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -100,7 +128,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, persist-credentials: false }
       - env: { BASE: "${{ github.event.pull_request.base.sha }}", HEAD: "${{ github.event.pull_request.head.sha }}" }
         run: |
           bad=0
@@ -118,55 +146,66 @@ jobs:
     env: { AUTH: "--set inboundAuth.existingSecret=gw-tokens --set sessionStore.existingSecret=gw-sessions", SESS: "--set sessionStore.existingSecret=gw-sessions" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with: { version: v3.15.4 }
       - name: lint the gateway chart
-        run: helm lint xtrom-gateway/deploy/helm/xtrom-gateway $AUTH
+        run: |
+          read -r -a AUTH_ARGS <<<"$AUTH"
+          helm lint xtrom-gateway/deploy/helm/xtrom-gateway "${AUTH_ARGS[@]}"
       - name: render, and just-in-time credentials render only with caller authentication
         run: |
+          read -r -a AUTH_ARGS <<<"$AUTH"
+          read -r -a SESS_ARGS <<<"$SESS"
           CHART=xtrom-gateway/deploy/helm/xtrom-gateway
-          helm template xtrom "$CHART" $AUTH >/dev/null
+          helm template xtrom "$CHART" "${AUTH_ARGS[@]}" >/dev/null
           # Just-in-time credentials: the configured roles reach the gateway; never without caller authentication.
-          OUT=$(helm template xtrom "$CHART" $AUTH --set 'jit.roles[0].agent=payments-agent' --set 'jit.roles[0].name=reader' \
+          OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set 'jit.roles[0].agent=payments-agent' --set 'jit.roles[0].name=reader' \
             --set 'jit.roles[0].role_arn=arn:aws:iam::123456789012:role/xtrom-jit-reader' --set 'jit.roles[0].max_ttl=900')
           echo "$OUT" | grep -q 'XTROM_JIT_ROLES' || { echo "::error::jit.roles not rendered"; exit 1; }
-          ! helm template xtrom "$CHART" $SESS --set inboundAuth.allowUnauthenticated=true --set 'jit.roles[0].agent=a' \
+          ! helm template xtrom "$CHART" "${SESS_ARGS[@]}" --set inboundAuth.allowUnauthenticated=true --set 'jit.roles[0].agent=a' \
             --set 'jit.roles[0].name=r' --set 'jit.roles[0].role_arn=arn:aws:iam::1:role/r' >/dev/null 2>&1 \
             || { echo "::error::jit.roles without caller authentication must fail rendering"; exit 1; }
       - name: fail-closed default must survive into rendered manifests
         run: |
+          read -r -a AUTH_ARGS <<<"$AUTH"
           CHART=xtrom-gateway/deploy/helm/xtrom-gateway
-          helm template xtrom "$CHART" $AUTH | grep -q 'XTROM_FAIL_CLOSED' || { echo "::error::fail-closed env missing from rendered chart"; exit 1; }
+          helm template xtrom "$CHART" "${AUTH_ARGS[@]}" | grep -q 'XTROM_FAIL_CLOSED' || { echo "::error::fail-closed env missing from rendered chart"; exit 1; }
       - name: availability + least-privilege defaults survive into rendered manifests
         run: |
-          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway $AUTH)
+          read -r -a AUTH_ARGS <<<"$AUTH"
+          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway "${AUTH_ARGS[@]}")
           for want in 'kind: PodDisruptionBudget' 'maxUnavailable: 0' 'automountServiceAccountToken: false' \
                       'path: /readyz' 'fieldPath: metadata.name' 'topologySpreadConstraints:'; do
             echo "$OUT" | grep -q "$want" || { echo "::error::rendered chart lost: $want"; exit 1; }
           done
       - name: inbound auth mounts the token hashes from the named Secret
         run: |
-          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway $SESS --set inboundAuth.existingSecret=gw-tokens)
+          read -r -a SESS_ARGS <<<"$SESS"
+          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway "${SESS_ARGS[@]}" --set inboundAuth.existingSecret=gw-tokens)
           for want in 'XTROM_INBOUND_TOKENS_FILE' 'mountPath: /etc/xtrom/inbound' 'secretName: "gw-tokens"'; do
             echo "$OUT" | grep -q "$want" || { echo "::error::inbound auth not wired: $want"; exit 1; }
           done
-          ! helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway $SESS >/dev/null 2>&1 \
+          ! helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway "${SESS_ARGS[@]}" >/dev/null 2>&1 \
             || { echo "::error::the chart must refuse to render without caller authentication"; exit 1; }
-          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway $SESS --set inboundAuth.allowUnauthenticated=true)
-          echo "$OUT" | grep -q 'XTROM_INBOUND_AUTH' && ! echo "$OUT" | grep -q 'XTROM_INBOUND_TOKENS_FILE' \
-            || { echo "::error::allowUnauthenticated must render the explicit opt-out"; exit 1; }
+          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway "${SESS_ARGS[@]}" --set inboundAuth.allowUnauthenticated=true)
+          if ! { echo "$OUT" | grep -q 'XTROM_INBOUND_AUTH' && ! echo "$OUT" | grep -q 'XTROM_INBOUND_TOKENS_FILE'; }; then
+            echo "::error::allowUnauthenticated must render the explicit opt-out"; exit 1
+          fi
           # Identity-provider sign-in satisfies "callers must authenticate"; an incomplete one is refused.
-          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway $SESS --set inboundAuth.idp.issuer=https://login.example/t/v2.0 \
+          OUT=$(helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway "${SESS_ARGS[@]}" --set inboundAuth.idp.issuer=https://login.example/t/v2.0 \
             --set inboundAuth.idp.audience=https://gw.example --set inboundAuth.idp.jwksUrl=https://login.example/keys \
             --set inboundAuth.idp.agents.app-1=payments-agent)
-          echo "$OUT" | grep -q 'XTROM_INBOUND_ISSUER' && ! echo "$OUT" | grep -q 'XTROM_INBOUND_AUTH' \
-            || { echo "::error::identity-provider sign-in not wired"; exit 1; }
-          ! helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway $SESS --set inboundAuth.idp.issuer=https://x >/dev/null 2>&1 \
+          if ! { echo "$OUT" | grep -q 'XTROM_INBOUND_ISSUER' && ! echo "$OUT" | grep -q 'XTROM_INBOUND_AUTH'; }; then
+            echo "::error::identity-provider sign-in not wired"; exit 1
+          fi
+          ! helm template xtrom xtrom-gateway/deploy/helm/xtrom-gateway "${SESS_ARGS[@]}" --set inboundAuth.idp.issuer=https://x >/dev/null 2>&1 \
             || { echo "::error::an incomplete identity-provider configuration must fail rendering"; exit 1; }
       - name: replicas share session state through the named Secret
         run: |
+          read -r -a AUTH_ARGS <<<"$AUTH"
           CHART=xtrom-gateway/deploy/helm/xtrom-gateway
-          OUT=$(helm template xtrom "$CHART" $AUTH)
+          OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}")
           for want in 'XTROM_SESSION_STORE_URL' 'XTROM_SESSION_STORE_KEY' 'name: "gw-sessions"' 'XTROM_REPLICAS' \
                       'XTROM_INGEST_SPOOL_DIR' 'mountPath: /var/lib/xtrom/spool'; do
             echo "$OUT" | grep -q "$want" || { echo "::error::session store not wired: $want"; exit 1; }
@@ -175,12 +214,13 @@ jobs:
             || { echo "::error::two replicas without a session store must fail rendering"; exit 1; }
           helm template xtrom "$CHART" --set inboundAuth.existingSecret=gw-tokens --set replicaCount=1 >/dev/null \
             || { echo "::error::one replica needs no session store"; exit 1; }
-          helm template xtrom "$CHART" $AUTH --set ingestSpool.existingClaim=gw-spool | grep -q 'claimName: "gw-spool"' \
+          helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set ingestSpool.existingClaim=gw-spool | grep -q 'claimName: "gw-spool"' \
             || { echo "::error::a shared spool claim must be mounted"; exit 1; }
       - name: detector sidecar + enrollment path renders + wires correctly
         run: |
+          read -r -a AUTH_ARGS <<<"$AUTH"
           CHART=xtrom-gateway/deploy/helm/xtrom-gateway
-          OUT=$(helm template xtrom "$CHART" $AUTH \
+          OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}" \
             --set controlPlane.endpoint=https://api.example.test \
             --set-string controlPlane.enrollmentToken=xtrom_dp_demo \
             --set controlPlane.agent=payments-agent --set-string controlPlane.policyVerifyKey=PEM \
@@ -191,23 +231,24 @@ jobs:
           echo "$OUT" | grep -q 'XTROM_CONTROL_PLANE_URL' || { echo "::error::control-plane URL env missing"; exit 1; }
           echo "$OUT" | grep -q 'XTROM_AGENT' || { echo "::error::XTROM_AGENT missing with a control plane"; exit 1; }
           # A connected gateway needs its agent and its gateway token (docs/design/GATEWAY-FLEET.md).
-          ! helm template xtrom "$CHART" $AUTH --set controlPlane.endpoint=https://cp.example \
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set controlPlane.endpoint=https://cp.example \
             --set-string controlPlane.enrollmentToken=xtrom_dp_demo >/dev/null 2>&1 \
             || { echo "::error::a control plane without controlPlane.agent must fail rendering"; exit 1; }
-          ! helm template xtrom "$CHART" $AUTH --set controlPlane.endpoint=https://cp.example \
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set controlPlane.endpoint=https://cp.example \
             --set controlPlane.agent=a --set-string controlPlane.policyVerifyKey=PEM >/dev/null 2>&1 \
             || { echo "::error::a control plane without an enrollment token must fail rendering"; exit 1; }
       - name: digest-pinned images render; unpinned/forged digests are refused
         run: |
+          read -r -a AUTH_ARGS <<<"$AUTH"
           CHART=xtrom-gateway/deploy/helm/xtrom-gateway
           D=sha256:$(printf '%064d' 0 | tr 0 a)
-          OUT=$(helm template xtrom "$CHART" $AUTH --set requireImageDigest=true --set detector.enabled=true \
-            --set image.digest=$D --set detector.image.digest=$D)
+          OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set requireImageDigest=true --set detector.enabled=true \
+            --set image.digest="$D" --set detector.image.digest="$D")
           [ "$(echo "$OUT" | grep -c "image: .*@$D")" = 2 ] || { echo "::error::both images must render by digest"; exit 1; }
           ! echo "$OUT" | grep -E 'image: [^@]+:[^@]+$' || { echo "::error::a tag-only image slipped through"; exit 1; }
-          ! helm template xtrom "$CHART" $AUTH --set requireImageDigest=true >/dev/null 2>&1 \
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set requireImageDigest=true >/dev/null 2>&1 \
             || { echo "::error::requireImageDigest=true must refuse an undigested image"; exit 1; }
-          ! helm template xtrom "$CHART" $AUTH --set image.digest=sha256:nothex >/dev/null 2>&1 \
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set image.digest=sha256:nothex >/dev/null 2>&1 \
             || { echo "::error::a malformed digest must fail rendering"; exit 1; }
 
 
@@ -217,6 +258,7 @@ jobs:
     defaults: { run: { working-directory: xtrom-gateway/deploy/terraform } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
       - run: tofu fmt -check -recursive
       - run: cd data_plane_customer_vpc && tofu init -backend=false && tofu test

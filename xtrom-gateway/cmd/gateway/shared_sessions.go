@@ -159,12 +159,6 @@ func (s *sharedSessions) record(sess string, e logEntry) {
 	s.replayLocked(st, key) // others appended since we last read: replay them and ours, in log order
 }
 
-func (s *sharedSessions) len() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ll.Len()
-}
-
 // firstSeenPins returns ToolIntegrity.firstSeen backed by the store. When the store can't answer, the tool is
 // pinned to a value no definition hashes to, so it stays quarantined (fail closed) until the store is back or
 // an operator approves it.

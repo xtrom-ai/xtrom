@@ -1,4 +1,5 @@
 """Tool-result inspection: golden parity oracle + adversarial bounds."""
+
 import json
 import os
 import time
@@ -33,6 +34,7 @@ def test_never_raises_on_hostile_objects():
     class Boom:
         def __str__(self):
             raise RuntimeError("no")
+
     r = inspect_result({"a": Boom(), "b": [1, 2.5, None, b"raw"]})
     assert "secret" not in r.flags
 
@@ -51,11 +53,11 @@ def test_deeply_nested_is_bounded():
 def test_adversarial_inputs_stay_linear():
     n = RESULT_SCAN_BUDGET
     hostile = [
-        "a" * n,                                  # email local-part backtracking
-        "postgres://" + "a" * n,                  # credential URL backtracking
-        "<system" * (n // 7),                     # pseudo-tag without a closing '>'
+        "a" * n,  # email local-part backtracking
+        "postgres://" + "a" * n,  # credential URL backtracking
+        "<system" * (n // 7),  # pseudo-tag without a closing '>'
         ("password" + " " * 8) * (n // 16),
-        "1 " * (n // 2),                          # card-number digit runs
+        "1 " * (n // 2),  # card-number digit runs
         "a@" * (n // 2),
     ]
     for h in hostile:

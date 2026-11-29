@@ -420,3 +420,34 @@ run "dns_firewall_refuses_inner_wildcards" {
   }
   expect_failures = [var.dns_firewall]
 }
+
+run "log_groups_are_encrypted_with_a_module_key_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_kms_key.logs) == 1 && aws_kms_key.logs[0].enable_key_rotation
+    error_message = "the module creates a rotating key for its logs when none is given"
+  }
+  assert {
+    condition     = [for c in data.aws_iam_policy_document.log_key.statement[1].condition : c.variable] == ["kms:EncryptionContext:aws:logs:arn"] && strcontains([for c in data.aws_iam_policy_document.log_key.statement[1].condition : c.values][0][0], ":log-group:/xtrom/")
+    error_message = "only CloudWatch Logs, for this module's log groups, may use the key"
+  }
+}
+
+run "a_customer_log_key_replaces_the_module_key" {
+  command = plan
+  variables {
+    log_kms_key_arn = "arn:aws:kms:eu-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+  assert {
+    condition     = length(aws_kms_key.logs) == 0 && aws_cloudwatch_log_group.gateway.kms_key_id == var.log_kms_key_arn
+    error_message = "the customer's key encrypts the logs and no module key is created"
+  }
+}
+
+run "the_log_key_must_be_a_key_arn" {
+  command = plan
+  variables {
+    log_kms_key_arn = "alias/logs"
+  }
+  expect_failures = [var.log_kms_key_arn]
+}

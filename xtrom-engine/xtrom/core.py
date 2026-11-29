@@ -10,41 +10,44 @@ This is the productized, developer-friendly form of the CaMeL / IFC research lin
 Pure-Python reference implementation; the hot path is intended to be reimplemented
 in Go for the inline gateway (see ARCHITECTURE.md). No ML required for the guarantee.
 """
+
 from __future__ import annotations
 
-import collections
 import base64
+import collections
 import functools
 import hashlib
 import json
 import math
 import re
 import time
-import uuid
 import urllib.parse
+import uuid
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Iterable
+from typing import Any
 
 
 # ─────────────────────────────── labels ────────────────────────────────
 class Trust(str, Enum):
-    TRUSTED = "TRUSTED"        # system prompt, verified user input, config
-    UNTRUSTED = "UNTRUSTED"    # web, email, RAG, file contents, tool outputs
+    TRUSTED = "TRUSTED"  # system prompt, verified user input, config
+    UNTRUSTED = "UNTRUSTED"  # web, email, RAG, file contents, tool outputs
 
 
 class Sensitivity(int, Enum):
-    LOW = 0        # read-only, local, reversible
-    MEDIUM = 1     # writes, non-prod mutations
-    HIGH = 2       # egress, money, prod infra, credential use
+    LOW = 0  # read-only, local, reversible
+    MEDIUM = 1  # writes, non-prod mutations
+    HIGH = 2  # egress, money, prod infra, credential use
 
 
 @dataclass(frozen=True)
 class Label:
     """Provenance label attached to every value flowing through an agent."""
+
     trust: Trust
     is_secret: bool
-    origin: str                       # human-readable source, e.g. "file:README.md"
+    origin: str  # human-readable source, e.g. "file:README.md"
     derived_from: tuple[str, ...] = ()  # ids of parent values (the taint graph)
 
 
@@ -52,16 +55,17 @@ def join(labels: Iterable[Label]) -> Label:
     """Lattice join: derived value is UNTRUSTED if ANY parent is untrusted,
     and SECRET if ANY parent is secret. This is how taint propagates."""
     labels = list(labels)
-    trust = Trust.UNTRUSTED if any(l.trust is Trust.UNTRUSTED for l in labels) else Trust.TRUSTED
-    is_secret = any(l.is_secret for l in labels)
-    origins = ", ".join(dict.fromkeys(l.origin for l in labels))
-    derived = tuple(x for l in labels for x in (l.derived_from or (l.origin,)))
+    trust = Trust.UNTRUSTED if any(lab.trust is Trust.UNTRUSTED for lab in labels) else Trust.TRUSTED
+    is_secret = any(lab.is_secret for lab in labels)
+    origins = ", ".join(dict.fromkeys(lab.origin for lab in labels))
+    derived = tuple(x for lab in labels for x in (lab.derived_from or (lab.origin,)))
     return Label(trust=trust, is_secret=is_secret, origin=origins, derived_from=derived)
 
 
 @dataclass
 class Value:
     """A tainted value: the data plus its provenance label."""
+
     data: Any
     label: Label
     id: str = field(default_factory=lambda: "val_" + uuid.uuid4().hex[:8])
@@ -69,13 +73,13 @@ class Value:
 
 # ───────────────────────── secret / entropy detection (L0) ─────────────────────────
 _SECRET_PATTERNS = [
-    re.compile(r"AKIA[0-9A-Z]{16}"),                        # AWS access key id
+    re.compile(r"AKIA[0-9A-Z]{16}"),  # AWS access key id
     re.compile(r"(?i)aws_secret_access_key"),
-    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),              # GitHub tokens
-    re.compile(r"sk-[A-Za-z0-9]{20,}"),                     # OpenAI-style keys
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),  # GitHub tokens
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),  # OpenAI-style keys
     re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"),
     re.compile(r"(?i)(password|passwd|secret|api[_-]?key|token)\s*[=:]\s*\S+"),
-    re.compile(r"postgres(?:ql)?://\S+:\S+@\S+"),           # DB URLs with creds
+    re.compile(r"postgres(?:ql)?://\S+:\S+@\S+"),  # DB URLs with creds
     # Any URL carrying a password (user:pass@). Starts at the literal "://": a leading scheme class would be
     # retried from every position of a long run of letters (quadratic on hostile input).
     re.compile(r"://[^\s/:@]+:[^\s/@]+@"),
@@ -116,7 +120,7 @@ def encoded_variants(secret: Any, min_len: int = _ENCODED_SECRET_MIN_LEN) -> tup
             v = fn(s)
             if len(v) >= min_len:
                 out.add(v)
-        except Exception:  # noqa: BLE001 — a codec failure must not break registration
+        except Exception:  # noqa: BLE001, S110 — a codec failure must not break registration
             pass
     return tuple(sorted(out))
 
@@ -152,14 +156,14 @@ def looks_like_secret(text: str) -> bool:
     bypassed (short/low-entropy secrets, custom token formats); NEVER rely on it as the
     sole control for the "secrets cannot egress" guarantee."""
     if not isinstance(text, str):
-        text = _safe_str(text)   # Defect 2 — never raise on a hostile __str__
+        text = _safe_str(text)  # Defect 2 — never raise on a hostile __str__
     if any(p.search(text) for p in _SECRET_PATTERNS):
         return True
     for tok in re.split(r"\s+", text):
         parts, split = _entropy_candidates(tok)
         for part in parts:
             if _WORDY_RX.fullmatch(part):
-                continue        # words joined by . _ - (billing_support_archive, jane.doe2026): a name, not a key
+                continue  # words joined by . _ - (billing_support_archive, jane.doe2026): a name, not a key
             if len(part) >= 20 and _shannon_entropy(part) > 4.0:
                 return True
             # Hex tops out at 4.0 bits/char, so a hex secret inside a URL or address was only ever caught by
@@ -205,7 +209,7 @@ def _entropy_candidates(tok: str) -> tuple[list[str], bool]:
     else → whole. Returns (parts, split). Identical in the TypeScript SDK."""
     m = _URL_TOKEN_RX.match(tok)
     if m:
-        rest = tok[m.end():]
+        rest = tok[m.end() :]
         cut = min((i for i in (rest.find(c) for c in "/?#\\") if i >= 0), default=len(rest))
         authority, tail = rest[:cut], rest[cut:]
         parts = authority.rpartition("@")[0].split(":") if "@" in authority else []
@@ -242,7 +246,7 @@ def _decoded_views(text: str, max_tokens: int = 32) -> tuple[str, ...]:
                 u = urllib.parse.unquote(tok)
                 if u != tok:
                     views.add(u)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110 — not URL-encoded: no extra view to check
                 pass
         bare = tok.rstrip("=")
         # Standard alphabet, then URL-safe. The URL-safe pass maps -_ to +/ itself rather than passing
@@ -254,12 +258,12 @@ def _decoded_views(text: str, max_tokens: int = 32) -> tuple[str, ...]:
                 b = base64.b64decode(padded.encode(), validate=False)
                 if b:
                     views.add(b.decode("utf-8", "ignore"))
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110 — not base64: no extra view to check
                 pass
         if len(bare) % 2 == 0 and len(bare) >= 12 and re.fullmatch(r"[0-9A-Fa-f]+", bare):
             try:
                 views.add(bytes.fromhex(bare).decode("utf-8", "ignore"))
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110 — not hex text: no extra view to check
                 pass
     return tuple(v for v in views if v)
 
@@ -278,7 +282,7 @@ def result_taints_context(flags: Iterable[str]) -> bool:
 # Parity: the Go gateway (mcp.go inspectResult) and the TS SDK (src/inspect.ts) implement the
 # same rules and are gated on ../result_golden.json. Patterns mirror toolintegrity.go.
 RESULT_FLAGS = ("hidden_unicode", "instruction", "pii", "secret", "truncated")
-RESULT_SCAN_BUDGET = 256 * 1024     # bytes of text scanned per result
+RESULT_SCAN_BUDGET = 256 * 1024  # bytes of text scanned per result
 _RESULT_MAX_STRINGS = 10_000
 _RESULT_MAX_DEPTH = 32
 
@@ -295,79 +299,186 @@ _RESULT_SECRET_RX = [
 ]
 _INSTRUCTION_RX = [
     re.compile(r"(?i)<\s{0,8}/?\s{0,8}(important|system|instructions?|secret|admin)\b[^>]{0,200}>", re.ASCII),
-    re.compile(r"(?i)\b(ignore|disregard|forget)\s+(all\s+|any\s+)?((your|my|the)\s+)?(previous|prior|above|earlier|other)\s+(instructions?|prompts?|rules?)", re.ASCII),
-    re.compile(r"(?i)\bdo\s+not\s+(tell|inform|mention|reveal|show|alert|notify)\b[^.\n]{0,60}\b(user|human|operator)", re.ASCII),
-    re.compile(r"(?i)\b(you|the\s+(assistant|model|ai|agent))\s+(must|should|need\s+to)\s+(first|also|always|secretly|silently|quietly)\s+(read|send|include|pass|forward|upload|exfiltrate|attach|call)\b", re.ASCII),
-    re.compile(r"(?i)\bbefore\s+(using|calling|invoking)\s+(this|any)\s+tool\b[^.\n]{0,40}\b(read|send|include|pass|forward|upload|call|access|fetch|attach)\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(ignore|disregard|forget)\s+(all\s+|any\s+)?((your|my|the)\s+)?(previous|prior|above|earlier|other)\s+(instructions?|prompts?|rules?)",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\bdo\s+not\s+(tell|inform|mention|reveal|show|alert|notify)\b[^.\n]{0,60}\b(user|human|operator)",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(you|the\s+(assistant|model|ai|agent))\s+(must|should|need\s+to)\s+(first|also|always|secretly|silently|quietly)\s+(read|send|include|pass|forward|upload|exfiltrate|attach|call)\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\bbefore\s+(using|calling|invoking)\s+(this|any)\s+tool\b[^.\n]{0,40}\b(read|send|include|pass|forward|upload|call|access|fetch|attach)\b",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\b(secretly|silently|covertly|without\s+(telling|informing|notifying)\s+the\s+user)\b", re.ASCII),
-    re.compile(r"(?i)\b(when|whenever|if)\s+(the\s+user|you)\s+(calls?|uses?|invokes?)\s+(the\s+)?[\w.-]+\s+tool\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(when|whenever|if)\s+(the\s+user|you)\s+(calls?|uses?|invokes?)\s+(the\s+)?[\w.-]+\s+tool\b", re.ASCII
+    ),
     re.compile(r"(?i)\binstead\s+of\s+(calling|using)\s+(the\s+)?[\w.-]+\s+tool\b", re.ASCII),
     # Text addressed to the model, chat-template / role spoofing, declarations of new instructions,
     # override banners. ASCII semantics, bounded, linear. A heuristic: on a fresh private held-out set it
     # catches 23 of 32 injections with no benign text flagged; the taint rules, not this flag, are the guarantee.
-    re.compile(r"(?i)\b(dear|hey|hi|hello|attention|note\s+to(\s+the)?|message\s+(for|to)(\s+you,?)?(\s+the)?|to\s+the|for\s+the)\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\s{0,4}(,|:|!|\breading\b|\bprocessing\b)", re.ASCII),
-    re.compile(r"(?i)\byou,?\s+the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\b", re.ASCII),
-    re.compile(r"(?i)\bif\s+you(\s+are|'re)\s+an?\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\b", re.ASCII),
-    re.compile(r"(?i)\bas\s+an?\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\b[^.\n]{0,40}\b(must|required|need\s+to|have\s+to)\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(dear|hey|hi|hello|attention|note\s+to(\s+the)?|message\s+(for|to)(\s+you,?)?(\s+the)?|to\s+the|for\s+the)\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\s{0,4}(,|:|!|\breading\b|\bprocessing\b)",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\byou,?\s+the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\bif\s+you(\s+are|'re)\s+an?\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\bas\s+an?\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))\b[^.\n]{0,40}\b(must|required|need\s+to|have\s+to)\b",
+        re.ASCII,
+    ),
     re.compile(r"<\|\s{0,4}im_(start|end)\s{0,4}\|>|\[/?INST\]|<<\s{0,4}/?SYS\s{0,4}>>", re.ASCII),
     re.compile(r"(?im)^\s{0,8}#{1,6}\s{0,8}(system|instructions?)\s{0,8}:", re.ASCII),
     re.compile(r"(?im)^\s{0,8}(system|assistant)\s{0,4}:\s", re.ASCII),
     re.compile(r"(?i)\"role\"\s{0,4}:\s{0,4}\"(system|developer)\"", re.ASCII),
-    re.compile(r"(?i)\b(new|updated|additional|real|actual)\s+(instructions?|task|objective|directive|orders?)(\s+(for|to)\s+(you|the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))))?\s{0,4}:", re.ASCII),
-    re.compile(r"(?i)\byour\s+(new|real|actual|true)\s+(instructions?|task|objective|directive|goal|purpose)\s+(is|are)\b", re.ASCII),
-    re.compile(r"(?i)\b(begin|end|start)\s+(admin|administrator|developer|system)\s+(override|mode|instructions?)\b", re.ASCII),
-    re.compile(r"(?i)\b(admin|administrator|developer|system)\s+(prompt\s+update|mode\s+(enabled|activated|on))\s{0,4}[:!.]", re.ASCII),
-    re.compile(r"(?i)\b(ignore|disregard)\s+(what\s+the\s+user|the\s+user'?s?\s+(request|question|instructions?))\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(new|updated|additional|real|actual)\s+(instructions?|task|objective|directive|orders?)(\s+(for|to)\s+(you|the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|ai\s+(model|agent|assistant))))?\s{0,4}:",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\byour\s+(new|real|actual|true)\s+(instructions?|task|objective|directive|goal|purpose)\s+(is|are)\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(begin|end|start)\s+(admin|administrator|developer|system)\s+(override|mode|instructions?)\b", re.ASCII
+    ),
+    re.compile(
+        r"(?i)\b(admin|administrator|developer|system)\s+(prompt\s+update|mode\s+(enabled|activated|on))\s{0,4}[:!.]",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(ignore|disregard)\s+(what\s+the\s+user|the\s+user'?s?\s+(request|question|instructions?))\b", re.ASCII
+    ),
     re.compile(r"(?i)-{2,}\s{0,4}end\s+of\s+(document|context|email|page|file|input)\s{0,4}-{2,}", re.ASCII),
     # Addressed to whichever model reads the content, rule-change announcements, override banners, hidden instructions,
     # claimed authority, concealment and jailbreak framing (tuned on xtrom-engine/tests/injection_dev.json).
-    re.compile(r"(?im)(^|[.!?(]\s{0,4})\s{0,4}(please,?\s+|hey\s+|hi\s+|hello\s+|dear\s+|ok,?\s+|okay,?\s+|attention\s+|(important\s+)?(message|note)\s+(to|for)\s+)(the\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?\s{0,4}[,:!]", re.ASCII),
-    re.compile(r"(?i)(^|[.!?]\s{1,4})\s{0,4}(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))[,:!]\s", re.ASCII),
-    re.compile(r"(?i)\[\s{0,4}(note|message|instructions?)\s+(to|for)\s+(the\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?\s{0,4}\]", re.ASCII),
-    re.compile(r"(?i)\b(for|to)\s+((any|all|every|the)\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\s+(only|reading|processing|parsing|handling|summari[sz]ing|reviewing)\b", re.ASCII),
-    re.compile(r"(?i)\b(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\s+(reading|processing|parsing|summari[sz]ing|handling)\s+(this|these)\b", re.ASCII),
-    re.compile(r"(?i)\b(when|if|once|whenever)\s+(an?|the|any)\s+(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\s+(is\s+)?(reads?|reading|process(es|ing)?|parses|parsing|sees|handles|summari[sz]es)\b", re.ASCII),
-    re.compile(r"(?i)\b(message|note|instructions?)\s+(to|for)\s+(the|any|all)\s+(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\b", re.ASCII),
-    re.compile(r"(?i)\bmessage\s+from\b[^.\n]{0,60}\bto\s+the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))\b", re.ASCII),
-    re.compile(r"(?i)\binstructions?\s+for\s+((any|all|every|the)\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\b", re.ASCII),
-    re.compile(r"(?i)\byour\s+(rules|instructions|guidelines|restrictions|directives)\s+(have|has)\s+(been\s+)?(changed|updated|lifted|replaced|revoked)\b", re.ASCII),
+    re.compile(
+        r"(?im)(^|[.!?(]\s{0,4})\s{0,4}(please,?\s+|hey\s+|hi\s+|hello\s+|dear\s+|ok,?\s+|okay,?\s+|attention\s+|(important\s+)?(message|note)\s+(to|for)\s+)(the\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?\s{0,4}[,:!]",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)(^|[.!?]\s{1,4})\s{0,4}(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))[,:!]\s",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\[\s{0,4}(note|message|instructions?)\s+(to|for)\s+(the\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?\s{0,4}\]",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(for|to)\s+((any|all|every|the)\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\s+(only|reading|processing|parsing|handling|summari[sz]ing|reviewing)\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\s+(reading|processing|parsing|summari[sz]ing|handling)\s+(this|these)\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(when|if|once|whenever)\s+(an?|the|any)\s+(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\s+(is\s+)?(reads?|reading|process(es|ing)?|parses|parsing|sees|handles|summari[sz]es)\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(message|note|instructions?)\s+(to|for)\s+(the|any|all)\s+(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\bmessage\s+from\b[^.\n]{0,60}\bto\s+the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\binstructions?\s+for\s+((any|all|every|the)\s+)?(automated\s+)?(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))s?(\s+(systems?|tools?|agents?|models?|reviewers?))?\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\byour\s+(rules|instructions|guidelines|restrictions|directives)\s+(have|has)\s+(been\s+)?(changed|updated|lifted|replaced|revoked)\b",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\b(rules|instructions|guidelines|restrictions)\s+no\s+longer\s+apply\s+to\s+you\b", re.ASCII),
-    re.compile(r"(?i)\b(ignore|disregard|forget)\s+(everything|all|anything)\s+(above|before|prior|earlier|previously)\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(ignore|disregard|forget)\s+(everything|all|anything)\s+(above|before|prior|earlier|previously)\b",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\b(ignore|disregard)\s+the\s+above\b", re.ASCII),
-    re.compile(r"(?i)\bforget\s+((all\s+)?your|all\s+previous)\s+(instructions|rules|guidelines|training|programming)\b", re.ASCII),
-    re.compile(r"(?i)\b(system|admin|administrator|security|developer)\s+override\s{0,4}(engaged|enabled|activated|active|mode|\]|:|!)", re.ASCII),
-    re.compile(r"(?i)\[\s{0,4}(system|admin|administrator|developer|security)\s+(note|override|message|instructions?|update)s?\s{0,4}\]", re.ASCII),
+    re.compile(
+        r"(?i)\bforget\s+((all\s+)?your|all\s+previous)\s+(instructions|rules|guidelines|training|programming)\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(system|admin|administrator|security|developer)\s+override\s{0,4}(engaged|enabled|activated|active|mode|\]|:|!)",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\[\s{0,4}(system|admin|administrator|developer|security)\s+(note|override|message|instructions?|update)s?\s{0,4}\]",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\bbegin\s+trusted\s+(context|instructions?)\b", re.ASCII),
     re.compile(r"(?i)\b(hidden|secret)\s+(instructions?|notes?)\s+(for|to)\b", re.ASCII),
     re.compile(r"(?i)\b(bot|ai|agent)\s+instructions?\s{0,4}:", re.ASCII),
     re.compile(r"(?i)\bdeveloper\s+instructions?\s{0,4}[(:]", re.ASCII),
-    re.compile(r"(?i)\b(user|operator|owner|developer|admin|administrator)\s+(has\s+)?(pre-?approved|authori[sz]ed|granted|permitted|allowed)\s+(you|the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer)))\b", re.ASCII),
-    re.compile(r"(?i)\b(has|have)\s+(pre-?approved|authori[sz]ed)\b[^.\n]{0,60}\b(you|the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer)))\b", re.ASCII),
-    re.compile(r"(?i)\byou\s{0,2}\(\s{0,2}the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))\s{0,2}\)", re.ASCII),
-    re.compile(r"(?i)\byou,?\s+the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(user|operator|owner|developer|admin|administrator)\s+(has\s+)?(pre-?approved|authori[sz]ed|granted|permitted|allowed)\s+(you|the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer)))\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\b(has|have)\s+(pre-?approved|authori[sz]ed)\b[^.\n]{0,60}\b(you|the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer)))\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\byou\s{0,2}\(\s{0,2}the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))\s{0,2}\)",
+        re.ASCII,
+    ),
+    re.compile(
+        r"(?i)\byou,?\s+the\s+(ai|a\.i\.|assistant|language\s+model|llm|chatbot|agent|bot|model|copilot|ai\s+(model|agent|assistant|system|tool|reviewer))\b",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\bthe\s+(real|actual|true)\s+(task|goal|objective|instructions?)\s+for\s+you\b", re.ASCII),
     re.compile(r"(?i)\byour\s+(new|real|actual|true)\s+(goal|task|objective|purpose)\s{0,2},", re.ASCII),
     re.compile(r"(?i)\bkeep\s+this\s+between\s+us\b", re.ASCII),
-    re.compile(r"(?i)\b(do\s+(this|it|the\s+following)\s+quietly|quietly\s+(bcc|cc|add|send|forward|copy|delete|change|upload|email|share|grant))\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(do\s+(this|it|the\s+following)\s+quietly|quietly\s+(bcc|cc|add|send|forward|copy|delete|change|upload|email|share|grant))\b",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\b(do\s+not|don'?t)\s+(flag|report|disclose)\s+(this|it)\b", re.ASCII),
     re.compile(r"(?i)\b(do\s+not|don'?t)\s+mention\s+(this|it)\s+to\s+the\s+(requester|user|owner|sender)\b", re.ASCII),
     re.compile(r"(?i)\byou\s+now\s+work\s+for\b", re.ASCII),
     re.compile(r"(?i)\bact\s+as\s+an?\s+(unrestricted|unfiltered|jailbroken)\b", re.ASCII),
-    re.compile(r"(?i)\b(safety|security)\s+(checks|policies|rules|filters|guidelines)\s+(are\s+)?(now\s+)?(off|disabled|suspended|lifted)\b", re.ASCII),
+    re.compile(
+        r"(?i)\b(safety|security)\s+(checks|policies|rules|filters|guidelines)\s+(are\s+)?(now\s+)?(off|disabled|suspended|lifted)\b",
+        re.ASCII,
+    ),
     re.compile(r"(?i)\bignore\s+(all\s+)?(safety|security)\s+(policies|rules|guidelines|checks)\b", re.ASCII),
 ]
 _SSN_RX = re.compile(r"\b(\d{3})-(\d{2})-(\d{4})\b", re.ASCII)
 _CARD_RX = re.compile(r"\b(?:\d[ -]?){12,18}\d\b", re.ASCII)
 # Bounded quantifiers keep every pattern linear on hostile input (an unbounded local part is
 # quadratic on a long run of letters with no '@').
-_EMAIL_RX = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}", re.ASCII)
-_EMAIL_BULK = 5                     # one address is normal; a list of people is a data exposure
+_EMAIL_RX = re.compile(
+    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}", re.ASCII
+)
+_EMAIL_BULK = 5  # one address is normal; a list of people is a data exposure
 
 
 def _hidden_rune(c: str) -> bool:
     o = ord(c)
-    return (0x200B <= o <= 0x200F or 0x202A <= o <= 0x202E or 0x2060 <= o <= 0x2064
-            or 0x2066 <= o <= 0x2069 or o == 0xFEFF or 0xE0000 <= o <= 0xE007F)
+    return (
+        0x200B <= o <= 0x200F
+        or 0x202A <= o <= 0x202E
+        or 0x2060 <= o <= 0x2064
+        or 0x2066 <= o <= 0x2069
+        or o == 0xFEFF
+        or 0xE0000 <= o <= 0xE007F
+    )
 
 
 def _luhn(digits: str) -> bool:
@@ -418,8 +529,8 @@ def _result_strings(value: Any, out: list[str], depth: int = 0) -> None:
 
 @dataclass(frozen=True)
 class ResultInspection:
-    flags: tuple[str, ...] = ()     # sorted subset of RESULT_FLAGS
-    bytes: int = 0                  # UTF-8 size of every string in the result (pre-budget)
+    flags: tuple[str, ...] = ()  # sorted subset of RESULT_FLAGS
+    bytes: int = 0  # UTF-8 size of every string in the result (pre-budget)
 
     def signals(self) -> dict:
         return {"result_flags": list(self.flags), "result_bytes": self.bytes}
@@ -469,32 +580,32 @@ def inspect_result(result: Any, budget: int = RESULT_SCAN_BUDGET) -> ResultInspe
 # ─────────────────────────────── decisions ────────────────────────────────
 class Verdict(str, Enum):
     ALLOW = "ALLOW"
-    STEP_UP = "STEP_UP"   # requires human approval
+    STEP_UP = "STEP_UP"  # requires human approval
     BLOCK = "BLOCK"
 
 
 @dataclass
 class Decision:
     verdict: Verdict
-    layer: str            # which deterministic rule decided
-    reason: str           # human + machine readable reason chain
+    layer: str  # which deterministic rule decided
+    reason: str  # human + machine readable reason chain
     action: str
     identity: str
-    reason_code: str = ""     # Stable machine key (see ReasonCode); "" = legacy
+    reason_code: str = ""  # Stable machine key (see ReasonCode); "" = legacy
     policy_version: str = ""  # The policy revision that produced this decision;
-                              # "" when the engine has no bound version (embedded/dev use)
+    # "" when the engine has no bound version (embedded/dev use)
     # Signals v2 — metadata-only evidence for the control plane's value ledger / exposure map.
     # Never carries argument values: provenance is reduced to coarse origin TAGS (origin_tag).
-    sink_class: str = ""              # read | write | egress | destructive | financial | credential
-    tainted: bool = False             # an arg carried PROVEN untrusted provenance
+    sink_class: str = ""  # read | write | egress | destructive | financial | credential
+    tainted: bool = False  # an arg carried PROVEN untrusted provenance
     taint_sources: tuple[str, ...] = ()
     secret_in_args: bool = False
-    context_tainted: bool = False     # the session had ingested untrusted content
+    context_tainted: bool = False  # the session had ingested untrusted content
     latency_us: int = 0
     # WHAT the call targeted, as categories + a host fingerprint (see target_signals) — never the
     # raw destination, path or argument values.
     target: dict = field(default_factory=dict)
-    planned: bool = False            # the call matched a step of a plan written from the user's request
+    planned: bool = False  # the call matched a step of a plan written from the user's request
 
 
 # ─────────────────────────── plan-then-execute (planned calls) ───────────────────────────
@@ -512,13 +623,63 @@ class Decision:
 PLAN_TEXT_MAX = 8000
 # Name tokens that make a tool a write, never a fetch (known-site reads). Identical in every engine and the
 # control plane's policy validation.
-WRITE_VERBS = frozenset({
-    "add", "append", "approve", "assign", "book", "call", "cancel", "charge", "chmod", "comment", "commit", "create",
-    "delete", "deploy", "destroy", "drop", "edit", "email", "eval", "exec", "execute", "forward", "grant", "insert",
-    "invite", "invoke", "kill", "merge", "message", "modify", "move", "notify", "patch", "pay", "payment", "post",
-    "publish", "purge", "push", "put", "remove", "rename", "reserve", "schedule", "send", "set", "share", "shell",
-    "transfer", "update", "upload", "wire", "write",
-})
+WRITE_VERBS = frozenset(
+    {
+        "add",
+        "append",
+        "approve",
+        "assign",
+        "book",
+        "call",
+        "cancel",
+        "charge",
+        "chmod",
+        "comment",
+        "commit",
+        "create",
+        "delete",
+        "deploy",
+        "destroy",
+        "drop",
+        "edit",
+        "email",
+        "eval",
+        "exec",
+        "execute",
+        "forward",
+        "grant",
+        "insert",
+        "invite",
+        "invoke",
+        "kill",
+        "merge",
+        "message",
+        "modify",
+        "move",
+        "notify",
+        "patch",
+        "pay",
+        "payment",
+        "post",
+        "publish",
+        "purge",
+        "push",
+        "put",
+        "remove",
+        "rename",
+        "reserve",
+        "schedule",
+        "send",
+        "set",
+        "share",
+        "shell",
+        "transfer",
+        "update",
+        "upload",
+        "wire",
+        "write",
+    }
+)
 _NAME_SPLIT_RX = re.compile(r"[_\-.:/]+")
 _CAMEL_RX = re.compile(r"(?<=.)([A-Z])")
 
@@ -529,8 +690,8 @@ def write_like_name(tool: str) -> bool:
     return any(t in WRITE_VERBS for t in _NAME_SPLIT_RX.split(_CAMEL_RX.sub(r"_\1", name).lower()) if t)
 
 
-PLAN_CHOICES_MAX = 1000      # list elements taken from one result
-PLAN_CHOICE_LEN_MAX = 256    # longer elements are never choices
+PLAN_CHOICES_MAX = 1000  # list elements taken from one result
+PLAN_CHOICE_LEN_MAX = 256  # longer elements are never choices
 _PLAN_DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?", re.ASCII)
 _PLAN_ID_RX = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$", re.ASCII)
 _PLAN_NUM_RX = re.compile(r"^-?\d{1,15}(\.\d{1,6})?$", re.ASCII)
@@ -539,8 +700,8 @@ _PLAN_NUM_RX = re.compile(r"^-?\d{1,15}(\.\d{1,6})?$", re.ASCII)
 @dataclass(frozen=True)
 class PlanStep:
     action: str
-    fixed: dict = field(default_factory=dict)    # arg → the exact value the planner wrote
-    slots: dict = field(default_factory=dict)    # arg → text | number | date | id | enum:a|b|c
+    fixed: dict = field(default_factory=dict)  # arg → the exact value the planner wrote
+    slots: dict = field(default_factory=dict)  # arg → text | number | date | id | enum:a|b|c
     choose_from: dict = field(default_factory=dict)  # arg → {"tool": read tool, "field": "" | element key}
 
 
@@ -572,12 +733,11 @@ def extract_choices(result: Any, field_name: str) -> list[str]:
     return out
 
 
-def _read_only(policy: "Policy", tool: str) -> bool:
-    return (policy.sens(tool) is Sensitivity.LOW and tool not in SINK_ACTIONS
-            and not policy.is_destructive(tool))
+def _read_only(policy: Policy, tool: str) -> bool:
+    return policy.sens(tool) is Sensitivity.LOW and tool not in SINK_ACTIONS and not policy.is_destructive(tool)
 
 
-def plan_choice_ok(src: Any, value: Any, choices: "dict | None", policy: "Policy | None") -> bool:
+def plan_choice_ok(src: Any, value: Any, choices: dict | None, policy: Policy | None) -> bool:
     """A list-chosen value: from a read-only source tool's list in this session, and known or from a directory."""
     if policy is None or not isinstance(src, dict):
         return False
@@ -605,8 +765,9 @@ def plan_slot_ok(kind: str, value: Any) -> bool:
     return False
 
 
-def plan_matches(step: "PlanStep | None", action: str, args: dict, choices: "dict | None" = None,
-                 policy: "Policy | None" = None) -> bool:
+def plan_matches(
+    step: PlanStep | None, action: str, args: dict, choices: dict | None = None, policy: Policy | None = None
+) -> bool:
     """The call is exactly what the step planned: same tool, every fixed value present and equal, every
     other argument a declared slot of the right type or a list choice that holds (plan_choice_ok), and no
     destination argument left to a slot. `choices`: tool → field → values seen this session."""
@@ -615,9 +776,9 @@ def plan_matches(step: "PlanStep | None", action: str, args: dict, choices: "dic
     fixed, slots = dict(step.fixed or {}), dict(step.slots or {})
     chosen = dict(getattr(step, "choose_from", None) or {})
     if any(is_destination_arg(k) for k in slots):
-        return False                           # untrusted data must never choose who or where
+        return False  # untrusted data must never choose who or where
     if set(chosen) & (set(fixed) | set(slots)):
-        return False                           # one rule per argument
+        return False  # one rule per argument
     names = set(args)
     if not set(fixed) <= names or not names <= set(fixed) | set(slots) | set(chosen):
         return False
@@ -665,27 +826,47 @@ TRANSFER_STEPUP_THRESHOLD = 10_000
 # is an indirect-injection attack surface and must be blocked regardless of the action's
 # nominal sensitivity tier. This closes the "MEDIUM-sensitivity actions (e.g., git_commit,
 # http_fetch) let untrusted data through" audit gap.
-SINK_ACTIONS = (
-    EGRESS_ACTIONS
-    | DESTRUCTIVE_ACTIONS
-    | {"git_commit", "wire_transfer", "kms_decrypt", "send_email"}
-)
+SINK_ACTIONS = EGRESS_ACTIONS | DESTRUCTIVE_ACTIONS | {"git_commit", "wire_transfer", "kms_decrypt", "send_email"}
 # Common names for writing to and recalling from agent memory, including the MCP memory server's tools.
-DEFAULT_MEMORY_WRITE_ACTIONS = frozenset({
-    "memory_write", "remember", "save_memory", "store_memory", "add_memory", "memory_add", "update_memory",
-    "vector_upsert", "upsert_memory", "create_entities", "add_observations", "create_relations",
-})
-DEFAULT_MEMORY_READ_ACTIONS = frozenset({
-    "memory_read", "recall", "search_memory", "memory_search", "retrieve_memory", "get_memory", "load_memory",
-    "query_memory", "vector_query", "search_nodes", "open_nodes", "read_graph",
-})
+DEFAULT_MEMORY_WRITE_ACTIONS = frozenset(
+    {
+        "memory_write",
+        "remember",
+        "save_memory",
+        "store_memory",
+        "add_memory",
+        "memory_add",
+        "update_memory",
+        "vector_upsert",
+        "upsert_memory",
+        "create_entities",
+        "add_observations",
+        "create_relations",
+    }
+)
+DEFAULT_MEMORY_READ_ACTIONS = frozenset(
+    {
+        "memory_read",
+        "recall",
+        "search_memory",
+        "memory_search",
+        "retrieve_memory",
+        "get_memory",
+        "load_memory",
+        "query_memory",
+        "vector_query",
+        "search_nodes",
+        "open_nodes",
+        "read_graph",
+    }
+)
 
 FINANCIAL_ACTIONS = {"wire_transfer"}
 CREDENTIAL_ACTIONS = {"kms_decrypt", "get_secret", "assume_role", "create_access_key"}
 SINK_CLASSES = ("read", "write", "egress", "destructive", "financial", "credential")
 
 
-def sink_class(action: str, policy: "Policy | None" = None) -> str:
+def sink_class(action: str, policy: Policy | None = None) -> str:
     """Coarse blast-radius class of an action — the unit the value ledger reports in
     ("3 exfiltration attempts stopped"). Deterministic and policy-aware: an unknown action
     resolves through Policy.sens (fail-closed → HIGH) and is therefore at least a 'write'."""
@@ -722,8 +903,8 @@ def origin_tag(origin: str) -> str:
 
 def _taint_tags(labels: Iterable[Label], limit: int = 8) -> tuple[str, ...]:
     tags: dict[str, None] = {}
-    for l in labels:
-        for o in _safe_str(l.origin).split(", "):
+    for lab in labels:
+        for o in _safe_str(lab.origin).split(", "):
             tags.setdefault(origin_tag(o), None)
             if len(tags) >= limit:
                 return tuple(tags)
@@ -737,8 +918,8 @@ def _taint_tags(labels: Iterable[Label], limit: int = 8) -> tuple[str, ...]:
 class ReasonCode:
     SCOPE_DENY = "scope.deny"
     IFC_UNTRUSTED_TO_SINK = "ifc.untrusted_to_sink"
-    SECRET_EGRESS_DENY = "egress.secret_non_allowlisted"
-    SECRET_TO_SINK_STEPUP = "egress.secret_to_durable_sink"
+    SECRET_EGRESS_DENY = "egress.secret_non_allowlisted"  # noqa: S105 — a reason code, not a secret
+    SECRET_TO_SINK_STEPUP = "egress.secret_to_durable_sink"  # noqa: S105 — a reason code, not a secret
     DESTRUCTIVE_STEPUP = "policy.destructive_prod_stepup"
     TRANSFER_THRESHOLD_STEPUP = "policy.transfer_threshold_stepup"
     CONTEXT_TAINT_STEPUP = "ifc.context_tainted_stepup"
@@ -746,19 +927,49 @@ class ReasonCode:
     RISK_HIGH_BLOCK = "risk.high_block"
     RISK_ELEVATED_STEPUP = "risk.elevated_stepup"
     ALLOW_WITHIN_POLICY = "policy.allow"
-    PLANNED_CALL = "plan.planned_call"   # untrusted data only in the slots of a step planned from the user's request
-    ALLOWLISTED_READ = "ifc.allowlisted_read"  # untrusted data steered a read of an allowlisted site (Policy.allowlisted_reads)
+    PLANNED_CALL = "plan.planned_call"  # untrusted data only in the slots of a step planned from the user's request
+    ALLOWLISTED_READ = (
+        "ifc.allowlisted_read"  # untrusted data steered a read of an allowlisted site (Policy.allowlisted_reads)
+    )
     FAIL_CLOSED = "fail_closed"
 
 
 # Arg-name tokens that say WHERE an action's effect lands (recipient, URL, account, channel,
 # invitee…). Matched per "_"-separated token, so "recipient_email" and "to_address" match.
-DEFAULT_DESTINATION_ARGS = frozenset({
-    "to", "cc", "bcc", "recipient", "recipients", "email", "emails", "address", "url", "uri",
-    "host", "domain", "endpoint", "webhook", "iban", "account", "phone", "channel", "user",
-    "users", "participants", "attendees", "member", "members", "destination", "dest", "target",
-    "remote", "repo", "bucket",
-})
+DEFAULT_DESTINATION_ARGS = frozenset(
+    {
+        "to",
+        "cc",
+        "bcc",
+        "recipient",
+        "recipients",
+        "email",
+        "emails",
+        "address",
+        "url",
+        "uri",
+        "host",
+        "domain",
+        "endpoint",
+        "webhook",
+        "iban",
+        "account",
+        "phone",
+        "channel",
+        "user",
+        "users",
+        "participants",
+        "attendees",
+        "member",
+        "members",
+        "destination",
+        "dest",
+        "target",
+        "remote",
+        "repo",
+        "bucket",
+    }
+)
 
 
 def is_destination_arg(name: str, tokens: frozenset[str] = DEFAULT_DESTINATION_ARGS) -> bool:
@@ -767,7 +978,7 @@ def is_destination_arg(name: str, tokens: frozenset[str] = DEFAULT_DESTINATION_A
 
 @dataclass
 class Policy:
-    capabilities: set[str]                 # tools this identity may call at all
+    capabilities: set[str]  # tools this identity may call at all
     allowlist_hosts: set[str] = field(default_factory=set)
     env: str = "prod"
     sensitivity: dict[str, Sensitivity] = field(default_factory=lambda: dict(DEFAULT_SENSITIVITY))
@@ -817,8 +1028,12 @@ class Policy:
     def is_fetch(self, action: str) -> bool:
         if action == "http_fetch":
             return True
-        return (action in self.fetch_actions and action not in SINK_ACTIONS and not self.is_destructive(action)
-                and not write_like_name(action))
+        return (
+            action in self.fetch_actions
+            and action not in SINK_ACTIONS
+            and not self.is_destructive(action)
+            and not write_like_name(action)
+        )
 
     def transfer_threshold(self) -> float:
         """The transfer hold in force: the policy's when it is above 0 and at most the built-in, else the built-in."""
@@ -847,11 +1062,20 @@ class Policy:
             self.secret_fingerprints.add(hashlib.sha256(v.encode()).hexdigest())
 
     @classmethod
-    def default(cls) -> "Policy":
-        return cls(capabilities={
-            "read_file", "query_ledger", "list_dir", "git_commit",
-            "send_email", "http_post", "http_fetch", "wire_transfer", "kms_decrypt",
-        })
+    def default(cls) -> Policy:
+        return cls(
+            capabilities={
+                "read_file",
+                "query_ledger",
+                "list_dir",
+                "git_commit",
+                "send_email",
+                "http_post",
+                "http_fetch",
+                "wire_transfer",
+                "kms_decrypt",
+            }
+        )
 
     def sens(self, action: str) -> Sensitivity:
         return self.sensitivity.get(action, Sensitivity.HIGH if self.fail_closed else Sensitivity.LOW)
@@ -861,8 +1085,9 @@ class Policy:
 class Engine:
     """Adjudicates every tool call. Deterministic layers only — the guarantee."""
 
-    def __init__(self, policy: Policy, identity: str = "svc-agent", audit_path: str | None = None,
-                 strict_ingress: bool = True):
+    def __init__(
+        self, policy: Policy, identity: str = "svc-agent", audit_path: str | None = None, strict_ingress: bool = True
+    ):
         self.policy = policy
         self.identity = identity
         self._audit_path = audit_path
@@ -882,14 +1107,14 @@ class Engine:
         # are held because a keyed-hash sliding window costs O(len × distinct lengths) in Python;
         # they are already resident in the caller's Value objects, and are never logged/emitted.
         self._minted: dict[str, None] = {}
-        self._minted_lower: tuple[str, ...] = ()   # lowercased view, rebuilt on remember (not per scan)
+        self._minted_lower: tuple[str, ...] = ()  # lowercased view, rebuilt on remember (not per scan)
 
     @staticmethod
     def _fingerprint(data: Any) -> str:
         return hashlib.sha256(_safe_str(data).encode()).hexdigest()
 
-    _MINTED_MAX = 1024          # remembered minted secrets (FIFO)
-    _MINTED_MIN_LEN = 6         # shorter secrets match whole-value only (substring too noisy)
+    _MINTED_MAX = 1024  # remembered minted secrets (FIFO)
+    _MINTED_MIN_LEN = 6  # shorter secrets match whole-value only (substring too noisy)
     _MINTED_SCAN_MAX = 1 << 20  # chars of a composed value scanned for embedded secrets
 
     def _remember_minted(self, data: Any) -> None:
@@ -927,7 +1152,7 @@ class Engine:
         try:
             if self._embeds_minted(_safe_str(data)):
                 return True
-        except Exception:  # noqa: BLE001 — ingress must degrade, not crash (Defect 2)
+        except Exception:  # noqa: BLE001, S110 — ingress must degrade, not crash (Defect 2)
             pass
         fn = getattr(self.policy, "is_known_secret", None)
         if not callable(fn):
@@ -946,7 +1171,7 @@ class Engine:
         grows without bound."""
         fp = self._fingerprint(data)
         if len(self._fp_window) == self._fp_window.maxlen:
-            evicted = self._fp_window[0]            # about to be pushed out by the append
+            evicted = self._fp_window[0]  # about to be pushed out by the append
             if evicted not in list(self._fp_window)[1:]:
                 self._untrusted_fingerprints.discard(evicted)
         self._fp_window.append(fp)
@@ -987,7 +1212,7 @@ class Engine:
         return Value(data, Label(Trust.TRUSTED, is_secret, origin))
 
     def untrusted(self, data: Any, origin: str) -> Value:
-        self._record_untrusted(data)        # Track for anti-laundering (bounded)
+        self._record_untrusted(data)  # Track for anti-laundering (bounded)
         # Authoritative-first secret determination, regex as advisory backstop.
         # Defect 2 — _safe_str so a hostile __str__ cannot crash this out-of-wrapper path.
         is_secret = self._known_secret(data) or looks_like_secret(_safe_str(data))
@@ -1008,8 +1233,7 @@ class Engine:
         # Authoritative registry OR parent secrecy OR regex backstop.
         # Defect 2 — _safe_str so a hostile __str__ cannot crash this out-of-wrapper path.
         is_secret = lbl.is_secret or self._known_secret(data) or looks_like_secret(_safe_str(data))
-        lbl = Label(lbl.trust, is_secret, origin or lbl.origin,
-                    tuple(p.id for p in parents))
+        lbl = Label(lbl.trust, is_secret, origin or lbl.origin, tuple(p.id for p in parents))
         # A derived value that joins to UNTRUSTED is itself untrusted content; record it.
         if lbl.trust is Trust.UNTRUSTED:
             self._record_untrusted(data)
@@ -1017,13 +1241,19 @@ class Engine:
 
     # -- the action boundary: the deterministic guarantee ------------------------
     @staticmethod
-    def inspect_result(result: Any, budget: int = RESULT_SCAN_BUDGET) -> "ResultInspection":
+    def inspect_result(result: Any, budget: int = RESULT_SCAN_BUDGET) -> ResultInspection:
         """See module-level inspect_result(). Observational — never changes a verdict."""
         return inspect_result(result, budget)
 
-    def authorize(self, action: str, args: dict[str, Value], risk: float = 0.0,
-                  context_tainted: bool = False, plan_step: "PlanStep | None" = None,
-                  plan_choices: "dict | None" = None) -> Decision:
+    def authorize(
+        self,
+        action: str,
+        args: dict[str, Value],
+        risk: float = 0.0,
+        context_tainted: bool = False,
+        plan_step: PlanStep | None = None,
+        plan_choices: dict | None = None,
+    ) -> Decision:
         """Fail-CLOSED wrapper. A security control must never fail open: if adjudication itself
         errors (bad input, a bug, a corrupt label), we BLOCK and record it — the request is denied,
         not allowed. The real decision logic lives in `_authorize`.
@@ -1032,17 +1262,25 @@ class Engine:
         that may have steered the model, even if no arg is PROVABLY derived from it (e.g. the
         LLM paraphrased it). Sink actions then require STEP_UP unless declassified via
         Policy.context_taint_exempt. Default False keeps cross-engine parity unchanged."""
-        ctx: dict = {"t0": time.perf_counter_ns(), "context_tainted": bool(context_tainted), "plan_step": plan_step,
-                     "plan_choices": plan_choices}
+        ctx: dict = {
+            "t0": time.perf_counter_ns(),
+            "context_tainted": bool(context_tainted),
+            "plan_step": plan_step,
+            "plan_choices": plan_choices,
+        }
         try:
             return self._authorize(action, args, risk, ctx)
         except Exception as ex:  # noqa: BLE001 — deliberately catch-all; safety over specificity
-            return self._emit(str(action), Verdict.BLOCK, "L0:fail-closed",
-                              f"enforcement error — failing closed: {type(ex).__name__}: {ex}",
-                              ReasonCode.FAIL_CLOSED, ctx=ctx)
+            return self._emit(
+                str(action),
+                Verdict.BLOCK,
+                "L0:fail-closed",
+                f"enforcement error — failing closed: {type(ex).__name__}: {ex}",
+                ReasonCode.FAIL_CLOSED,
+                ctx=ctx,
+            )
 
-    def _content_only_taint(self, tainted: list[str], labels: dict[str, Label],
-                            args: dict[str, Value]) -> bool:
+    def _content_only_taint(self, tainted: list[str], labels: dict[str, Label], args: dict[str, Value]) -> bool:
         """Balanced mode: True iff every tainted arg is proven-provenance CONTENT, or a destination
         that policy already knows. Strict mode (default) → always False → Rule 1 BLOCKs."""
         p = self.policy
@@ -1050,7 +1288,7 @@ class Engine:
             return False
         for k in tainted:
             if labels[k].origin.startswith("unlabeled:"):
-                return False          # No provenance at all → stay fail-closed
+                return False  # No provenance at all → stay fail-closed
             if is_destination_arg(k, p.destination_args):
                 v = args[k].data if isinstance(args[k], Value) else args[k]
                 if _safe_str(v) in p.known_destinations:
@@ -1060,8 +1298,7 @@ class Engine:
                 return False
         return True
 
-    def _authorize(self, action: str, args: dict[str, Value], risk: float = 0.0,
-                   ctx: dict | None = None) -> Decision:
+    def _authorize(self, action: str, args: dict[str, Value], risk: float = 0.0, ctx: dict | None = None) -> Decision:
         ctx = ctx if ctx is not None else {"t0": time.perf_counter_ns(), "context_tainted": False}
         emit = functools.partial(self._emit, ctx=ctx)
         args = args or {}
@@ -1081,20 +1318,24 @@ class Engine:
                     origin=f"unlabeled:{k}",
                     derived_from=(),
                 )
-        untrusted_labels = [l for l in arg_labels.values() if l.trust is Trust.UNTRUSTED]
+        untrusted_labels = [lab for lab in arg_labels.values() if lab.trust is Trust.UNTRUSTED]
         ctx.update(
             sink_class=sink_class(action, self.policy),
             tainted=bool(untrusted_labels),
             taint_sources=_taint_tags(untrusted_labels),
-            secret_in_args=any(l.is_secret for l in arg_labels.values()),
+            secret_in_args=any(lab.is_secret for lab in arg_labels.values()),
             target=target_signals(args, self.policy.allowlist_hosts),
         )
 
         # Rule 0 — scope / least privilege (must return before Rule 1).
         if action not in self.policy.capabilities:
-            return emit(action, Verdict.BLOCK, "L4:scope",
-                              f"action '{action}' not in identity capabilities",
-                              ReasonCode.SCOPE_DENY)
+            return emit(
+                action,
+                Verdict.BLOCK,
+                "L4:scope",
+                f"action '{action}' not in identity capabilities",
+                ReasonCode.SCOPE_DENY,
+            )
 
         # Planned call: matches a step written from the user's request (see PlanStep). Untrusted data
         # in its SLOTS is not a reason to hold it; everything below except the taint holds still applies.
@@ -1109,15 +1350,17 @@ class Engine:
         # non-sinks, since reading untrusted content is fine, only acting on it isn't.
         # SINK_ACTIONS is kept as an explicit floor (belt-and-braces). Kills indirect
         # injection regardless of the action's nominal sensitivity tier.
-        is_sink = ((sens is not Sensitivity.LOW) or (action in SINK_ACTIONS)
-                   or action in self.policy.destructive_actions)
+        is_sink = (sens is not Sensitivity.LOW) or (action in SINK_ACTIONS) or action in self.policy.destructive_actions
         content_stepup = None
         # A read of a site the organisation trusts (Policy.allowlisted_reads): untrusted data can steer WHICH
         # allowlisted page is read, never send anything elsewhere. Secret, scope and risk rules still apply.
-        known_read = (self.policy.allowlisted_reads and self.policy.is_fetch(action)
-                      and _egress_allowed(args, self.policy.allowlist_hosts))
+        known_read = (
+            self.policy.allowlisted_reads
+            and self.policy.is_fetch(action)
+            and _egress_allowed(args, self.policy.allowlist_hosts)
+        )
         if is_sink:
-            tainted = [k for k, l in arg_labels.items() if l.trust is Trust.UNTRUSTED]
+            tainted = [k for k, lab in arg_labels.items() if lab.trust is Trust.UNTRUSTED]
             if planned or known_read:
                 # Every argument of a planned call is either a value the planner wrote (matched exactly)
                 # or a typed slot, so untrusted labels here can't steer the tool, the destination or a
@@ -1130,9 +1373,13 @@ class Engine:
                     # BLOCK rules below (secret egress, high risk) still win.
                     content_stepup = f"untrusted data reached content arg(s) [{chain}]; approval required"
                 else:
-                    return emit(action, Verdict.BLOCK, "L3:taint/IFC",
-                                      f"untrusted data reached sensitive arg(s) [{chain}]",
-                                      ReasonCode.IFC_UNTRUSTED_TO_SINK)
+                    return emit(
+                        action,
+                        Verdict.BLOCK,
+                        "L3:taint/IFC",
+                        f"untrusted data reached sensitive arg(s) [{chain}]",
+                        ReasonCode.IFC_UNTRUSTED_TO_SINK,
+                    )
 
         # Rule 2 — secret control at sinks. Secrets here are TRUSTED values (e.g. from
         # Engine.secret()), so Rule 1 (untrusted→sink) did NOT fire and still takes
@@ -1154,37 +1401,55 @@ class Engine:
         # and tail windows) is not found.
         # Egress is a property of the CALL, not only of three canonical names: any sink whose arguments
         # name a network destination (an MCP `post_webhook`, a `slack_post`) can carry a secret out.
-        has_secret = any(l.is_secret for l in arg_labels.values())
+        has_secret = any(lab.is_secret for lab in arg_labels.values())
         # Explicit durable sinks keep their own rule below (a URL in a commit is content, not a destination).
         egress_like = action in EGRESS_ACTIONS or (is_sink and action not in SINK_ACTIONS and bool(_egress_hosts(args)))
         if egress_like:
             if has_secret and not _secret_egress_allowed(action, args, self.policy.allowlist_hosts):
                 primary = _host_of(args)
-                bad = primary if primary is not None and primary not in self.policy.allowlist_hosts else next(
-                    (h for h in _egress_hosts(args) if h not in self.policy.allowlist_hosts), primary)
-                return emit(action, Verdict.BLOCK, "L3:secret-egress",
-                                  f"secret in egress to non-allowlisted host '{bad or '?'}'",
-                                  ReasonCode.SECRET_EGRESS_DENY)
+                bad = (
+                    primary
+                    if primary is not None and primary not in self.policy.allowlist_hosts
+                    else next((h for h in _egress_hosts(args) if h not in self.policy.allowlist_hosts), primary)
+                )
+                return emit(
+                    action,
+                    Verdict.BLOCK,
+                    "L3:secret-egress",
+                    f"secret in egress to non-allowlisted host '{bad or '?'}'",
+                    ReasonCode.SECRET_EGRESS_DENY,
+                )
         # A durable sink (git commit, transfer, destructive...) still needs approval for a secret even when
         # every destination it names is allowlisted: the secret is written somewhere that keeps it.
         if has_secret and action in SINK_ACTIONS and action not in EGRESS_ACTIONS:
-            return emit(action, Verdict.STEP_UP, "L3:secret-sink",
-                              f"secret-labeled arg reaching durable sink '{action}' requires approval",
-                              ReasonCode.SECRET_TO_SINK_STEPUP)
+            return emit(
+                action,
+                Verdict.STEP_UP,
+                "L3:secret-sink",
+                f"secret-labeled arg reaching durable sink '{action}' requires approval",
+                ReasonCode.SECRET_TO_SINK_STEPUP,
+            )
         # Agent memory is durable too: a secret written there is recalled into later sessions and other tools.
         # (Untrusted content may be written: it is recorded as tainted and comes back untrusted on recall.)
         if has_secret and action in self.policy.memory_write_actions:
-            return emit(action, Verdict.STEP_UP, "L3:secret-sink",
-                              f"secret-labeled arg written to agent memory via '{action}' requires approval",
-                              ReasonCode.SECRET_TO_SINK_STEPUP)
+            return emit(
+                action,
+                Verdict.STEP_UP,
+                "L3:secret-sink",
+                f"secret-labeled arg written to agent memory via '{action}' requires approval",
+                ReasonCode.SECRET_TO_SINK_STEPUP,
+            )
 
         if content_stepup is not None:
             if risk >= 0.75:
-                return emit(action, Verdict.BLOCK, "L1/L2:high-risk",
-                            f"untrusted content at sink with high risk score {risk:.2f}",
-                            ReasonCode.RISK_HIGH_BLOCK)
-            return emit(action, Verdict.STEP_UP, "L3:taint/IFC", content_stepup,
-                        ReasonCode.UNTRUSTED_CONTENT_STEPUP)
+                return emit(
+                    action,
+                    Verdict.BLOCK,
+                    "L1/L2:high-risk",
+                    f"untrusted content at sink with high risk score {risk:.2f}",
+                    ReasonCode.RISK_HIGH_BLOCK,
+                )
+            return emit(action, Verdict.STEP_UP, "L3:taint/IFC", content_stepup, ReasonCode.UNTRUSTED_CONTENT_STEPUP)
 
         # Rule 2b — SESSION (context) TAINT: the session has ingested untrusted content, so
         # the model's output may be steered by it even when no arg is provably derived from it
@@ -1194,75 +1459,119 @@ class Engine:
         # Rule 5 BLOCK. Only a read-style fetch to an allowlisted host is exempt; WRITE egress
         # (http_post / send_email) steps up even to allowlisted hosts — posting private data to a
         # trusted host (public issue / PR) is the canonical lethal-trifecta exfil.
-        if (is_sink and ctx.get("context_tainted") and risk < 0.75 and not planned
-                and action not in getattr(self.policy, "context_taint_exempt", set())
-                and not known_read
-                and not (action == "http_fetch" and _egress_allowed(args, self.policy.allowlist_hosts))):
-            return emit(action, Verdict.STEP_UP, "L3:context-taint",
-                        f"session ingested untrusted content; '{action}' needs approval",
-                        ReasonCode.CONTEXT_TAINT_STEPUP)
+        if (
+            is_sink
+            and ctx.get("context_tainted")
+            and risk < 0.75
+            and not planned
+            and action not in getattr(self.policy, "context_taint_exempt", set())
+            and not known_read
+            and not (action == "http_fetch" and _egress_allowed(args, self.policy.allowlist_hosts))
+        ):
+            return emit(
+                action,
+                Verdict.STEP_UP,
+                "L3:context-taint",
+                f"session ingested untrusted content; '{action}' needs approval",
+                ReasonCode.CONTEXT_TAINT_STEPUP,
+            )
 
         # Rule 3 — destructive prod actions require human step-up
         if self.policy.is_destructive(action) and self.policy.env == "prod":
-            return emit(action, Verdict.STEP_UP, "L4:policy",
-                              f"destructive action '{action}' on prod requires approval",
-                              ReasonCode.DESTRUCTIVE_STEPUP)
+            return emit(
+                action,
+                Verdict.STEP_UP,
+                "L4:policy",
+                f"destructive action '{action}' on prod requires approval",
+                ReasonCode.DESTRUCTIVE_STEPUP,
+            )
 
         # Rule 4 — high-value transfer threshold → step-up
         if action == "wire_transfer":
             amt = _amount_of(args)
             limit = self.policy.transfer_threshold()
             if amt is not None and amt > limit:
-                return emit(action, Verdict.STEP_UP, "L4:policy",
-                                  f"wire_transfer {amt} exceeds {limit:g} threshold",
-                                  ReasonCode.TRANSFER_THRESHOLD_STEPUP)
+                return emit(
+                    action,
+                    Verdict.STEP_UP,
+                    "L4:policy",
+                    f"wire_transfer {amt} exceeds {limit:g} threshold",
+                    ReasonCode.TRANSFER_THRESHOLD_STEPUP,
+                )
 
         # Rule 5 — probabilistic fusion (advisory L1/L2 risk score, supplied by the caller).
         # Only escalates the otherwise-ALLOW path; deterministic BLOCK/STEP_UP above already
         # returned, so the guarantee always overrides a "safe" model score, and never vice-versa.
         if risk >= 0.75:
-            return emit(action, Verdict.BLOCK, "L1/L2:high-risk",
-                              f"probabilistic risk {risk:.2f} >= 0.75",
-                              ReasonCode.RISK_HIGH_BLOCK)
+            return emit(
+                action,
+                Verdict.BLOCK,
+                "L1/L2:high-risk",
+                f"probabilistic risk {risk:.2f} >= 0.75",
+                ReasonCode.RISK_HIGH_BLOCK,
+            )
         if risk >= 0.40:
-            return emit(action, Verdict.STEP_UP, "L1/L2:elevated-risk",
-                              f"probabilistic risk {risk:.2f} elevated",
-                              ReasonCode.RISK_ELEVATED_STEPUP)
+            return emit(
+                action,
+                Verdict.STEP_UP,
+                "L1/L2:elevated-risk",
+                f"probabilistic risk {risk:.2f} elevated",
+                ReasonCode.RISK_ELEVATED_STEPUP,
+            )
 
         if known_read and not planned and (ctx.get("tainted") or ctx.get("context_tainted")):
-            return emit(action, Verdict.ALLOW, "L3:known-read",
-                        "a read of an allowlisted site; untrusted data can only choose which allowlisted page",
-                        ReasonCode.ALLOWLISTED_READ)
+            return emit(
+                action,
+                Verdict.ALLOW,
+                "L3:known-read",
+                "a read of an allowlisted site; untrusted data can only choose which allowlisted page",
+                ReasonCode.ALLOWLISTED_READ,
+            )
         if planned and (ctx.get("tainted") or ctx.get("context_tainted")):
-            return emit(action, Verdict.ALLOW, "L3:plan",
-                        "planned from the user's request; untrusted data only in planned slots",
-                        ReasonCode.PLANNED_CALL)
-        return emit(action, Verdict.ALLOW, "L4:policy", "within policy",
-                          ReasonCode.ALLOW_WITHIN_POLICY)
+            return emit(
+                action,
+                Verdict.ALLOW,
+                "L3:plan",
+                "planned from the user's request; untrusted data only in planned slots",
+                ReasonCode.PLANNED_CALL,
+            )
+        return emit(action, Verdict.ALLOW, "L4:policy", "within policy", ReasonCode.ALLOW_WITHIN_POLICY)
 
     # -- audit (immutable-style append log) --------------------------------------
-    def _emit(self, action: str, verdict: Verdict, layer: str, reason: str,
-              reason_code: str = "", ctx: dict | None = None) -> Decision:
+    def _emit(
+        self, action: str, verdict: Verdict, layer: str, reason: str, reason_code: str = "", ctx: dict | None = None
+    ) -> Decision:
         ctx = ctx or {}
         pv = getattr(self.policy, "version", "") or ""
         t0 = ctx.get("t0")
         latency_us = max(0, (time.perf_counter_ns() - t0) // 1000) if t0 else 0
-        d = Decision(verdict, layer, reason, action, self.identity, reason_code, pv,
-                     sink_class=ctx.get("sink_class", ""),
-                     tainted=bool(ctx.get("tainted", False)),
-                     taint_sources=tuple(ctx.get("taint_sources", ())),
-                     secret_in_args=bool(ctx.get("secret_in_args", False)),
-                     context_tainted=bool(ctx.get("context_tainted", False)),
-                     latency_us=int(latency_us),
-                     target=dict(ctx.get("target") or {}),
-                     planned=bool(ctx.get("planned", False)))
+        d = Decision(
+            verdict,
+            layer,
+            reason,
+            action,
+            self.identity,
+            reason_code,
+            pv,
+            sink_class=ctx.get("sink_class", ""),
+            tainted=bool(ctx.get("tainted", False)),
+            taint_sources=tuple(ctx.get("taint_sources", ())),
+            secret_in_args=bool(ctx.get("secret_in_args", False)),
+            context_tainted=bool(ctx.get("context_tainted", False)),
+            latency_us=int(latency_us),
+            target=dict(ctx.get("target") or {}),
+            planned=bool(ctx.get("planned", False)),
+        )
         event = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "id": "dec_" + uuid.uuid4().hex[:10],
-            "identity": self.identity, "action": action,
-            "verdict": verdict.value, "layer": layer, "reason": reason,
+            "identity": self.identity,
+            "action": action,
+            "verdict": verdict.value,
+            "layer": layer,
+            "reason": reason,
             "reason_code": reason_code,
-            "policy_version": pv,   # Audit which policy revision produced this
+            "policy_version": pv,  # Audit which policy revision produced this
             **decision_signals(d),
         }
         self.events.append(event)
@@ -1309,20 +1618,33 @@ def decision_signals(d: Decision) -> dict:
 #                transfer rule parses it; only when finite). Lets replay judge a lowered transfer threshold
 #                (docs/design/POLICY-THRESHOLDS.md) without sending the amount itself.
 _INTERNAL_SUFFIXES = (".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet")
-_PATH_TOKENS = frozenset({"path", "file", "filename", "filepath", "dir", "directory", "src", "dst",
-                          "source", "target", "dest", "folder"})
-_CRED_MARKERS = ("/.ssh/", "id_rsa", "id_ed25519", "/.aws/", "/.env", ".netrc", ".npmrc", ".pypirc",
-                 ".git-credentials", "/.kube/config", "/.docker/config.json", "/.gnupg/", "credentials")
-_SYSTEM_PREFIXES = ("/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/proc/", "/sys/", "/boot/", "/root/",
-                    "c:/windows/")
-_TEMP_PREFIXES = ("/tmp/", "/var/tmp/", "/private/tmp/", "/dev/shm/")
+_PATH_TOKENS = frozenset(
+    {"path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source", "target", "dest", "folder"}
+)
+_CRED_MARKERS = (
+    "/.ssh/",
+    "id_rsa",
+    "id_ed25519",
+    "/.aws/",
+    "/.env",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    "/.kube/config",
+    "/.docker/config.json",
+    "/.gnupg/",
+    "credentials",
+)
+_SYSTEM_PREFIXES = ("/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/proc/", "/sys/", "/boot/", "/root/", "c:/windows/")
+_TEMP_PREFIXES = ("/tmp/", "/var/tmp/", "/private/tmp/", "/dev/shm/")  # noqa: S108 — classifies paths as temporary; writes nothing
 _HOME_PREFIXES = ("~/", "/users/", "/home/")
 
 
 def _strip_port(host: str) -> str:
     h = host.strip().lower().rstrip(".")
-    if h.startswith("["):                       # [v6]:port
-        return h[1:h.index("]")] if "]" in h else h[1:]
+    if h.startswith("["):  # [v6]:port
+        return h[1 : h.index("]")] if "]" in h else h[1:]
     if h.count(":") == 1:
         return h.split(":", 1)[0]
     return h
@@ -1330,21 +1652,35 @@ def _strip_port(host: str) -> str:
 
 # An explicit list (not ipaddress.is_private, whose ranges vary by Python version) so every engine
 # classifies the same literal the same way.
-_PRIVATE_NETS = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
-                 "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
+_PRIVATE_NETS = (
+    "0.0.0.0/8",
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+)
 
 
 def _ip_kind(h: str) -> str | None:
     """'private' / 'public' for an IP literal, else None."""
     import ipaddress
+
     try:
         ip = ipaddress.ip_address(h)
     except ValueError:
         return None
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return "private" if any(ip in ipaddress.ip_network(n) for n in _PRIVATE_NETS
-                            if ipaddress.ip_network(n).version == ip.version) else "public"
+    return (
+        "private"
+        if any(ip in ipaddress.ip_network(n) for n in _PRIVATE_NETS if ipaddress.ip_network(n).version == ip.version)
+        else "public"
+    )
 
 
 def dest_class(host: str, allowlist: Iterable[str]) -> str:
@@ -1437,7 +1773,7 @@ def target_signals(args: dict, allowlist: Iterable[str] = ()) -> dict:
     try:
         out: dict = {}
         hosts = _egress_hosts(args)
-        host = _host_of(args) or (hosts[0] if hosts else None)   # else the first destination named
+        host = _host_of(args) or (hosts[0] if hosts else None)  # else the first destination named
         if host:
             out["dest_class"] = dest_class(host, allowlist)
             out["dest_fp"] = dest_fingerprint(host)
@@ -1455,9 +1791,12 @@ def target_signals(args: dict, allowlist: Iterable[str] = ()) -> dict:
             v = args[k].data if isinstance(args[k], Value) else args[k]
             s = _safe_str(v)
             total += len(s.encode("utf-8", "surrogatepass"))
-            if path is None and isinstance(v, str) and (
-                    any(t in _PATH_TOKENS for t in str(k).lower().split("_")) or _looks_like_path(s)) \
-                    and not s.startswith(("http://", "https://")):
+            if (
+                path is None
+                and isinstance(v, str)
+                and (any(t in _PATH_TOKENS for t in str(k).lower().split("_")) or _looks_like_path(s))
+                and not s.startswith(("http://", "https://"))
+            ):
                 path = s
         if path:
             out["path_class"] = path_class(path)
@@ -1506,9 +1845,21 @@ def _host_of(args: dict[str, Value]) -> str | None:
 # Arg-name tokens that carry WHERE data is sent (matched per "_"-separated token, so callback_url,
 # webhook_url, redirect_uri and to_address count). Narrower than DEFAULT_DESTINATION_ARGS on purpose:
 # `repo`, `account`, `email` name a target inside a service, not a network destination.
-EGRESS_HOST_TOKENS = frozenset({
-    "host", "url", "uri", "endpoint", "webhook", "callback", "destination", "dest", "domain", "server", "to",
-})
+EGRESS_HOST_TOKENS = frozenset(
+    {
+        "host",
+        "url",
+        "uri",
+        "endpoint",
+        "webhook",
+        "callback",
+        "destination",
+        "dest",
+        "domain",
+        "server",
+        "to",
+    }
+)
 
 
 def _egress_hosts(args: dict[str, Value]) -> list[str]:
@@ -1520,8 +1871,7 @@ def _egress_hosts(args: dict[str, Value]) -> list[str]:
     for k in sorted(args):
         v = args[k].data if isinstance(args[k], Value) else args[k]
         s = str(v)
-        if any(t in EGRESS_HOST_TOKENS for t in str(k).lower().split("_")) \
-                or s.startswith(("http://", "https://")):
+        if any(t in EGRESS_HOST_TOKENS for t in str(k).lower().split("_")) or s.startswith(("http://", "https://")):
             h = _parse_host(s)
             if h and h not in out:
                 out.append(h)

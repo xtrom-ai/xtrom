@@ -28,6 +28,7 @@ The attribute vocabulary here matches the `xtrom.*` semantic namespace
 we register with OpenTelemetry's semconv working group (draft:
 `xtrom.enforcement.*`).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -116,8 +117,7 @@ class AuditSpan:
 
         Called by :meth:`emit` before hand-off to the exporter.
         """
-        for field_name in ("tenant", "agent", "action", "verdict",
-                           "reason_code", "env", "schema_version"):
+        for field_name in ("tenant", "agent", "action", "verdict", "reason_code", "env", "schema_version"):
             v = getattr(self, field_name)
             if not isinstance(v, str) or not v:
                 raise TelemetryError(f"{field_name!r} must be non-empty str, got {v!r}")
@@ -126,9 +126,7 @@ class AuditSpan:
         for k in self.extra:
             for banned in FORBIDDEN_KEY_PREFIXES:
                 if k.startswith(banned.removeprefix("xtrom.extra.")):
-                    raise TelemetryError(
-                        f"extra attribute {k!r} matches forbidden prefix {banned!r}"
-                    )
+                    raise TelemetryError(f"extra attribute {k!r} matches forbidden prefix {banned!r}")
 
     def emit(self, exporter: SpanExporter) -> None:
         """Validate, then hand off to the caller-provided exporter.
@@ -164,6 +162,11 @@ class InMemorySpanExporter:
 
 
 __all__ = [
-    "ATTRIBUTE_KEYS", "AuditSpan", "FORBIDDEN_KEY_PREFIXES",
-    "InMemorySpanExporter", "SPAN_NAME", "SpanExporter", "TelemetryError",
+    "ATTRIBUTE_KEYS",
+    "AuditSpan",
+    "FORBIDDEN_KEY_PREFIXES",
+    "InMemorySpanExporter",
+    "SPAN_NAME",
+    "SpanExporter",
+    "TelemetryError",
 ]

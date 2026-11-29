@@ -6,14 +6,16 @@ Minimum by design: a remote server is its scheme and host (hosted MCP URLs often
 the path), a local one its launcher and, for package launchers, the package name. Never arguments, env
 values or key names, headers, query strings or file paths. Risk is sent as fixed codes.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 import re
 import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
 from . import agents as _agents
 from .discover import _read_json, _read_toml
@@ -31,9 +33,31 @@ _IMAGE_RX = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[a-f0
 _HOST_RX = re.compile(r"^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$")
 _LOOPBACK = re.compile(r"^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$", re.I)
 _URL_RX = re.compile(r"^([a-z][a-z0-9+.-]*)://(?:[^/?#@]*@)?([^/?#]*)", re.I)
-_DOCKER_VALUE_FLAGS = frozenset({"-e", "--env", "--env-file", "-v", "--volume", "-p", "--publish", "--name", "--network",
-                                 "-w", "--workdir", "--entrypoint", "-u", "--user", "--mount", "-l", "--label",
-                                 "--platform", "--add-host", "-h", "--hostname"})
+_DOCKER_VALUE_FLAGS = frozenset(
+    {
+        "-e",
+        "--env",
+        "--env-file",
+        "-v",
+        "--volume",
+        "-p",
+        "--publish",
+        "--name",
+        "--network",
+        "-w",
+        "--workdir",
+        "--entrypoint",
+        "-u",
+        "--user",
+        "--mount",
+        "-l",
+        "--label",
+        "--platform",
+        "--add-host",
+        "-h",
+        "--hostname",
+    }
+)
 
 Json = dict[str, Any]
 
@@ -90,7 +114,7 @@ def _package_of(launcher: str, args: list) -> tuple[str | None, bool]:
         p = first_free(plain.index("run") + 1, _DOCKER_VALUE_FLAGS)
         if not p or not _IMAGE_RX.match(p):
             return None, False
-        tag = re.search(r":([A-Za-z0-9._-]+)(@|$)", p[p.rfind("/") + 1:])
+        tag = re.search(r":([A-Za-z0-9._-]+)(@|$)", p[p.rfind("/") + 1 :])
         return p, "@sha256:" not in p and (not tag or tag.group(1) == "latest")
     return None, False
 
@@ -112,8 +136,14 @@ def server_of(name: Any, cfg: Any, agent: str, scope: str) -> Json | None:
     if not isinstance(cfg, dict):
         return None
     notes: set[str] = set()
-    out: Json = {"name": _NAME_RX.sub("-", str(name))[:64] or "unnamed", "agent": agent, "scope": scope,
-                 "transport": "unknown", "where": "local", "notes": []}
+    out: Json = {
+        "name": _NAME_RX.sub("-", str(name))[:64] or "unnamed",
+        "agent": agent,
+        "scope": scope,
+        "transport": "unknown",
+        "where": "local",
+        "notes": [],
+    }
     url = _first(cfg, "url", "serverUrl", "httpUrl", "endpoint")
     command = cfg.get("command")
     if isinstance(url, str) and re.match(r"^[a-z][a-z0-9+.-]*://", url, re.I):
@@ -139,7 +169,13 @@ def server_of(name: Any, cfg: Any, agent: str, scope: str) -> Json | None:
         out["transport"] = _transport_of(cfg, False)
     else:
         out["transport"] = _transport_of(cfg, False)
-    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else cfg.get("environment") if isinstance(cfg.get("environment"), dict) else None
+    env = (
+        cfg.get("env")
+        if isinstance(cfg.get("env"), dict)
+        else cfg.get("environment")
+        if isinstance(cfg.get("environment"), dict)
+        else None
+    )
     if env and any(p in str(k).lower() for k in env for p in _SECRET_KEY_PARTS):
         notes.add("secret_env")
     for hk in ("headers", "http_headers"):
@@ -168,8 +204,12 @@ def _vscode_user_dir(home: Path, env: Mapping[str, str] | None, platform: str) -
     return home / ".config" / "Code" / "User"
 
 
-def build_inventory(home: Path, env: Mapping[str, str] | None = None, platform: str | None = None,
-                    hooked: Callable[[str], bool] | None = None) -> Json:
+def build_inventory(
+    home: Path,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+    hooked: Callable[[str], bool] | None = None,
+) -> Json:
     """The machine's inventory. Reads a handful of small config files; never raises."""
     platform = platform or sys.platform
     if platform.startswith("linux"):
@@ -182,7 +222,7 @@ def build_inventory(home: Path, env: Mapping[str, str] | None = None, platform: 
     def safe(f: Callable[[], None]) -> None:
         try:
             f()
-        except Exception:   # one bad config never hides the rest
+        except Exception:  # noqa: S110 — one bad config never hides the rest
             pass
 
     def claude() -> None:
@@ -199,6 +239,7 @@ def build_inventory(home: Path, env: Mapping[str, str] | None = None, platform: 
             c = _read_json(path)
             if isinstance(c, dict):
                 _servers_in(c.get(key), agent, "user", servers)
+
         return f
 
     def codex() -> None:
@@ -215,10 +256,15 @@ def build_inventory(home: Path, env: Mapping[str, str] | None = None, platform: 
         if isinstance(m, dict):
             _servers_in(m.get("servers"), "vscode", "user", servers)
 
-    for f in (claude, json_map("cursor", d("cursor") / "mcp.json", "mcpServers"), codex,
-              json_map("gemini", d("gemini") / "settings.json", "mcpServers"),
-              json_map("windsurf", d("windsurf") / "mcp_config.json", "mcpServers"),
-              json_map("copilot", d("copilot") / "mcp-config.json", "mcpServers"), vscode):
+    for f in (
+        claude,
+        json_map("cursor", d("cursor") / "mcp.json", "mcpServers"),
+        codex,
+        json_map("gemini", d("gemini") / "settings.json", "mcpServers"),
+        json_map("windsurf", d("windsurf") / "mcp_config.json", "mcpServers"),
+        json_map("copilot", d("copilot") / "mcp-config.json", "mcpServers"),
+        vscode,
+    ):
         safe(f)
 
     seen: set[tuple] = set()
@@ -228,8 +274,16 @@ def build_inventory(home: Path, env: Mapping[str, str] | None = None, platform: 
         if k not in seen:
             seen.add(k)
             unique.append(s)
-    unique.sort(key=lambda s: (s["agent"], s["name"], s["scope"], s.get("host", ""), s.get("launcher", ""),
-                               s.get("package", "")))
+    unique.sort(
+        key=lambda s: (
+            s["agent"],
+            s["name"],
+            s["scope"],
+            s.get("host", ""),
+            s.get("launcher", ""),
+            s.get("package", ""),
+        )
+    )
 
     def is_hooked(a: str) -> bool:
         try:
@@ -265,4 +319,3 @@ def inventory_fingerprint(inv: Json) -> str:
     """Stable fingerprint: the shipper resends only when this changes (or a day passed). Identical to the TS
     SDK's: both runtimes share one state file, so a machine with both must not see a change that isn't there."""
     return hashlib.sha256(json.dumps(inv, sort_keys=True).encode()).hexdigest()
-

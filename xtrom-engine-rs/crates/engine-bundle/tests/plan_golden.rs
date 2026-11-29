@@ -87,11 +87,26 @@ fn policy(g: &GPolicy) -> Policy {
     let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
     Policy {
         capabilities: g.capabilities.clone(),
-        sink_actions: s(&["execute_shell", "git_commit", "http_fetch", "http_post", "kms_decrypt", "kubectl_delete",
-                          "rds_delete", "send_email", "terraform_apply", "wire_transfer"]),
+        sink_actions: s(&[
+            "execute_shell",
+            "git_commit",
+            "http_fetch",
+            "http_post",
+            "kms_decrypt",
+            "kubectl_delete",
+            "rds_delete",
+            "send_email",
+            "terraform_apply",
+            "wire_transfer",
+        ]),
         egress_actions: s(&["http_fetch", "http_post", "send_email"]),
         allowlist_hosts: g.allowlist_hosts.clone(),
-        destructive_actions: s(&["execute_shell", "kubectl_delete", "rds_delete", "terraform_apply"]),
+        destructive_actions: s(&[
+            "execute_shell",
+            "kubectl_delete",
+            "rds_delete",
+            "terraform_apply",
+        ]),
         env: g.env.clone(),
         sensitivity_overrides: [
             ("read_file".to_owned(), Sensitivity::Low),
@@ -123,8 +138,12 @@ fn policy(g: &GPolicy) -> Policy {
 
 #[test]
 fn plan_golden_vectors() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../xtrom-engine/plan_golden.json");
-    let g: Golden = serde_json::from_slice(&std::fs::read(path).expect("golden file")).expect("golden parse");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../xtrom-engine/plan_golden.json"
+    );
+    let g: Golden =
+        serde_json::from_slice(&std::fs::read(path).expect("golden file")).expect("golden parse");
     assert!(g.vectors.len() >= 20, "parsed too few vectors");
     let p = policy(&g.policy);
     let engine = Engine::new(&p);
@@ -133,23 +152,68 @@ fn plan_golden_vectors() {
             .args
             .iter()
             .map(|(k, a)| {
-                let trust = if a.trust == "TRUSTED" { Trust::Trusted } else { Trust::Untrusted };
-                (k.clone(), Value::new(&a.value, Label { trust, is_secret: a.value.contains(&g.secret), unlabeled: false }))
+                let trust = if a.trust == "TRUSTED" {
+                    Trust::Trusted
+                } else {
+                    Trust::Untrusted
+                };
+                (
+                    k.clone(),
+                    Value::new(
+                        &a.value,
+                        Label {
+                            trust,
+                            is_secret: a.value.contains(&g.secret),
+                            unlabeled: false,
+                        },
+                    ),
+                )
             })
             .collect();
         let args: Vec<(&str, &Value<'_>)> = values.iter().map(|(k, v)| (k.as_str(), v)).collect();
         let step = v.step.as_ref().map(|s| PlanStep {
             action: s.action.clone(),
-            fixed: s.fixed.iter().map(|(a, b)| (a.clone(), b.clone())).collect(),
-            slots: s.slots.iter().map(|(a, b)| (a.clone(), b.clone())).collect(),
-            choose_from: s.choose_from.iter().map(|(a, src)| (a.clone(), (src.tool.clone(), src.field.clone()))).collect(),
+            fixed: s
+                .fixed
+                .iter()
+                .map(|(a, b)| (a.clone(), b.clone()))
+                .collect(),
+            slots: s
+                .slots
+                .iter()
+                .map(|(a, b)| (a.clone(), b.clone()))
+                .collect(),
+            choose_from: s
+                .choose_from
+                .iter()
+                .map(|(a, src)| (a.clone(), (src.tool.clone(), src.field.clone())))
+                .collect(),
         });
         let choices: PlanChoices = v
             .choices
             .iter()
-            .map(|(t, fs)| (t.clone(), fs.iter().map(|(f, vals)| (f.clone(), vals.iter().cloned().collect::<BTreeSet<_>>())).collect()))
+            .map(|(t, fs)| {
+                (
+                    t.clone(),
+                    fs.iter()
+                        .map(|(f, vals)| (f.clone(), vals.iter().cloned().collect::<BTreeSet<_>>()))
+                        .collect(),
+                )
+            })
             .collect();
-        let d = engine.authorize_planned_with_choices(&v.action, &args, 0.0, v.context_tainted, step.as_ref(), Some(&choices));
-        assert_eq!((d.verdict.as_str(), wire(d.reason_code)), (v.want.0.as_str(), v.want.1.as_str()), "{}", v.note);
+        let d = engine.authorize_planned_with_choices(
+            &v.action,
+            &args,
+            0.0,
+            v.context_tainted,
+            step.as_ref(),
+            Some(&choices),
+        );
+        assert_eq!(
+            (d.verdict.as_str(), wire(d.reason_code)),
+            (v.want.0.as_str(), v.want.1.as_str()),
+            "{}",
+            v.note
+        );
     }
 }

@@ -21,6 +21,7 @@ Invariants:
     start). The control plane compares them with what it stored, so decisions that were made but
     never arrived — and weren't reported as shed — show up in enforcement health.
 """
+
 from __future__ import annotations
 
 import atexit
@@ -37,12 +38,12 @@ import urllib.request
 import uuid
 
 INGEST_PATH = "/v1/ingest"
-HEARTBEAT_MAX_IDENTITIES = 200   # matches the control plane cap; overflow sets identities_truncated
+HEARTBEAT_MAX_IDENTITIES = 200  # matches the control plane cap; overflow sets identities_truncated
 _LATENCY_WINDOW = 4096
 _INSTANCE_UNSAFE = re.compile(r"[^A-Za-z0-9._:-]")
 BACKOFF_MIN_S = 2.0
 BACKOFF_MAX_S = 300.0
-AUTH_PAUSE_S = 300.0      # 401/403: token revoked or rotated — keep the evidence, stop hammering
+AUTH_PAUSE_S = 300.0  # 401/403: token revoked or rotated — keep the evidence, stop hammering
 RETRY_AFTER_CAP_S = 3600.0
 
 _OK, _RETRY, _PAUSE, _REJECT = "ok", "retry", "pause", "reject"
@@ -79,11 +80,12 @@ def _classify(code: int) -> str:
     return _REJECT
 
 
-_RESPONSE_CAP = 16 * 1024    # an ingest answer is a few hundred bytes; never read more than this
+_RESPONSE_CAP = 16 * 1024  # an ingest answer is a few hundred bytes; never read more than this
 
 
-def post_events(url: str, token: str, events: list[dict], timeout: float = 5.0,
-                on_workspace_mode=None) -> tuple[str, float | None]:
+def post_events(
+    url: str, token: str, events: list[dict], timeout: float = 5.0, on_workspace_mode=None
+) -> tuple[str, float | None]:
     """POST one batch to the ingest API → (result, retry_after_seconds). The single delivery path:
     DecisionReporter._send and the background shipper both call it, so classification/retry semantics
     stay identical. `url` is the full ingest URL (base + INGEST_PATH); never raises — a down control
@@ -91,12 +93,18 @@ def post_events(url: str, token: str, events: list[dict], timeout: float = 5.0,
     validated workspace mode the response carries (xtrom_sdk.workspace)."""
     try:
         body = json.dumps({"events": events}).encode("utf-8")
-        req = urllib.request.Request(url, data=body, method="POST", headers={
-            "content-type": "application/json",
-            "authorization": "Bearer " + token,
-            "x-xtrom-api-version": "1",   # == xtrom_sdk.API_VERSION (not imported: avoids a cycle)
-        })
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- scheme enforced by require_secure_url()
+        req = urllib.request.Request(  # noqa: S310 — scheme enforced by require_secure_url()
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "content-type": "application/json",
+                "authorization": "Bearer " + token,
+                "x-xtrom-api-version": "1",  # == xtrom_sdk.API_VERSION (not imported: avoids a cycle)
+            },
+        )
+        # scheme enforced by require_secure_url()
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         resp = token_opener.open(req, timeout=timeout)
         try:
             raw = resp.read(_RESPONSE_CAP) if on_workspace_mode is not None else resp.read(1)
@@ -107,10 +115,11 @@ def post_events(url: str, token: str, events: list[dict], timeout: float = 5.0,
             try:
                 from .directive import from_env as _directive_verifier
                 from .workspace import parse as _parse_mode
+
                 wm = _parse_mode(json.loads(raw.decode("utf-8")), _directive_verifier())
                 if wm is not None:
                     on_workspace_mode(wm)
-            except Exception:  # noqa: BLE001 — an unreadable body leaves the mode as it was
+            except Exception:  # noqa: BLE001, S110 — an unreadable body leaves the mode as it was
                 pass
         return result, None
     except urllib.error.HTTPError as e:
@@ -131,9 +140,15 @@ def _pct(sorted_vals: list[int], p: float) -> int:
 
 
 class DecisionReporter:
-    def __init__(self, control_plane_url: str, token: str,
-                 batch: int = 50, interval: float = 2.0, max_queue: int = 10_000,
-                 heartbeat_interval: float = 60.0) -> None:
+    def __init__(
+        self,
+        control_plane_url: str,
+        token: str,
+        batch: int = 50,
+        interval: float = 2.0,
+        max_queue: int = 10_000,
+        heartbeat_interval: float = 60.0,
+    ) -> None:
         require_secure_url(control_plane_url)
         self._url = control_plane_url.rstrip("/") + INGEST_PATH
         # The workspace mode the last accepted batch carried (xtrom_sdk.workspace), and when it arrived.
@@ -141,16 +156,16 @@ class DecisionReporter:
         self._token = token
         self._batch = batch
         self._interval = interval
-        self._q: "queue.Queue[dict]" = queue.Queue(maxsize=max_queue)
+        self._q: queue.Queue[dict] = queue.Queue(maxsize=max_queue)
         self._max_queue = max_queue
-        self._held: list[dict] = []      # a failed batch kept for retry, delivered before the queue
+        self._held: list[dict] = []  # a failed batch kept for retry, delivered before the queue
         self._attempt = 0
-        self._resume_at = 0.0            # monotonic: no delivery attempts before this
-        self.dropped = 0            # observability: events shed under backpressure (cumulative)
-        self._hb_dropped_mark = 0   # `dropped` at the last beat — heartbeats report the per-window delta
+        self._resume_at = 0.0  # monotonic: no delivery attempts before this
+        self.dropped = 0  # observability: events shed under backpressure (cumulative)
+        self._hb_dropped_mark = 0  # `dropped` at the last beat — heartbeats report the per-window delta
         # Heartbeat window (0 disables). Guarded by _hb_lock: report() runs on agent threads.
         self._hb_every = float(heartbeat_interval or 0)
-        self._hb_next = time.monotonic()      # first beat on the first loop pass
+        self._hb_next = time.monotonic()  # first beat on the first loop pass
         self._hb_lock = threading.Lock()
         self._hb_counts = {"allow": 0, "step_up": 0, "block": 0}
         self._hb_ids: set[str] = set()
@@ -159,7 +174,7 @@ class DecisionReporter:
         self._hb_mode: str | None = None
         self._hb_policy: str | None = None
         self.instance_id = _instance_id()
-        self.stream = uuid.uuid4().hex[:16]   # new per process: a restart starts a fresh count
+        self.stream = uuid.uuid4().hex[:16]  # new per process: a restart starts a fresh count
         self._seq = 0
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._loop, name="xtrom-reporter", daemon=True)
@@ -195,8 +210,7 @@ class DecisionReporter:
                     self._hb_ids_truncated = True
             lat = event.get("latency_us")
             # 0 = "not measured" on older engines; counting it would fake a sub-µs p50.
-            if isinstance(lat, int) and not isinstance(lat, bool) and lat > 0 \
-                    and len(self._hb_lat) < _LATENCY_WINDOW:
+            if isinstance(lat, int) and not isinstance(lat, bool) and lat > 0 and len(self._hb_lat) < _LATENCY_WINDOW:
                 self._hb_lat.append(lat)
             if event.get("mode") in ("enforce", "monitor"):
                 self._hb_mode = event["mode"]
@@ -206,6 +220,7 @@ class DecisionReporter:
     def heartbeat_event(self, status: str | None = None) -> dict:
         """Snapshot + reset the window as a signals-v2 heartbeat (sent even with zero traffic)."""
         from . import __version__
+
         with self._hb_lock:
             counts, ids, lat = dict(self._hb_counts), sorted(self._hb_ids), sorted(self._hb_lat)
             mode, policy, truncated = self._hb_mode, self._hb_policy, self._hb_ids_truncated
@@ -214,11 +229,19 @@ class DecisionReporter:
             total = int(self.dropped)
             dropped, self._hb_dropped_mark = max(0, total - self._hb_dropped_mark), total
             last_seq = self._seq
-        ev = {"kind": "heartbeat", "mediator": "sdk-py", "mediator_version": __version__,
-              "instance_id": self.instance_id, "interval_s": int(min(3600, max(10, self._hb_every))),
-              "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-              "counts": counts, "dropped": dropped,
-              "stream": self.stream, "last_seq": last_seq, "dropped_total": total}
+        ev = {
+            "kind": "heartbeat",
+            "mediator": "sdk-py",
+            "mediator_version": __version__,
+            "instance_id": self.instance_id,
+            "interval_s": int(min(3600, max(10, self._hb_every))),
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "counts": counts,
+            "dropped": dropped,
+            "stream": self.stream,
+            "last_seq": last_seq,
+            "dropped_total": total,
+        }
         if status in ("stopping", "stopped"):
             ev["status"] = status
         if ids:
@@ -247,15 +270,15 @@ class DecisionReporter:
                 continue
             batch = self._drain()
             if self._beat_due():
-                batch.append(self.heartbeat_event())   # rides the same authenticated POST
+                batch.append(self.heartbeat_event())  # rides the same authenticated POST
             if batch:
                 self._post(batch)
             else:
                 self._stop.wait(self._interval)
 
     def _drain(self) -> list[dict]:
-        out = self._held[:self._batch]
-        del self._held[:len(out)]
+        out = self._held[: self._batch]
+        del self._held[: len(out)]
         if not out:
             try:
                 out.append(self._q.get(timeout=self._interval))
@@ -280,8 +303,8 @@ class DecisionReporter:
             delay = AUTH_PAUSE_S
         else:
             self._attempt += 1
-            delay = retry_after or min(BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** (self._attempt - 1)) \
-                * random.uniform(0.5, 1.0)
+            backoff = min(BACKOFF_MAX_S, BACKOFF_MIN_S * 2 ** (self._attempt - 1))
+            delay = retry_after or backoff * random.uniform(0.5, 1.0)  # noqa: S311 — retry jitter, not a secret
         self._resume_at = time.monotonic() + delay
         self._hold(batch)
 
@@ -297,8 +320,8 @@ class DecisionReporter:
 
     def _note_mode(self, wm: dict) -> None:
         if "held" not in wm and self._workspace and "held" in self._workspace[0]:
-            wm = {**wm, "held": self._workspace[0]["held"]}   # an unverifiable answer never releases a hold
-        self._workspace = (wm, time.time())     # one tuple assignment: atomic for readers
+            wm = {**wm, "held": self._workspace[0]["held"]}  # an unverifiable answer never releases a hold
+        self._workspace = (wm, time.time())  # one tuple assignment: atomic for readers
 
     def workspace_mode(self) -> tuple[dict | None, float | None]:
         """(mode dict, received_at) from the control plane, or (None, None) before the first answer."""
@@ -322,20 +345,20 @@ class DecisionReporter:
         also invoke it explicitly (e.g. tests, or an agent shutting down a Session)."""
         if self._stop.is_set():
             return
-        self._stop.set()                     # loop exits after its current (<= interval) drain
-        self._t.join(timeout=timeout)        # bounded wait — never hang shutdown
+        self._stop.set()  # loop exits after its current (<= interval) drain
+        self._t.join(timeout=timeout)  # bounded wait — never hang shutdown
         try:
-            self.flush(timeout=1.0)          # send anything still queued, in the caller's thread
-        except Exception:
+            self.flush(timeout=1.0)  # send anything still queued, in the caller's thread
+        except Exception:  # noqa: S110 — close() never raises; unsent events stay in the caller's spool
             pass
         if send_stopped and self._hb_every > 0:
             try:
                 self._post([self.heartbeat_event("stopped")])
-            except Exception:
+            except Exception:  # noqa: S110 — the stopped heartbeat is best-effort
                 pass
         try:
-            atexit.unregister(self._atexit_close)    # don't keep a closed reporter alive via the atexit ref
-        except Exception:
+            atexit.unregister(self._atexit_close)  # don't keep a closed reporter alive via the atexit ref
+        except Exception:  # noqa: S110 — already unregistered
             pass
 
 
@@ -345,6 +368,7 @@ _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 def require_secure_url(url: str) -> str:
     """The bearer token rides on every request: refuse plaintext HTTP except to this machine."""
     from urllib.parse import urlparse
+
     u = urlparse(str(url or ""))
     host = (u.hostname or "").lower()
     if u.scheme == "https" and host:
@@ -359,22 +383,32 @@ _DEVICE_RX = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _CLIENT_RX = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 
 
-def attribution(owner: str | None = None, device: str | None = None,
-                client: str | None = None) -> dict:
+def attribution(owner: str | None = None, device: str | None = None, client: str | None = None) -> dict:
     """Human-owner attribution for a session: explicit values, else XTROM_OWNER / XTROM_DEVICE /
     XTROM_CLIENT. Values that don't fit the (control-plane-enforced) shapes are dropped, not sent."""
-    vals = {"owner": owner or os.environ.get("XTROM_OWNER"),
-            "device": device or os.environ.get("XTROM_DEVICE"),
-            "client": client or os.environ.get("XTROM_CLIENT")}
+    vals = {
+        "owner": owner or os.environ.get("XTROM_OWNER"),
+        "device": device or os.environ.get("XTROM_DEVICE"),
+        "client": client or os.environ.get("XTROM_CLIENT"),
+    }
     rx = {"owner": _OWNER_RX, "device": _DEVICE_RX, "client": _CLIENT_RX}
     return {k: v for k, v in vals.items() if isinstance(v, str) and rx[k].match(v)}
 
 
-def decision_event(identity: str, decision, *, session_id: str | None = None,
-                   mode: str | None = None, approved: bool | None = None,
-                   owner: str | None = None, device: str | None = None,
-                   client: str | None = None, taint_source: bool = False,
-                   result=None, context_flags=()) -> dict:
+def decision_event(
+    identity: str,
+    decision,
+    *,
+    session_id: str | None = None,
+    mode: str | None = None,
+    approved: bool | None = None,
+    owner: str | None = None,
+    device: str | None = None,
+    client: str | None = None,
+    taint_source: bool = False,
+    result=None,
+    context_flags=(),
+) -> dict:
     """Map an engine decision → the metadata-only ingest event (no raw arg values).
 
     Signals v2 adds provenance/blast-radius METADATA the control plane turns into customer
@@ -387,6 +421,7 @@ def decision_event(identity: str, decision, *, session_id: str | None = None,
     + a byte count; `context_flags` are the flags of everything the session had ingested BEFORE
     this call. Neither ever carries content."""
     from . import __version__
+
     verdict = getattr(decision, "verdict", None)
     vname = getattr(verdict, "name", None) or getattr(verdict, "value", None) or str(verdict)
     vname = str(vname).upper()
@@ -411,15 +446,16 @@ def decision_event(identity: str, decision, *, session_id: str | None = None,
     if hasattr(decision, "sink_class"):
         try:
             from xtrom.core import decision_signals
+
             ev.update(decision_signals(decision))
-        except Exception:   # an older engine without signals v2 — ship v1 metadata only
+        except Exception:  # noqa: S110 — an older engine without signals v2 — ship v1 metadata only
             pass
     if taint_source:
         ev["taint_source"] = True
     if result is not None:
         try:
             ev.update(result.signals())
-        except Exception:
+        except Exception:  # noqa: S110 — an engine result without signals ships without them
             pass
     if context_flags:
         ev["context_flags"] = sorted(set(context_flags))

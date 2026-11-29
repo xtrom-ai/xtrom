@@ -27,6 +27,7 @@ All four:
   without one); otherwise through the shared client, and say so (``metadata["attribution"]``).
 * Refuse a token the provider issued with no lifetime: an agent never receives an expired credential.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -61,9 +62,7 @@ class BrokerConfig:
         if not self.discovery_url.startswith(("https://",)):
             raise IdPBrokerError("discovery_url must be https:// — plaintext refused")
         if ":" not in self.secret_ref:
-            raise IdPBrokerError(
-                "secret_ref must be an indirection like env:NAME / kms:arn / vault:path"
-            )
+            raise IdPBrokerError("secret_ref must be an indirection like env:NAME / kms:arn / vault:path")
         if self.max_ttl_s <= 0 or self.max_ttl_s > 43200:
             raise IdPBrokerError("max_ttl_s must be in (0, 43200]")
         for ident, reg in self.agent_clients.items():
@@ -176,21 +175,25 @@ class _OidcBroker(IdPBroker):
 
 class OktaBroker(_OidcBroker):
     """Okta OAuth2 client-credentials broker."""
+
     name = "okta"
 
 
 class EntraBroker(_OidcBroker):
     """Microsoft Entra ID (Azure AD) app-registration broker."""
+
     name = "entra"
 
 
 class PingBroker(_OidcBroker):
     """Ping Identity (PingFederate / PingOne) broker."""
+
     name = "ping"
 
 
 class Auth0Broker(_OidcBroker):
     """Auth0 client-credentials broker. Auth0 issues a token only for a named API (``audience``)."""
+
     name = "auth0"
     requires_audience = True
 
@@ -212,6 +215,12 @@ def resolve_backend(kind: str, config: BrokerConfig, **kw: Any) -> IdPBroker:
 
 
 __all__ = [
-    "Auth0Broker", "AVAILABLE_BACKENDS", "BrokerConfig", "EntraBroker",
-    "OktaBroker", "PingBroker", "resolve_backend", "_redacted",
+    "Auth0Broker",
+    "AVAILABLE_BACKENDS",
+    "BrokerConfig",
+    "EntraBroker",
+    "OktaBroker",
+    "PingBroker",
+    "resolve_backend",
+    "_redacted",
 ]

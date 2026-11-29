@@ -305,7 +305,6 @@ type memPlan struct {
 	sess    string
 	used    map[int]bool
 	choices planChoices
-	count   int
 }
 
 type memPlans struct {

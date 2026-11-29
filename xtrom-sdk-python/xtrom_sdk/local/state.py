@@ -10,6 +10,7 @@ timestamp + a TTL deadline, it can never change or even observe a verdict's comp
 of scope for the determinism scan (scripts/check_invariants.py excludes this file, exactly like the
 decision reporter). hook.py — the real decision path — stays fully scanned.
 """
+
 from __future__ import annotations
 
 import json
@@ -51,7 +52,7 @@ def _base_dir(home: Path | None = None) -> Path:
     return root / ".xtrom" / "local"
 
 
-WORKSPACE_FILE = "workspace.json"   # the workspace mode the shipper last heard (0600, beside the config)
+WORKSPACE_FILE = "workspace.json"  # the workspace mode the shipper last heard (0600, beside the config)
 
 
 def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None:
@@ -59,8 +60,15 @@ def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None
     tamper guard keeps the agent out of ~/.xtrom, as it does for the config (which can already set monitor)."""
     try:
         tmp = base / (WORKSPACE_FILE + ".tmp")
-        tmp.write_text(json.dumps({"mode": wm.get("mode"), "expires_at": wm.get("expires_at"),
-                                   "received_at": time.time() if now is None else now}))
+        tmp.write_text(
+            json.dumps(
+                {
+                    "mode": wm.get("mode"),
+                    "expires_at": wm.get("expires_at"),
+                    "received_at": time.time() if now is None else now,
+                }
+            )
+        )
         try:
             tmp.chmod(0o600)
         except OSError:
@@ -73,6 +81,7 @@ def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None
 def _workspace_mode(config_path: Path, now: float | None) -> tuple[str, str] | None:
     """The workspace decision, or None when this install has never heard one (docs/design/WORKSPACE-MODE.md)."""
     from ..workspace import parse, resolve
+
     try:
         raw = json.loads((config_path.parent / WORKSPACE_FILE).read_text())
     except Exception:
@@ -97,7 +106,7 @@ def resolve_mode(config_path: Path, now: float | None = None) -> tuple[str, str]
     try:
         m = str(json.loads(config_path.read_text()).get("mode", "")).lower()
         cfg_mode = m if m in ("monitor", "enforce") else None
-    except Exception:
+    except Exception:  # noqa: S110 — no readable config: the default mode applies
         pass
     env = os.environ.get("XTROM_MODE", "").strip().lower()
     if env == "enforce" and cfg_mode != "enforce":
@@ -136,6 +145,7 @@ def _ensure_private_dirs(p: LocalPaths) -> None:
 
 def _session_key(session_id: str) -> str:
     import hashlib
+
     clean = _SAFE_ID.sub("-", session_id or "unknown")[:80].strip(".-") or "unknown"
     digest = hashlib.sha256((session_id or "unknown").encode()).hexdigest()[:12]
     return f"{clean}-{digest}.json"

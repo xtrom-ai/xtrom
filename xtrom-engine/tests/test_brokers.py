@@ -9,20 +9,21 @@ document and a token response. They exercise:
 
 tests/test_broker_http.py replays the captured per-provider responses.
 """
+
 from __future__ import annotations
 
 import json
 import os
 
 from xtrom.brokers import (
-    Auth0Broker,
     AVAILABLE_BACKENDS,
+    Auth0Broker,
     BrokerConfig,
     EntraBroker,
     OktaBroker,
     PingBroker,
-    resolve_backend,
     _redacted,
+    resolve_backend,
 )
 from xtrom.brokers._http import FixtureTransport
 from xtrom.interfaces import IdPBrokerError, IssuedCredential
@@ -32,17 +33,22 @@ TOKEN = "https://demo.example/oauth2/token"
 
 
 def _cfg(**kw) -> BrokerConfig:
-    return BrokerConfig(discovery_url=DISCOVERY, client_id="app-abc", secret_ref="env:BROKER_SECRET",
-                        max_ttl_s=3600, **kw)
+    return BrokerConfig(
+        discovery_url=DISCOVERY, client_id="app-abc", secret_ref="env:BROKER_SECRET", max_ttl_s=3600, **kw
+    )
 
 
 def _idp(expires_in: int = 3600) -> FixtureTransport:
     os.environ["BROKER_SECRET"] = "s3cr3t"
-    return FixtureTransport(fixtures={
-        DISCOVERY: (200, json.dumps({"issuer": "https://demo.example", "token_endpoint": TOKEN}).encode()),
-        TOKEN: (200, json.dumps({"access_token": "eyJ.demo.sig", "token_type": "Bearer",
-                                 "expires_in": expires_in}).encode()),
-    })
+    return FixtureTransport(
+        fixtures={
+            DISCOVERY: (200, json.dumps({"issuer": "https://demo.example", "token_endpoint": TOKEN}).encode()),
+            TOKEN: (
+                200,
+                json.dumps({"access_token": "eyJ.demo.sig", "token_type": "Bearer", "expires_in": expires_in}).encode(),
+            ),
+        }
+    )
 
 
 def test_config_refuses_plaintext_discovery() -> None:
@@ -166,8 +172,9 @@ def test_each_agent_can_mint_through_its_own_app_registration() -> None:
     assert b"client_id=app-a" in t.calls[-1][2] and b"a-secret" in t.calls[-1][2]
     shared = b.mint("demo:svc-b", "read", 900)
     assert shared.metadata["client_id"] == "app-abc" and shared.metadata["attribution"] == "shared"
-    strict = EntraBroker(_cfg(agent_clients={"demo:svc-a": ("app-a", "env:AGENT_A_SECRET")}, require_agent_client=True),
-                         transport=_idp())
+    strict = EntraBroker(
+        _cfg(agent_clients={"demo:svc-a": ("app-a", "env:AGENT_A_SECRET")}, require_agent_client=True), transport=_idp()
+    )
     try:
         strict.mint("demo:svc-b", "read", 900)
         raise AssertionError("an agent without its own registration must be refused")

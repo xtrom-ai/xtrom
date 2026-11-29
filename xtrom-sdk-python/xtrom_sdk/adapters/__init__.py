@@ -4,10 +4,11 @@ The adapters are intentionally dependency-free: OpenAI/Anthropic payloads are
 duck-typed dicts/objects, and LangChain/CrewAI tools are wrapped by interface
 shape rather than imported base classes.
 """
+
 from __future__ import annotations
 
-import json
 import inspect
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -76,19 +77,16 @@ def _call_tool(func: Callable, args: dict) -> Any:
 def _with_action_name(name: str, func: Callable) -> Callable:
     try:
         func.__name__ = name
-    except Exception:
+    except Exception:  # noqa: S110 — a callable without a settable name keeps its own
         pass
     return func
 
 
 def _with_arg_signature(func: Callable, names) -> Callable:
     try:
-        params = [
-            inspect.Parameter(str(n), inspect.Parameter.KEYWORD_ONLY, default=None)
-            for n in names
-        ]
+        params = [inspect.Parameter(str(n), inspect.Parameter.KEYWORD_ONLY, default=None) for n in names]
         func.__signature__ = inspect.Signature(params)  # type: ignore[attr-defined]
-    except Exception:
+    except Exception:  # noqa: S110 — a callable without a settable signature keeps its own
         pass
     return func
 
@@ -132,13 +130,19 @@ def _run_guarded(session, name: str, func: Callable, args: dict, *, source: bool
     except Exception as exc:
         if not ran:
             # Anything that breaks adjudication fails closed. The tool has not run.
-            raise BlockedError(type("Decision", (), {
-                "verdict": Verdict.BLOCK,
-                "layer": "adapter:fail-closed",
-                "reason": f"adjudication failed: {exc.__class__.__name__}",
-                "action": name,
-                "reason_code": "xtrom.adjudication_error",
-            })()) from exc
+            raise BlockedError(
+                type(
+                    "Decision",
+                    (),
+                    {
+                        "verdict": Verdict.BLOCK,
+                        "layer": "adapter:fail-closed",
+                        "reason": f"adjudication failed: {exc.__class__.__name__}",
+                        "action": name,
+                        "reason_code": "xtrom.adjudication_error",
+                    },
+                )()
+            ) from exc
         raise
 
 
@@ -161,8 +165,14 @@ def _anthropic_parts(tool_use: Any) -> tuple[str, dict, str | None]:
     return str(name), _loads_args(raw), _get(tool_use, "id", None)
 
 
-def wrap_openai_tools(session, tools: dict[str, Callable], *, sources=(), origins: dict[str, str] | None = None,
-                      return_message: bool = True):
+def wrap_openai_tools(
+    session,
+    tools: dict[str, Callable],
+    *,
+    sources=(),
+    origins: dict[str, str] | None = None,
+    return_message: bool = True,
+):
     """Return a dispatcher for OpenAI Chat Completions / Responses tool calls."""
 
     def dispatch(tool_call):
@@ -172,16 +182,24 @@ def wrap_openai_tools(session, tools: dict[str, Callable], *, sources=(), origin
         else:
             try:
                 result = _run_guarded(
-                    session, name, tools[name], args, source=_source_for(name, sources),
+                    session,
+                    name,
+                    tools[name],
+                    args,
+                    source=_source_for(name, sources),
                     origin=(origins or {}).get(name),
                 )
                 content = _jsonable(result)
             except BlockedError as exc:
                 d = exc.decision
-                content = _jsonable(_blocked_payload(
-                    getattr(d, "action", name), getattr(d, "reason", str(exc)),
-                    layer=getattr(d, "layer", ""), code=getattr(d, "reason_code", "") or "xtrom.block",
-                ))
+                content = _jsonable(
+                    _blocked_payload(
+                        getattr(d, "action", name),
+                        getattr(d, "reason", str(exc)),
+                        layer=getattr(d, "layer", ""),
+                        code=getattr(d, "reason_code", "") or "xtrom.block",
+                    )
+                )
             except StepUpRequired as exc:
                 content = _jsonable(_step_up_payload(exc))
         if not return_message:
@@ -206,16 +224,24 @@ def wrap_anthropic_tools(session, tools: dict[str, Callable], *, sources=(), ori
         else:
             try:
                 result = _run_guarded(
-                    session, name, tools[name], args, source=_source_for(name, sources),
+                    session,
+                    name,
+                    tools[name],
+                    args,
+                    source=_source_for(name, sources),
                     origin=(origins or {}).get(name),
                 )
                 content = _jsonable(result)
             except BlockedError as exc:
                 d = exc.decision
-                content = _jsonable(_blocked_payload(
-                    getattr(d, "action", name), getattr(d, "reason", str(exc)),
-                    layer=getattr(d, "layer", ""), code=getattr(d, "reason_code", "") or "xtrom.block",
-                ))
+                content = _jsonable(
+                    _blocked_payload(
+                        getattr(d, "action", name),
+                        getattr(d, "reason", str(exc)),
+                        layer=getattr(d, "layer", ""),
+                        code=getattr(d, "reason_code", "") or "xtrom.block",
+                    )
+                )
                 is_error = True
             except StepUpRequired as exc:
                 content = _jsonable(_step_up_payload(exc))
@@ -237,9 +263,9 @@ class _WrappedTool:
         self._xtrom_prefer = prefer
         self.name = getattr(tool, "name", tool.__class__.__name__)
         if hasattr(tool, "description"):
-            self.description = getattr(tool, "description")
+            self.description = tool.description
         if hasattr(tool, "args_schema"):
-            self.args_schema = getattr(tool, "args_schema")
+            self.args_schema = tool.args_schema
 
     def __getattr__(self, item):
         return getattr(self._xtrom_tool, item)
@@ -281,13 +307,19 @@ class _WrappedTool:
             raise
         except Exception as exc:
             if not ran:
-                raise BlockedError(type("Decision", (), {
-                    "verdict": Verdict.BLOCK,
-                    "layer": "adapter:fail-closed",
-                    "reason": f"adjudication failed: {exc.__class__.__name__}",
-                    "action": str(self.name),
-                    "reason_code": "xtrom.adjudication_error",
-                })()) from exc
+                raise BlockedError(
+                    type(
+                        "Decision",
+                        (),
+                        {
+                            "verdict": Verdict.BLOCK,
+                            "layer": "adapter:fail-closed",
+                            "reason": f"adjudication failed: {exc.__class__.__name__}",
+                            "action": str(self.name),
+                            "reason_code": "xtrom.adjudication_error",
+                        },
+                    )()
+                ) from exc
             raise
 
     def invoke(self, *args, **kwargs):
@@ -304,7 +336,8 @@ def wrap_langchain_tool(session, tool, *, sources=(), source: bool | None = None
     """Wrap a LangChain/LangGraph-style BaseTool without importing LangChain."""
     name = getattr(tool, "name", tool.__class__.__name__)
     return _WrappedTool(
-        session, tool,
+        session,
+        tool,
         source=_source_for(str(name), sources) if source is None else bool(source),
         origin=origin,
         prefer=("invoke", "_run", "run"),
@@ -315,7 +348,8 @@ def wrap_crewai_tool(session, tool, *, sources=(), source: bool | None = None, o
     """Wrap a CrewAI-style BaseTool without importing CrewAI."""
     name = getattr(tool, "name", tool.__class__.__name__)
     return _WrappedTool(
-        session, tool,
+        session,
+        tool,
         source=_source_for(str(name), sources) if source is None else bool(source),
         origin=origin,
         prefer=("_run", "run", "invoke"),

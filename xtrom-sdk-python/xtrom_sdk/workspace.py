@@ -7,13 +7,14 @@ fail-safe rule: monitor loosens only while it is fresh and unexpired. Enforce, o
 Pure: the caller passes `now` (a session its injected clock, the hook local/state.py), so this module
 reads no clock, like the rest of the enforcement path.
 """
+
 from __future__ import annotations
 
 import calendar
 import re
 import time
 
-FRESH_S = 15 * 60          # monitor heard longer ago than this no longer loosens anything
+FRESH_S = 15 * 60  # monitor heard longer ago than this no longer loosens anything
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 

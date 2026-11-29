@@ -131,19 +131,23 @@ from xtrom_sdk.adapters import wrap_openai_tools, wrap_langchain_tool
 
 session = Session("svc-support-bot")
 
+
 def http_fetch(url: str) -> str: ...
 def http_post(url: str, body: str) -> str: ...
+
 
 dispatch = wrap_openai_tools(
     session,
     {"http_fetch": http_fetch, "http_post": http_post},
-    sources={"http_fetch"},                # output is untrusted ingress
+    sources={"http_fetch"},  # output is untrusted ingress
 )
 
-tool_message = dispatch({
-    "id": "call_1",
-    "function": {"name": "http_fetch", "arguments": "{\"url\":\"https://docs.example\"}"},
-})
+tool_message = dispatch(
+    {
+        "id": "call_1",
+        "function": {"name": "http_fetch", "arguments": '{"url":"https://docs.example"}'},
+    }
+)
 
 safe_langchain_tool = wrap_langchain_tool(session, existing_tool, sources={"retriever"})
 ```
@@ -177,10 +181,10 @@ context is influenced even if the attacker's text is *paraphrased* before it rea
   reworded copy of untrusted content into a later task, so `new_task()` does not clear it.
 
 ```python
-s = Session("svc-support-bot")              # session_taint=True by default
-s.context_tainted                            # True after the first untrusted ingress
-Session("svc-support-bot")                   # a genuinely fresh conversation: a new Session
-Session("batch-bot", session_taint=False)    # opt out (e.g. no untrusted inputs at all)
+s = Session("svc-support-bot")  # session_taint=True by default
+s.context_tainted  # True after the first untrusted ingress
+Session("svc-support-bot")  # a genuinely fresh conversation: a new Session
+Session("batch-bot", session_taint=False)  # opt out (e.g. no untrusted inputs at all)
 ```
 `@s.guard(source=True)` marks where a tool's *output* goes, not what the tool can do, so source
 tools get no special exemption from context taint. Read-only tools (rated `LOW` in the policy,

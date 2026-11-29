@@ -90,3 +90,30 @@ run "the_kms_key_must_be_a_key_arn" {
   expect_failures = [var.hook_token_kms_key_arn]
 }
 
+
+run "logs_are_encrypted_kept_and_traced" {
+  command = plan
+  assert {
+    condition     = aws_cloudwatch_log_group.hook.name == "/aws/lambda/${var.name_prefix}-agentcore-hook" && aws_cloudwatch_log_group.hook.retention_in_days == 365
+    error_message = "the function's log group is created by the module, with a retention"
+  }
+  assert {
+    condition     = length(aws_kms_key.logs) == 1 && aws_kms_key.logs[0].enable_key_rotation
+    error_message = "the module creates a rotating key for the logs when none is given"
+  }
+  assert {
+    condition     = aws_lambda_function.hook.tracing_config[0].mode == "Active"
+    error_message = "X-Ray tracing is active"
+  }
+}
+
+run "a_customer_log_key_replaces_the_module_key" {
+  command = plan
+  variables {
+    log_kms_key_arn = "arn:aws:kms:eu-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+  assert {
+    condition     = length(aws_kms_key.logs) == 0 && aws_cloudwatch_log_group.hook.kms_key_id == var.log_kms_key_arn
+    error_message = "the customer's key encrypts the logs and no module key is created"
+  }
+}

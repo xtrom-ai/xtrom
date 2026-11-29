@@ -6,6 +6,7 @@ can't drift from what customers install.
 
     python3 sdk_audit_requirements.py > sdk-requirements.txt && pip-audit --strict -r sdk-requirements.txt
 """
+
 from __future__ import annotations
 
 import sys
@@ -13,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 PYPROJECT = Path(__file__).resolve().parent.parent / "xtrom-sdk-python" / "pyproject.toml"
-LOCAL = {"xtrom-engine"}            # our own package, audited as source — not on PyPI
+LOCAL = {"xtrom-engine"}  # our own package, audited as source — not on PyPI
 
 
 def requirements(pyproject: Path = PYPROJECT) -> list[str]:

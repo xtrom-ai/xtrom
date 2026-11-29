@@ -8,6 +8,7 @@ verdict. Random cases are seeded: tokens alone and inside URLs, addresses, paths
 
 Run from xtrom-engine/:  python3 scripts/gen_secret_golden.py
 """
+
 from __future__ import annotations
 
 import json
@@ -49,9 +50,23 @@ def random_values(n: int = 3000) -> list[str]:
     out = []
     for _ in range(n):
         tok = "".join(r.choice(alpha + "._-") for _ in range(r.randint(4, 48)))
-        words = "_".join(r.choice(["alpha", "beta", "gamma", "delta9", "orders", "Report"]) for _ in range(r.randint(1, 5)))
-        out.append(r.choice([tok, f"https://h.example/{tok}", f"https://h.example/a?x={tok}&p=2",
-                             f"{tok}@mail.example", f"/srv/{tok}/{words}", tok.lower(), words, f"see {tok} now"]))
+        words = "_".join(
+            r.choice(["alpha", "beta", "gamma", "delta9", "orders", "Report"]) for _ in range(r.randint(1, 5))
+        )
+        out.append(
+            r.choice(
+                [
+                    tok,
+                    f"https://h.example/{tok}",
+                    f"https://h.example/a?x={tok}&p=2",
+                    f"{tok}@mail.example",
+                    f"/srv/{tok}/{words}",
+                    tok.lower(),
+                    words,
+                    f"see {tok} now",
+                ]
+            )
+        )
     return out
 
 
@@ -64,8 +79,14 @@ def main() -> None:
     values = [v for v, _ in NAMED] + benign + random_values()
     vectors = [{"value": v, "secret": looks_like_secret(v)} for v in values]
     with open(os.path.join(os.path.dirname(__file__), "..", "secret_golden.json"), "w") as f:
-        json.dump({"note": "Verdicts of xtrom.core.looks_like_secret; built by scripts/gen_secret_golden.py.",
-                   "vectors": vectors}, f, indent=0)
+        json.dump(
+            {
+                "note": "Verdicts of xtrom.core.looks_like_secret; built by scripts/gen_secret_golden.py.",
+                "vectors": vectors,
+            },
+            f,
+            indent=0,
+        )
         f.write("\n")
     print(f"{len(vectors)} vectors, {sum(v['secret'] for v in vectors)} secret")
 
