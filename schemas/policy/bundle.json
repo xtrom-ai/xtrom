@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xtrom.ai/schemas/policy/bundle.json",
+  "title": "Xtrom signed policy bundle",
+  "description": "The exact payload the control plane signs (app/policy_bundle.payload_bytes) and every enforcer verifies before use: the Go gateway (policy_verify.go) and the Rust engine (engine-bundle). Schema 2 is the base policy with tuning; schema 3 adds plans (planners, directory_tools; docs/design/GATEWAY-PLANS.md) and is served only to enforcers that announce they read it. Within a schema every field is always present.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "tenant",
+    "agent",
+    "version",
+    "env",
+    "capabilities",
+    "allowlist_hosts",
+    "sensitivity_overrides",
+    "signed_at",
+    "untrusted_content_stepup",
+    "known_destinations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "enum": [
+        2,
+        3
+      ],
+      "description": "2: no plans or known-site reads. 3: with planners, directory_tools, allowlisted_reads and fetch_actions. Enforcers refuse any other value."
+    },
+    "tenant": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Workspace the bundle is for; enforcers refuse a bundle for another tenant (replay guard)."
+    },
+    "agent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Agent identity the bundle is for; enforcers refuse a bundle for another agent."
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Policy version, as shown in the console."
+    },
+    "env": {
+      "enum": [
+        "",
+        "dev",
+        "staging",
+        "prod"
+      ],
+      "description": "prod holds destructive tools for a person (STEP_UP)."
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
+      },
+      "description": "Tools the agent may call; any other tool is denied (L4:scope).",
+      "maxItems": 500
+    },
+    "allowlist_hosts": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9*.-]{1,253}(:[0-9]{1,5})?$"
+      },
+      "description": "Hosts a secret may be sent to; a secret leaving for any other host is blocked (L3:secret-egress).",
+      "maxItems": 500
+    },
+    "sensitivity_overrides": {
+      "type": "object",
+      "patternProperties": {
+        "^[A-Za-z0-9_.:/-]{1,128}$": {
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "Per-tool sensitivity; tainted data reaching a HIGH tool needs approval."
+    },
+    "signed_at": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Epoch seconds the bundle was signed; enforcers refuse one older than the bundle in force (rollback guard)."
+    },
+    "untrusted_content_stepup": {
+      "type": "boolean",
+      "description": "Balanced mode: untrusted content in a sensitive call is held for a person instead of blocked."
+    },
+    "known_destinations": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Destinations (emails, accounts, hosts) the customer has said are known; untrusted data may reach them."
+    },
+    "transfer_stepup_threshold": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 10000,
+      "description": "Tighten-only: a wire_transfer above this asks a person. Absent means the built-in 10000, the most it can be (docs/design/POLICY-THRESHOLDS.md)."
+    },
+    "destructive_actions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
+      },
+      "description": "Tighten-only: tools added to the built-in destructive set (rds_delete, kubectl_delete, terraform_apply, execute_shell); in a prod policy they ask a person. Absent means none added."
+    },
+    "max_offline_seconds": {
+      "type": "integer",
+      "minimum": 3600,
+      "maximum": 604800,
+      "description": "How long a gateway may keep enforcing this signed bundle after its last successful refresh while the control plane is unreachable (the workspace's policy_max_offline_hours). Absent: the gateway's own short staleness limit (design/OUTAGE-RESILIENCE.md)."
+    },
+    "planners": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:@/-]{1,128}$"
+      },
+      "description": "Schema 3: identities that may register plans for this agent at the gateway (POST /v1/plans)."
+    },
+    "directory_tools": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
+      },
+      "description": "Schema 3: read tools that list the organisation's own users, channels or accounts; a plan may choose a destination from their results. MCP tools are named mcp:<tool>."
+    },
+    "allowlisted_reads": {
+      "type": "boolean",
+      "description": "Schema 3: a fetch whose every destination is an allowlisted host is not held for untrusted data (docs/design/GATEWAY-PLANS.md)."
+    },
+    "fetch_actions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
+      },
+      "description": "Schema 3: tools that only fetch a URL, besides http_fetch. Built-in writes, destructive tools and write-named tools are refused when published and never treated as fetches."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 3
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "planners",
+          "directory_tools",
+          "allowlisted_reads",
+          "fetch_actions"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "planners"
+              ]
+            },
+            {
+              "required": [
+                "directory_tools"
+              ]
+            },
+            {
+              "required": [
+                "allowlisted_reads"
+              ]
+            },
+            {
+              "required": [
+                "fetch_actions"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "agent": "svc-slack-summary",
+  "allowlist_hosts": [
+    "api.stripe.com"
+  ],
+  "allowlisted_reads": true,
+  "capabilities": [
+    "mcp:get_channels",
+    "mcp:read_page",
+    "mcp:send_message"
+  ],
+  "destructive_actions": [
+    "refund_customer"
+  ],
+  "directory_tools": [
+    "mcp:get_channels"
+  ],
+  "env": "prod",
+  "fetch_actions": [
+    "mcp:read_page"
+  ],
+  "known_destinations": [],
+  "planners": [
+    "orchestrator"
+  ],
+  "schema_version": 3,
+  "sensitivity_overrides": {
+    "refund_customer": "HIGH"
+  },
+  "signed_at": 1700000000,
+  "tenant": "demo",
+  "untrusted_content_stepup": false,
+  "version": 1
+}

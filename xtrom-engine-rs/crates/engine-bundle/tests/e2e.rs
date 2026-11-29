@@ -12,8 +12,12 @@ use engine_core::{Engine, Value, Verdict};
 use engine_taint::{Label, Trust};
 
 fn load(name: &str) -> Vec<u8> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../schemas/policy/examples")
+    let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // The repository root is two levels up in the public repository and three in Xtrom's private one.
+    let path = here.ancestors()
+        .map(|d| d.join("schemas/policy/examples"))
+        .find(|p| p.is_dir())
+        .unwrap_or_else(|| panic!("schemas/policy/examples not found above {here:?}"))
         .join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"))
 }

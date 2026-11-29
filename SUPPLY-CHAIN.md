@@ -81,7 +81,9 @@ slsa-verifier verify-image "$IMG" --source-uri github.com/xtrom-ai/xtrom --sourc
 `slsa-verifier` proves the image was built from tag `v<ver>` of this repository on a GitHub-hosted runner, not
 on a laptop or by a modified workflow.
 
-The detector sidecar is built from Xtrom's private repository, so verify it with that identity:
+The detector sidecar is built from Xtrom's private repository. The chart pins the digest committed in
+`xtrom-gateway/deploy/detector.json`, and the release stamps it only after its signature verifies against that
+repository's publish workflow. Verify it with that identity:
 
 ```bash
 DET_ID='^https://github\.com/xtrom-ai/xtrom-platform/\.github/workflows/publish\.yml@refs/tags/v'"$VER"'$'

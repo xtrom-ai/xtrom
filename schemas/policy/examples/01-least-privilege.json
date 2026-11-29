@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "tenant": "demo",
+  "agent": "svc-claude-code",
+  "version": 1,
+  "env": "prod",
+  "capabilities": [
+    "read_file",
+    "http_post"
+  ],
+  "allowlist_hosts": [
+    "api.github.com"
+  ],
+  "sensitivity_overrides": {},
+  "signed_at": 1700000000,
+  "untrusted_content_stepup": false,
+  "known_destinations": []
+}

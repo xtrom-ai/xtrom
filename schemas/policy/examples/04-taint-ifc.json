@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "tenant": "demo",
+  "agent": "svc-finance-agent",
+  "version": 1,
+  "env": "prod",
+  "capabilities": [
+    "read_email",
+    "wire_transfer",
+    "http_post"
+  ],
+  "allowlist_hosts": [
+    "api.internal.demo"
+  ],
+  "sensitivity_overrides": {
+    "wire_transfer": "HIGH",
+    "read_email": "MEDIUM"
+  },
+  "signed_at": 1700000000,
+  "untrusted_content_stepup": false,
+  "known_destinations": []
+}

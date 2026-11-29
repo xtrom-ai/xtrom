@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "tenant": "demo",
+  "agent": "svc-ops-agent",
+  "version": 1,
+  "env": "prod",
+  "capabilities": [
+    "kubectl_delete",
+    "terraform_apply",
+    "rds_delete",
+    "execute_shell",
+    "drop_table"
+  ],
+  "allowlist_hosts": [],
+  "sensitivity_overrides": {},
+  "signed_at": 1700000000,
+  "untrusted_content_stepup": false,
+  "known_destinations": [],
+  "transfer_stepup_threshold": 2500,
+  "destructive_actions": [
+    "drop_table"
+  ]
+}

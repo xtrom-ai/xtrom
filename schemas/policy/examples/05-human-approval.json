@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "tenant": "demo",
+  "agent": "svc-support-agent",
+  "version": 1,
+  "env": "prod",
+  "capabilities": [
+    "read_ticket",
+    "refund_customer",
+    "http_post"
+  ],
+  "allowlist_hosts": [
+    "api.stripe.com"
+  ],
+  "sensitivity_overrides": {
+    "refund_customer": "HIGH"
+  },
+  "signed_at": 1700000000,
+  "untrusted_content_stepup": false,
+  "known_destinations": [],
+  "destructive_actions": [
+    "refund_customer"
+  ]
+}

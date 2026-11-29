@@ -315,6 +315,16 @@ pub(crate) fn verify_envelope(
 mod tests {
     use super::*;
 
+    /// `schemas/policy/examples`, found by walking up from this crate: the repository root is two levels up in
+    /// the public repository and three in Xtrom's private one.
+    fn policy_examples() -> std::path::PathBuf {
+        let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        here.ancestors()
+            .map(|d| d.join("schemas/policy/examples"))
+            .find(|p| p.is_dir())
+            .unwrap_or_else(|| panic!("schemas/policy/examples not found above {here:?}"))
+    }
+
     /// A complete payload with the given fields overriding the defaults.
     fn bundle(over: &str) -> String {
         let base = r#""schema_version":2,"tenant":"demo","agent":"svc","version":1,"env":"prod","capabilities":["read_file"],"allowlist_hosts":[],"sensitivity_overrides":{},"signed_at":100,"untrusted_content_stepup":false,"known_destinations":[]"#;
@@ -400,8 +410,7 @@ mod tests {
     #[test]
     fn shipped_example_bundles_all_parse() {
         // The example payloads that ship with the schema (schema 2 and 3) parse with the Rust loader.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../../schemas/policy/examples");
+        let root = policy_examples();
         let mut count = 0usize;
         for entry in std::fs::read_dir(&root).unwrap() {
             let path = entry.unwrap().path();

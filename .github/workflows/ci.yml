@@ -133,7 +133,6 @@ jobs:
           ! helm template xtrom "$CHART" $SESS --set inboundAuth.allowUnauthenticated=true --set 'jit.roles[0].agent=a' \
             --set 'jit.roles[0].name=r' --set 'jit.roles[0].role_arn=arn:aws:iam::1:role/r' >/dev/null 2>&1 \
             || { echo "::error::jit.roles without caller authentication must fail rendering"; exit 1; }
-            || { echo "::error::jit.roles without caller authentication must fail rendering"; exit 1; }
       - name: fail-closed default must survive into rendered manifests
         run: |
           CHART=xtrom-gateway/deploy/helm/xtrom-gateway
