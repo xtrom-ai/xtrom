@@ -1,29 +1,38 @@
 # Dependency and action updates, weekly, grouped per ecosystem so each is one reviewable pull request.
 version: 2
+# Every ecosystem waits 7 days before proposing a newly published version (a compromised release is usually
+# caught and pulled within days).
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { actions: { patterns: ["*"] } }
   - package-ecosystem: pip
     directories: ["/xtrom-engine", "/xtrom-sdk-python", "/xtrom-alias/pypi"]
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { python: { patterns: ["*"] } }
   - package-ecosystem: npm
     directory: /xtrom-sdk-ts
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { npm: { patterns: ["*"] } }
   - package-ecosystem: gomod
     directory: /xtrom-gateway
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { go: { patterns: ["*"] } }
   - package-ecosystem: cargo
     directory: /xtrom-engine-rs
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { rust: { patterns: ["*"] } }
   - package-ecosystem: docker
     directory: /xtrom-gateway
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago
   - package-ecosystem: terraform
     directories: ["/xtrom-gateway/deploy/terraform/data_plane_customer_vpc", "/xtrom-gateway/deploy/terraform/agentcore_interceptor"]
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # never propose a version published less than a week ago

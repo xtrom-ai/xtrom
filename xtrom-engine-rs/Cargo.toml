@@ -5,7 +5,7 @@ members = ["crates/engine-core", "crates/engine-taint", "crates/engine-fuzz", "c
 [workspace.package]
 version      = "0.1.0"
 edition      = "2021"
-rust-version = "1.78"
+rust-version = "1.87"
 license      = "Apache-2.0"
 authors      = ["Xtrom, Inc."]
 repository   = "https://github.com/xtrom-ai/xtrom"
