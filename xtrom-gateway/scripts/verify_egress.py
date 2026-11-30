@@ -35,6 +35,7 @@ def direct_tcp(endpoint: str, timeout: float) -> dict:
         with socket.create_connection((host, port), timeout=timeout) as sock:
             if port == 443:
                 ctx = ssl.create_default_context()
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # never offer TLS 1.0/1.1
                 with ctx.wrap_socket(sock, server_hostname=host):
                     pass
         return {

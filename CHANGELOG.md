@@ -8,6 +8,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Packages: `xtrom-engine` 0.4.2, `xtrom-sdk` and `xtrom` 0.5.5, `@xtrom-ai/sdk` 0.8.2 (metadata links to this repository).
+- The egress conformance check offers only TLS 1.2 or newer when probing a direct connection.
 - The Python packages link to this repository (Source, Issues, Changelog) on PyPI.
 - The chart publish step prints Helm's error when a push fails.
 
