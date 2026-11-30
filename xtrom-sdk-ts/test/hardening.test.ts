@@ -26,7 +26,7 @@ test("trimEnd strips only trailing copies and stays linear on a long run", () =>
   assert.ok(performance.now() - t < 50);
 });
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setReporting } from "../src/local/install.ts";
@@ -36,7 +36,8 @@ test("a config that was world-readable holds the token only at 0600, written ato
   const home = mkdtempSync(join(tmpdir(), "xtrom-cfg-"));
   const p = paths(home);
   setReporting(undefined, undefined, home);            // creates the config
-  chmodSync(p.config, 0o644);                           // someone loosened it
+  const fd = openSync(p.config, "r");                   // someone loosened it
+  try { fchmodSync(fd, 0o644); } finally { closeSync(fd); }
   setReporting("https://api.example.test", "xtrom_dp_" + "a".repeat(40), home);
   assert.equal(statSync(p.config).mode & 0o777, 0o600);
   assert.equal(JSON.parse(readFileSync(p.config, "utf8")).token, "xtrom_dp_" + "a".repeat(40));
