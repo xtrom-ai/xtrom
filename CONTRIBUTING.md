@@ -49,6 +49,9 @@ PYTHONPATH=xtrom-engine python3 xtrom-engine/xtrom/cli_fuzz_cross.py --runs 1000
 
 # Packages: build them and prove they protect a clean machine, offline
 pip install --require-hashes -r .github/requirements/build.txt && python3 scripts/check_packages.py --out pkg-out
+
+# Product rules: invariants, a version bump for changed packages, a changelog line for user-visible changes
+python3 scripts/check_invariants.py && python3 scripts/check_versions.py origin/main && python3 scripts/check_changelog.py origin/main
 ```
 
 Fuzz a gateway parser further: `(cd xtrom-gateway && go test ./cmd/gateway -run '^$' -fuzz FuzzParseJWKS -fuzztime 60s)`.

@@ -122,6 +122,20 @@ jobs:
         with: { node-version: "24" }
       - run: pip install --require-hashes -r .github/requirements/build.txt && python3 scripts/check_packages.py --out pkg-out
 
+  product-gates:
+    # The product invariants (fail closed, no clocks, randomness or network in a decision path) and the rule that a
+    # package's code never changes without its version: docs/reference/PRODUCT.md, AGENTS.md.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: product invariants
+        run: python3 scripts/check_invariants.py
+      - name: code changes come with a version bump
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check_versions.py "$BASE_SHA"
+
   dco:
     # Every commit in a pull request is signed off by its author (CONTRIBUTING.md).
     if: github.event_name == 'pull_request'

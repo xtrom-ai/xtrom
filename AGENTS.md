@@ -29,7 +29,11 @@ below are not style preferences. Read [`docs/reference/PRODUCT.md`](docs/referen
 5. **No secrets or customer data** in code, tests or fixtures; fake credentials look fake (`AKIAIOSFODNN7EXAMPLE`).
 6. **Contracts.** Changing what a component sends or reads means regenerating its file in `contracts/`.
 7. **Versions.** A change to a published package bumps its version (`xtrom-engine`, `xtrom-sdk-python` and
-   `xtrom-alias/pypi` move together; `xtrom-sdk-ts` separately) and adds a line to `CHANGELOG.md` [Unreleased].
+   `xtrom-alias/pypi` move together; `xtrom-sdk-ts` separately) and adds a line to `CHANGELOG.md` [Unreleased]
+   (a PR with nothing user-visible is labelled `no-changelog`).
+
+Rules 1, 2 and 7 are scripts you can run: `python3 scripts/check_invariants.py`,
+`python3 scripts/check_versions.py origin/main` and `python3 scripts/check_changelog.py origin/main`.
 
 ## Before you push
 

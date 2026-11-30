@@ -1,0 +1,25 @@
+name: Changelog
+# Every PR that changes what users install says so under ## [Unreleased] in CHANGELOG.md. A PR with nothing
+# user-visible is labelled no-changelog. Its own small workflow, so adding or removing the label re-checks only this.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:   # a newer push to the same branch or PR replaces the run in progress
+  group: changelog-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: user-visible changes are in the changelog
+        env:
+          XTROM_NO_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') && '1' || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_changelog.py "$BASE_SHA"
