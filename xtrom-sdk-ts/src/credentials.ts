@@ -1,6 +1,7 @@
 // Just-in-time AWS credentials from the Xtrom gateway (docs/design/JIT-BROKER.md in the Xtrom repo).
 // Mirrors xtrom_sdk/credentials.py. The agent asks its gateway for a role its operator configured; the gateway
 // checks it is a signed-in agent allowed that role and returns short-lived credentials for this grant only.
+import { trimEnd } from "./enforce.ts";
 import { requireSecureUrl } from "./reporter.ts";
 
 export type AwsCredentials = {
@@ -12,7 +13,7 @@ export class CredentialsError extends Error {}
 export async function credentials(role: string, opts: {
   ttl?: number; gatewayUrl?: string; token?: string; timeoutMs?: number; fetchImpl?: typeof fetch;
 } = {}): Promise<AwsCredentials> {
-  const base = (opts.gatewayUrl ?? process.env.XTROM_GATEWAY_URL ?? "").replace(/\/+$/, "");
+  const base = trimEnd((opts.gatewayUrl ?? process.env.XTROM_GATEWAY_URL ?? ""), "/");
   const url = requireSecureUrl(base) + "/v1/credentials";
   const token = opts.token ?? process.env.XTROM_GATEWAY_TOKEN ?? "";
   if (!token) throw new CredentialsError("no caller token: set XTROM_GATEWAY_TOKEN (credentials go only to a signed-in agent)");

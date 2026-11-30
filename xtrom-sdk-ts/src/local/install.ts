@@ -164,14 +164,25 @@ export function install(scope: Scope = "user", o: InstallOpts = {}): InstallResu
   const url = o.controlPlaneUrl || prev.control_plane_url, token = o.token || prev.token;
   if (url) cfg.control_plane_url = url;
   if (token) cfg.token = token;
-  if (existsSync(p.config)) chmodSync(p.config, 0o600); // an existing file keeps its old mode: tighten it before the token
-  writeFileSync(p.config, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(p.config, 0o600);
+  writePrivate(p.config, JSON.stringify(cfg, null, 2) + "\n");
   return { agent, settingsPath: path, runtime: target, backup: bak, pythonHookPresent };
 }
 
 /** Turn reporting on (both given) or off (both undefined), keeping every other setting (parity: set_reporting).
  *  The same hooks keep deciding locally either way (docs/design/PUBLIC-INSTALL.md). */
+/** Write `text` to `path` readable by this user only, atomically: a fresh 0600 file renamed over the old one, so the
+ *  token is never in a file with a looser mode, even for an instant (an existing file would keep its old mode). */
+function writePrivate(path: string, text: string): void {
+  const tmp = `${path}.${process.pid}.new`;
+  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+  try {
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 export function setReporting(controlPlaneUrl: string | undefined, token: string | undefined, home?: string): boolean {
   if ((controlPlaneUrl === undefined) !== (token === undefined)) throw new Error("reporting needs both a console URL and a token");
   if (controlPlaneUrl) requireSecureUrl(controlPlaneUrl);
@@ -181,9 +192,7 @@ export function setReporting(controlPlaneUrl: string | undefined, token: string 
   delete cfg.control_plane_url; delete cfg.token;
   if (!cfg.mode) cfg.mode = "enforce";
   if (controlPlaneUrl) { cfg.control_plane_url = controlPlaneUrl; cfg.token = token; }
-  if (existsSync(p.config)) chmodSync(p.config, 0o600); // an existing file keeps its old mode: tighten it before the token
-  writeFileSync(p.config, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(p.config, 0o600);
+  writePrivate(p.config, JSON.stringify(cfg, null, 2) + "\n");
   return !!controlPlaneUrl;
 }
 
