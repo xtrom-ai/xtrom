@@ -326,7 +326,13 @@ func parseJWKS(b []byte) (map[string]crypto.PublicKey, error) {
 			for _, x := range e {
 				ei = ei<<8 | int(x)
 			}
-			out[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: ei}
+			// The byte length alone isn't the key size: leading zero bytes make a 256-byte modulus as small as
+			// 1 bit. Require a real 2048-bit modulus and an odd public exponent of at least 3.
+			mod := new(big.Int).SetBytes(n)
+			if mod.BitLen() < 2048 || ei < 3 || ei%2 == 0 {
+				continue
+			}
+			out[k.Kid] = &rsa.PublicKey{N: mod, E: ei}
 		case "EC":
 			if k.Crv != "P-256" {
 				continue

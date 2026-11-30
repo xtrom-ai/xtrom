@@ -9,7 +9,7 @@ updates:
     cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { actions: { patterns: ["*"] } }
   - package-ecosystem: pip
-    directories: ["/xtrom-engine", "/xtrom-sdk-python", "/xtrom-alias/pypi"]
+    directories: ["/xtrom-engine", "/xtrom-sdk-python", "/xtrom-alias/pypi", "/.github/requirements"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }   # never propose a version published less than a week ago
     groups: { python: { patterns: ["*"] } }

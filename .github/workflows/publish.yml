@@ -28,7 +28,7 @@ jobs:
         run: |
           echo "release ${GITHUB_REF_NAME}: engine $(grep -m1 '^version' xtrom-engine/pyproject.toml), sdk $(grep -m1 '^version' xtrom-sdk-python/pyproject.toml), npm $(node -p 'require("./xtrom-sdk-ts/package.json").version')" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: build, inspect, install offline and check protection
-        run: pip install build && python3 scripts/check_packages.py --out pkg-out
+        run: pip install --require-hashes -r .github/requirements/build.txt && python3 scripts/check_packages.py --out pkg-out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: python-packages, path: "pkg-out/py/*", if-no-files-found: error }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
