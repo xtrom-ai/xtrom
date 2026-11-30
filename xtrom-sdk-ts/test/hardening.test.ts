@@ -26,7 +26,7 @@ test("trimEnd strips only trailing copies and stays linear on a long run", () =>
   assert.ok(performance.now() - t < 50);
 });
 
-import { closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setReporting } from "../src/local/install.ts";
@@ -35,13 +35,17 @@ import { paths, WORKSPACE_FILE, writeWorkspaceMode } from "../src/local/hook.ts"
 test("a config that was world-readable holds the token only at 0600, written atomically", () => {
   const home = mkdtempSync(join(tmpdir(), "xtrom-cfg-"));
   const p = paths(home);
-  setReporting(undefined, undefined, home);            // creates the config
-  const fd = openSync(p.config, "r");                   // someone loosened it
-  try { fchmodSync(fd, 0o644); } finally { closeSync(fd); }
+  mkdirSync(p.base, { recursive: true });
+  writeFileSync(p.config, "{}\n", { mode: 0o644 });     // a config someone left world-readable
   setReporting("https://api.example.test", "xtrom_dp_" + "a".repeat(40), home);
-  assert.equal(statSync(p.config).mode & 0o777, 0o600);
-  assert.equal(JSON.parse(readFileSync(p.config, "utf8")).token, "xtrom_dp_" + "a".repeat(40));
-  assert.ok(!existsSync(`${p.config}.${process.pid}.new`), "no temporary file is left behind");
+  const fd = openSync(p.config, "r");                    // one handle: the mode and the content of the same file
+  try {
+    assert.equal(fstatSync(fd).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(readFileSync(fd, "utf8")).token, "xtrom_dp_" + "a".repeat(40));
+  } finally {
+    closeSync(fd);
+  }
+  assert.deepEqual(readdirSync(p.base).filter((f) => f.endsWith(".new")), [], "no temporary file is left behind");
 });
 
 test("only a valid workspace mode reaches the file", () => {
