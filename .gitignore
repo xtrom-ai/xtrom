@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+build/
+dist/
+pkg-out/
+.local-test-state/
+
+# Node
+node_modules/
+
+# Rust
+target/
+
+# Go binaries built in place
+xtrom-gateway/gateway
+xtrom-gateway/cmd/*/gateway
+xtrom-gateway/cmd/*/agentcore-hook
+xtrom-gateway/cmd/*/xtrom
+xtrom-gateway/cmd/fuzz-adapter/fuzz-adapter
+
+# Terraform / OpenTofu
+.terraform/
+*.tfstate
+*.tfstate.*
+xtrom-gateway/deploy/terraform/**/tests/bootstrap.zip
+
+# Local environment
+.env
+.env.*
+.DS_Store
+*.swp
