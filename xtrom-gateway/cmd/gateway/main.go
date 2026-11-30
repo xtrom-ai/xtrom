@@ -1166,7 +1166,7 @@ func main() {
 	// Frozen OTel v1 span emission. Opt-in via XTROM_OTEL_STDOUT=1 for the
 	// dev exporter; production wires XTROM_OTEL_OTLP_ENDPOINT to route to the
 	// deployment's collector. Both paths route through the same AuditSpan
-	// wire shape (parity with product/xtrom-engine/xtrom/telemetry/) so the
+	// wire shape (parity with xtrom-engine/xtrom/telemetry/) so the
 	// SIEM/Grafana consumer sees byte-identical attributes regardless of
 	// whether the decision came from the Python or Go enforcement point.
 	if getenv("XTROM_OTEL_STDOUT", "") == "1" {
@@ -1243,7 +1243,7 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		metrics.Write(w)
 	})
-	// Posted by the egress conformance check (scripts/verify_egress.py); needs the admin token, else 404.
+	// Posted by the egress conformance check (xtrom-gateway/scripts/verify_egress.py); needs the admin token, else 404.
 	adminToken := getenv("XTROM_ADMIN_TOKEN", "")
 	mux.HandleFunc("/v1/admin/forced-egress-attestation", func(w http.ResponseWriter, r *http.Request) {
 		if len(adminToken) < minAdminTokenLen {

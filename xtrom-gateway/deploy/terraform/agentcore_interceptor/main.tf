@@ -1,4 +1,4 @@
-# Xtrom inside Amazon Bedrock AgentCore (product/docs/design/AGENTCORE-INTERCEPTOR.md)
+# Xtrom inside Amazon Bedrock AgentCore (docs/design/AGENTCORE-INTERCEPTOR.md)
 #
 # The Lambda an AgentCore Gateway calls as its REQUEST and RESPONSE interceptor. It forwards each payload to the
 # customer's Xtrom gateway (deployed with ../data_plane_customer_vpc or the Helm chart, with

@@ -204,7 +204,13 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          OUT="$(helm push "dist/xtrom-gateway-${VERSION}.tgz" oci://ghcr.io/xtrom-ai/charts 2>&1)"; echo "$OUT"
+          # Capture Helm's output even when it fails: `set -e` would otherwise stop at the assignment and lose it.
+          if ! OUT="$(helm push "dist/xtrom-gateway-${VERSION}.tgz" oci://ghcr.io/xtrom-ai/charts 2>&1)"; then
+            echo "$OUT"
+            echo "::error::helm push failed (above)"
+            exit 1
+          fi
+          echo "$OUT"
           DIGEST="$(printf '%s\n' "$OUT" | awk '/^Digest:/{print $2}')"
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::helm push reported no digest"; exit 1; }
           cosign sign --yes "ghcr.io/xtrom-ai/charts/xtrom-gateway@${DIGEST}"

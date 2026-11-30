@@ -1,5 +1,5 @@
 // Go parity of the frozen OpenTelemetry span shape shipped in
-// product/xtrom-engine/xtrom/telemetry/__init__.py. The Python and Go
+// xtrom-engine/xtrom/telemetry/__init__.py. The Python and Go
 // runtimes MUST emit byte-identical attribute dicts for identical inputs
 // so downstream consumers (SIEM, Grafana, alerting rules) can pin on the
 // same wire contract regardless of which enforcement point produced the

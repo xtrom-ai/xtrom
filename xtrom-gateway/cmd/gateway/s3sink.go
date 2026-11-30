@@ -1,7 +1,7 @@
 // S3 WORM audit sink — persists every enforcement decision to an S3 bucket
 // with Object Lock (Compliance mode) so a compromised or malicious operator
 // cannot delete or overwrite it. Mirrors the Python S3WormAuditSink shape
-// documented in product/xtrom-engine/xtrom/sinks/__init__.py — same key
+// documented in xtrom-engine/xtrom/sinks/__init__.py — same key
 // layout, same idempotence pattern (If-None-Match), same tenant-safe
 // component regex.
 //

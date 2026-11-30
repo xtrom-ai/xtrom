@@ -1,6 +1,6 @@
 [project]
 name = "xtrom-engine"
-version = "0.4.1"
+version = "0.4.2"
 description = "Deterministic runtime enforcement engine for AI agents (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -11,6 +11,9 @@ dependencies = []  # core has ZERO runtime deps by design (portable, auditable, 
 
 [project.urls]
 Homepage = "https://xtrom.ai"
+Source = "https://github.com/xtrom-ai/xtrom"
+Issues = "https://github.com/xtrom-ai/xtrom/issues"
+Changelog = "https://github.com/xtrom-ai/xtrom/releases"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

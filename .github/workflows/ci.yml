@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [xtrom-engine, xtrom-sdk-python]
+        component: [xtrom-engine, xtrom-sdk-python, xtrom-gateway/scripts]   # the last: the egress conformance check
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -262,4 +262,5 @@ jobs:
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
       - run: tofu fmt -check -recursive
       - run: cd data_plane_customer_vpc && tofu init -backend=false && tofu test
+      - run: cd agent_forced_egress && tofu init -backend=false && tofu validate
       - run: cd agentcore_interceptor && printf x > bootstrap && zip -q tests/bootstrap.zip bootstrap && rm bootstrap && tofu init -backend=false && tofu test

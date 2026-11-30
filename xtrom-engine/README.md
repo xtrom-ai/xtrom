@@ -10,7 +10,7 @@ This is the productized form of the CaMeL / IFC research line — a **guarantee,
 The #1 agentic risk (OWASP ASI01 2026) is goal hijacking via prompt injection — and real 2026 attacks (Agentjacking, Clinejection) hijacked coding agents through poisoned files/tickets. Content filters must *recognise* the malicious text; we make the attack a **data-flow violation** that's blocked structurally.
 
 ## The proof (vs. a probabilistic guardrail)
-On a mixed agent-attack corpus, deterministic enforcement wins where classifiers can't (reproduce it: [`../xtrom-benchmark`](../xtrom-benchmark)):
+On a mixed agent-attack corpus (Xtrom's benchmark harness), deterministic enforcement wins where classifiers can't:
 
 | Attack | detector score | guardrail-only | Xtrom | layer |
 |---|---:|---|---|---|
@@ -124,6 +124,6 @@ hostile input scans in linear time.
   posting private data to a trusted host (public issue / PR) is the canonical trifecta exfil.
 
 ## License, security & contributing
-- **License:** [Apache-2.0](LICENSE) — free to use, embed, and extend.
-- **Security:** found a way past the guarantee? That's exactly what we want — see [`../SECURITY.md`](../SECURITY.md) for coordinated disclosure.
-- **Contributing:** [`../CONTRIBUTING.md`](../CONTRIBUTING.md). Rule #1: the guarantee stays deterministic — detectors may only escalate, never downgrade a BLOCK/STEP_UP.
+- **License:** [Apache-2.0](https://github.com/xtrom-ai/xtrom/blob/main/LICENSE) — free to use, embed, and extend.
+- **Security:** found a way past the guarantee? That's exactly what we want — see [`SECURITY.md`](https://github.com/xtrom-ai/xtrom/blob/main/SECURITY.md) for coordinated disclosure.
+- **Contributing:** [`CONTRIBUTING.md`](https://github.com/xtrom-ai/xtrom/blob/main/CONTRIBUTING.md). Rule #1: the guarantee stays deterministic — detectors may only escalate, never downgrade a BLOCK/STEP_UP.
