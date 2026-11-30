@@ -24,11 +24,27 @@ const out = (stdout: Json | null = null, exitCode = 0, stderr = ""): HookOutput 
 const URL_IN_TEXT = /https?:\/\/[^\s'"<>)]+/i;
 
 /** How the agent starts the hook: `argv` is the exec form, `line()` the shell-string form. */
+/** One Windows command-line argument, exactly as Python's subprocess.list2cmdline writes it (the Python SDK uses
+ *  it, and CommandLineToArgvW reads it back): quoted only when it holds a space or tab or is empty; backslashes
+ *  are literal unless they precede a quote, so a run of them before a quote, or before the closing quote, is
+ *  doubled. */
+export function winQuote(a: string): string {
+  const quote = a === "" || a.includes(" ") || a.includes("\t");
+  let out = quote ? '"' : "", bs = 0;
+  for (const c of a) {
+    if (c === "\\") { bs++; continue; }
+    if (c === '"') { out += "\\".repeat(bs * 2) + '\\"'; bs = 0; continue; }
+    out += "\\".repeat(bs) + c; bs = 0;
+  }
+  out += "\\".repeat(bs);
+  return quote ? out + "\\".repeat(bs) + '"' : out;
+}
+
 export class HookCommand {
   readonly argv: readonly string[];
   constructor(argv: readonly string[]) { this.argv = argv; }
   line(): string {
-    if (process.platform === "win32") return this.argv.map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(" ");
+    if (process.platform === "win32") return this.argv.map(winQuote).join(" ");
     return this.argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'"'"'`)}'`)).join(" ");
   }
 }

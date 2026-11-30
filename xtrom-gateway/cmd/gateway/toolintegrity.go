@@ -611,7 +611,7 @@ func (ti *ToolIntegrity) ApproveLocal(name, hash string) bool {
 	}
 	// An approval made here bypasses the console's signed, audited flow: it is logged, and the next
 	// inventory (sent right away by the admin handler) reports it so the workspace's audit trail records it.
-	log.Printf("ADMIN-AUDIT tool.approved_locally server=%s name=%s hash=%s", ti.server, name, hash)
+	log.Printf("ADMIN-AUDIT tool.approved_locally server=%s name=%s hash=%s", logSafe(ti.server), logSafe(name), logSafe(hash))
 	return true
 }
 

@@ -785,7 +785,8 @@ func logPlanRegistered(tenant string, rec planRec) {
 		actions = append(actions, s.Action)
 	}
 	log.Printf("PLAN-REGISTERED tenant=%s agent=%s planner=%s plan=%s steps=%d tools=%s expires=%d",
-		tenant, rec.Agent, rec.Planner, rec.ID, len(rec.Steps), strings.Join(dedupe(actions), ","), rec.Expires)
+		logSafe(tenant), logSafe(rec.Agent), logSafe(rec.Planner), logSafe(rec.ID), len(rec.Steps),
+		logSafe(strings.Join(dedupe(actions), ",")), rec.Expires)
 }
 
 // resultValues: what a tools/call returned, as values list extraction reads: the structured content, and each

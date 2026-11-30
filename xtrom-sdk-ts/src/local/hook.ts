@@ -214,10 +214,15 @@ export const WORKSPACE_FILE = "workspace.json";
 
 /** Persist the workspace mode from an ingest answer for the hook to apply (atomic, private). */
 export function writeWorkspaceMode(p: LocalPaths, wm: WorkspaceMode, now = Date.now()): void {
+  // Only the two modes and an ISO-8601 or null expiry reach the file, whatever the answer held.
+  if (wm.mode !== "monitor" && wm.mode !== "enforce") return;
+  const expires = wm.expires_at === null || (typeof wm.expires_at === "string" && /^[0-9TZ:.+-]{1,40}$/.test(wm.expires_at))
+    ? wm.expires_at : undefined;
+  if (expires === undefined) return;
   try {
     const file = join(p.base, WORKSPACE_FILE), tmp = `${file}.${process.pid}.new`;
     // received_at in epoch SECONDS: the Python hook shares this file (~/.xtrom/local) and reads seconds.
-    writeFileSync(tmp, JSON.stringify({ mode: wm.mode, expires_at: wm.expires_at, received_at: now / 1000 }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ mode: wm.mode, expires_at: expires, received_at: now / 1000 }), { mode: 0o600 });
     renameSync(tmp, file);
     chmodQuiet(file, 0o600);
   } catch { /* the hook keeps what it had */ }

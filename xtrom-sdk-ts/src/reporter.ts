@@ -10,7 +10,7 @@ import { parseWorkspaceMode, type WorkspaceMode } from "./workspace.ts";
 import { directiveVerifierFromEnv } from "./directive.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { decisionSignals, type Decision } from "./enforce.ts";
+import { decisionSignals, type Decision, trimEnd } from "./enforce.ts";
 import { API_VERSION, SDK_VERSION } from "./version.ts";
 
 export const INGEST_PATH = "/v1/ingest";
@@ -146,7 +146,7 @@ export class DecisionReporter {
 
   constructor(controlPlaneUrl: string, token: string, opts: ReporterOpts = {}) {
     requireSecureUrl(controlPlaneUrl);
-    this.url = controlPlaneUrl.replace(/\/+$/, "") + INGEST_PATH;
+    this.url = trimEnd(controlPlaneUrl, "/") + INGEST_PATH;
     this.token = token;
     this.batch = opts.batch ?? 50;
     this.maxQueue = opts.maxQueue ?? 10_000;

@@ -40,6 +40,13 @@ export interface Decision {
   planned?: boolean;
 }
 
+/** `s` without trailing `ch` characters. A linear scan: `/x+$/` backtracks quadratically on a long run of `x`. */
+export function trimEnd(s: string, ch: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === ch) end--;
+  return end === s.length ? s : s.slice(0, end);
+}
+
 export const Sensitivity = { LOW: 0, MEDIUM: 1, HIGH: 2 } as const;
 
 export const DEFAULT_SENSITIVITY: Readonly<Record<string, number>> = Object.freeze({
@@ -113,7 +120,7 @@ export function decodedViews(text: unknown): string[] {
   const s = safeStr(text);
   const out = new Set<string>([s, [...s].reverse().join("")]);
   for (const m of s.matchAll(ENCODING_TOKEN_RX)) {
-    const tok = m[0], bare = tok.replace(/=+$/g, "");
+    const tok = m[0], bare = trimEnd(tok, "=");
     if (out.size >= 32) break;
     if (tok.includes("%")) {
       try {
@@ -199,7 +206,7 @@ const charClasses = (s: string) => [/[a-z]/, /[A-Z]/, /[0-9]/].filter((rx) => rx
 // The labels left of a host's last two (`<data>.evil.example` → [<data>]): the registrable name can't carry
 // a secret, but labels in front of it can (DNS exfiltration).
 function subdomainLabels(host: string): string[] {
-  return host.split(":")[0].replace(/\.+$/, "").split(".").slice(0, -2);
+  return trimEnd(host.split(":")[0], ".").split(".").slice(0, -2);
 }
 
 function entropyCandidates(tok: string): [string[], boolean] {
@@ -655,7 +662,7 @@ const TEMP_PREFIXES = ["/tmp/", "/var/tmp/", "/private/tmp/", "/dev/shm/"];
 const HOME_PREFIXES = ["~/", "/users/", "/home/"];
 
 function stripPort(host: string): string {
-  let h = host.trim().toLowerCase().replace(/\.+$/, "");
+  let h = trimEnd(host.trim().toLowerCase(), ".");
   if (h.startsWith("[")) { const e = h.indexOf("]"); return e >= 0 ? h.slice(1, e) : h.slice(1); }
   if ((h.match(/:/g) ?? []).length === 1) h = h.split(":", 1)[0];
   return h;

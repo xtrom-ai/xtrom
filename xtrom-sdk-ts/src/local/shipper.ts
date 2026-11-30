@@ -10,6 +10,7 @@
 //   4. emits a liveness heartbeat every interval so the console's Enforcement-health screen can tell
 //      "no attacks" from "enforcement stopped",
 //   5. idle-exits after a quiet grace period, releasing the lock.
+import { trimEnd } from "../enforce.ts";
 import { closeSync, openSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { homedir, hostname } from "node:os";
@@ -97,7 +98,7 @@ async function updateCheck(p: LocalPaths, baseUrl: string, token: string): Promi
     const { deployRuntime } = await import("./install.ts");
     const runtimeTarget = dirname(dirname(fileURLToPath(import.meta.url)));   // …/runtime/sdk-ts
     const auth = { authorization: "Bearer " + token, "x-xtrom-api-version": "1" };
-    const directiveUrl = baseUrl.replace(/\/+$/, "") + "/v1/update-directive";
+    const directiveUrl = trimEnd(baseUrl, "/") + "/v1/update-directive";
     await runUpdateCheck({
       mediator: MEDIATOR, currentVersion: SDK_VERSION, stableId: hostname(),
       trustPath: join(p.base, "update-trust.json"),   // revocations + newest manifest seen
@@ -160,7 +161,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
   const [url, token] = creds(p);
   if (!url || !token) return 0;
   let full: string;
-  try { full = requireSecureUrl(url).replace(/\/+$/, "") + INGEST_PATH; } catch { return 0; }
+  try { full = trimEnd(requireSecureUrl(url), "/") + INGEST_PATH; } catch { return 0; }
   if (!acquireLock(p, now())) return 0;
   const instance = instanceId(p.base);   // STABLE per install — one enforcement point, not one per process
   let [mode, modeSource] = resolveMode(p);
