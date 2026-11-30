@@ -18,7 +18,7 @@ that produced it: issuer `https://token.actions.githubusercontent.com`, and an e
 |---|---|---|---|
 | Gateway image | `ghcr.io/xtrom-ai/xtrom-gateway` | `xtrom-ai/xtrom` `publish.yml@refs/tags/v<ver>` | cosign signature, CycloneDX SBOM attestation, SLSA-3 provenance |
 | Helm chart (image digests stamped in) | `oci://ghcr.io/xtrom-ai/charts/xtrom-gateway` | `xtrom-ai/xtrom` `publish.yml@refs/tags/v<ver>` | cosign signature |
-| ML detector sidecar (opt-in) | `ghcr.io/xtrom-ai/xtrom-detection` | `xtrom-ai/xtrom-platform` `publish.yml@refs/tags/v<ver>` (built from Xtrom's private repository) | cosign signature, CycloneDX SBOM attestation, SLSA-3 provenance |
+| ML detector sidecar (opt-in) | `ghcr.io/xtrom-ai/xtrom-detection` | `xtrom-ai/xtrom-platform` `publish.yml@refs/tags/v<detector ver>` (built from Xtrom's private repository, at its own release tag) | cosign signature, CycloneDX SBOM attestation, SLSA-3 provenance |
 | Python packages | PyPI `xtrom`, `xtrom-engine`, `xtrom-sdk` | `xtrom-ai/xtrom` `publish.yml`, environment `registries` | PyPI attestations (PEP 740) |
 | TypeScript SDK | npm `@xtrom-ai/sdk` | `xtrom-ai/xtrom` `publish.yml`, environment `registries` | npm provenance, registry signatures |
 | Release source tarball | GitHub release assets | `slsa3.yml` (SLSA generator) | SLSA-3 provenance (`*.intoto.jsonl`) |
@@ -86,7 +86,8 @@ The detector sidecar is built from Xtrom's private repository. The chart pins th
 repository's publish workflow. Verify it with that identity:
 
 ```bash
-DET_ID='^https://github\.com/xtrom-ai/xtrom-platform/\.github/workflows/publish\.yml@refs/tags/v'"$VER"'$'
+# the detector has its own release tag (xtrom-gateway/deploy/detector.json records which one this chart pins)
+DET_ID='^https://github\.com/xtrom-ai/xtrom-platform/\.github/workflows/publish\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
 cosign verify ghcr.io/xtrom-ai/xtrom-detection@sha256:<digest-from-step-1> \
   --certificate-identity-regexp "$DET_ID" --certificate-oidc-issuer "$ISS"
 ```

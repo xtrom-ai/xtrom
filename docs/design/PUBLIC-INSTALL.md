@@ -72,15 +72,11 @@ The website must deploy after the production release that ships `xtrom log` and 
 | npm | `@xtrom-ai/sdk` | TypeScript SDK and the `xtrom` CLI (engine built in) |
 | PyPI | `xtrom` | the short name: no code, installs `xtrom-sdk` at the same version (`xtrom-alias/pypi`). npm has none: it refuses `xtrom` as too close to `xterm` (2026-11-27), so npm uses `npx @xtrom-ai/sdk install` |
 
-- **Trusted publishing, no long-lived tokens.** `publish.yml` (dispatched by the Release workflow on the tag)
-  already had PyPI/npm jobs, off behind the `PUBLISH_SDK` variable since an earlier self-hosted-only stance.
-  They now: build once and run `scripts/check_packages.py` (`packages-check`), upload exactly those files via
-  PyPI Trusted Publishing with PEP 740 attestations and npm trusted publishing, staged for approval (npm provenance
-  needs a public source repository, so it is off while this one is private; the old
-  `NPM_TOKEN` is no longer used), and upload only for a Release run by someone in `SDK_PUBLISHERS`, from the `registries` environment (`v*` tags
-  only). The free plan has no approval rule for private repos, so that allowlist is the gate (`SUPPLY-CHAIN.md`). CI runs the
-  same check on every change (`packages` job, `make test-packages`). xtrom-jit and xtrom-benchmark are no
-  longer in the public upload: they aren't part of the developer install and aren't checked.
+- **Trusted publishing, no long-lived tokens.** The public repository (`xtrom-ai/xtrom`) publishes the packages:
+  its `publish.yml` builds once, runs `scripts/check_packages.py`, and uploads exactly those files from the
+  `registries` environment (`v*` tags, a maintainer's approval), via PyPI Trusted Publishing with PEP 740
+  attestations and npm trusted publishing (staged for approval, with provenance). No registry token exists. CI
+  runs the same check on every change (`packages` job).
 - **Typosquatting.** Publishing under the names the website gives, with provenance, is the defence; the
   console's `/pkgs` path stays for air-gapped and enterprise installs that pin hashes.
 - **Verification** is documented in `SUPPLY-CHAIN.md` next to the existing image signatures.

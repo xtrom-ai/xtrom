@@ -80,14 +80,17 @@ ISS=https://token.actions.githubusercontent.com
 # 1. The chart was produced by our release workflow for this tag
 cosign verify "ghcr.io/xtrom-ai/charts/xtrom-gateway:$VER" --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISS"
 
-# 2. The images it pins are signed by the same workflow and carry SLSA-3 build provenance
-for img in xtrom-gateway xtrom-detection; do
-  DIGEST=$(helm show values oci://ghcr.io/xtrom-ai/charts/xtrom-gateway --version "$VER" | yq ".$( [ $img = xtrom-gateway ] && echo image || echo detector.image ).digest")
-  cosign verify "ghcr.io/xtrom-ai/$img@$DIGEST" --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISS"
-  slsa-verifier verify-image "ghcr.io/xtrom-ai/$img@$DIGEST" --source-uri github.com/xtrom-ai/xtrom --source-tag "v$VER"
-done
+# 2. The gateway image it pins: signed by the same workflow, with SLSA-3 build provenance from this repository
+GW=$(helm show values oci://ghcr.io/xtrom-ai/charts/xtrom-gateway --version "$VER" | yq '.image.digest')
+cosign verify "ghcr.io/xtrom-ai/xtrom-gateway@$GW" --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISS"
+slsa-verifier verify-image "ghcr.io/xtrom-ai/xtrom-gateway@$GW" --source-uri github.com/xtrom-ai/xtrom --source-tag "v$VER"
 
-# 3. Install, refusing to render any image that is not digest-pinned
+# 3. The detector image it pins (opt-in sidecar): built in Xtrom's private repository at its own release tag
+DET=$(helm show values oci://ghcr.io/xtrom-ai/charts/xtrom-gateway --version "$VER" | yq '.detector.image.digest')
+DET_ID='^https://github\.com/xtrom-ai/xtrom-platform/\.github/workflows/publish\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
+cosign verify "ghcr.io/xtrom-ai/xtrom-detection@$DET" --certificate-identity-regexp "$DET_ID" --certificate-oidc-issuer "$ISS"
+
+# 4. Install, refusing to render any image that is not digest-pinned
 helm install xtrom oci://ghcr.io/xtrom-ai/charts/xtrom-gateway --version "$VER" \
   -n xtrom --create-namespace -f my-values.yaml --set requireImageDigest=true
 ```
