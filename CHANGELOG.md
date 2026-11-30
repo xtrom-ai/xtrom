@@ -1,0 +1,44 @@
+# Changelog
+
+Notable changes to what this repository publishes: the Python and TypeScript SDKs and engine (PyPI, npm), the gateway
+image and the Helm chart (GHCR). Each release is a `vX.Y.Z` tag; packages keep their own versions, listed per
+release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Fixed
+
+- The Python packages link to this repository (Source, Issues, Changelog) on PyPI.
+- The chart publish step prints Helm's error when a push fails.
+
+### Changed
+
+- The forced-egress Terraform module (`xtrom-gateway/deploy/terraform/agent_forced_egress`) and the egress
+  conformance check (`xtrom-gateway/scripts/verify_egress.py`) are published here, with the gateway.
+- Every `LICENSE` is the verbatim Apache-2.0 text.
+
+## [0.20.0] - 2026-11-30
+
+The first release from this repository.
+
+Packages: `xtrom-engine` 0.4.1, `xtrom-sdk` and `xtrom` 0.5.4 (PyPI), `@xtrom-ai/sdk` 0.8.1 (npm), gateway image and
+Helm chart 0.20.0 (GHCR), ML detector 0.20.0 (pinned in the chart).
+
+### Security
+
+- The gateway refuses weak RSA keys in an identity provider's key set: a 256-byte modulus with leading zeros could
+  be as small as 1 bit. Found by fuzzing; the parsers of untrusted input are fuzzed.
+- TypeScript SDK: the token config is written as a fresh `0600` file renamed into place; a workspace mode from the
+  control plane is written only if valid; Windows hook command lines quote exactly as `subprocess.list2cmdline`;
+  trailing-character trims are linear.
+- The gateway escapes newlines in logged names, so a request can't forge a log line.
+- The Python SDK verifies signed directives and update manifests only with a P-256 key.
+
+### Changed
+
+- Releases are built and signed from this repository: PyPI attestations, npm provenance, and cosign signatures, SBOMs
+  and SLSA-3 provenance for the gateway image and chart (`SUPPLY-CHAIN.md`).
+- The customer Terraform modules live with the gateway (`xtrom-gateway/deploy/terraform`).
+
+[Unreleased]: https://github.com/xtrom-ai/xtrom/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/xtrom-ai/xtrom/releases/tag/v0.20.0

@@ -1,7 +1,7 @@
 # Security policy
 
-Please report vulnerabilities privately to **security@xtrom.ai** (or GitHub's "Report a vulnerability" on this
-repository). Don't open a public issue for a security problem.
+Please report vulnerabilities privately: [open a private security advisory](https://github.com/xtrom-ai/xtrom/security/advisories/new)
+on this repository, or email **security@xtrom.ai**. Don't open a public issue for a security problem.
 
 - We acknowledge within **2 business days** and keep you updated until it's fixed.
 - Include what you found, how to reproduce it, and the version (`xtrom version`, `pip show xtrom-sdk`, image digest).

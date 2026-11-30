@@ -1,6 +1,6 @@
 // Parity tests for the frozen OTel span shape. Every assertion here
 // mirrors an assertion in
-// product/xtrom-engine/tests/test_telemetry.py so the two runtimes emit
+// xtrom-engine/tests/test_telemetry.py so the two runtimes emit
 // byte-identical spans for identical decisions.
 package main
 

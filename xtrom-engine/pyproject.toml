@@ -11,6 +11,9 @@ dependencies = []  # core has ZERO runtime deps by design (portable, auditable, 
 
 [project.urls]
 Homepage = "https://xtrom.ai"
+Source = "https://github.com/xtrom-ai/xtrom"
+Issues = "https://github.com/xtrom-ai/xtrom/issues"
+Changelog = "https://github.com/xtrom-ai/xtrom/releases"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

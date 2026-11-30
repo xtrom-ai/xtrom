@@ -1,25 +1,124 @@
 # Xtrom
 
-Deterministic runtime enforcement for AI agents: the engine, SDKs, coding-agent hook and gateway that decide every
-tool call before it runs. Untrusted data can't steer a sensitive action, and secrets can't leave to a host you didn't
-allow, however the request is worded. The same rules run in every runtime and are tested against shared vectors.
+[![CI](https://github.com/xtrom-ai/xtrom/actions/workflows/ci.yml/badge.svg)](https://github.com/xtrom-ai/xtrom/actions/workflows/ci.yml)
+[![Security](https://github.com/xtrom-ai/xtrom/actions/workflows/security.yml/badge.svg)](https://github.com/xtrom-ai/xtrom/actions/workflows/security.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/xtrom-ai/xtrom/badge)](https://scorecard.dev/viewer/?uri=github.com/xtrom-ai/xtrom)
+[![PyPI](https://img.shields.io/pypi/v/xtrom-sdk?label=PyPI)](https://pypi.org/project/xtrom-sdk/)
+[![npm](https://img.shields.io/npm/v/@xtrom-ai/sdk?label=npm)](https://www.npmjs.com/package/@xtrom-ai/sdk)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+Deterministic runtime enforcement for AI agents. Xtrom decides every tool call before it runs: untrusted data
+(web pages, files, tool output, other agents) can't steer a sensitive action, and secrets can't leave to a
+destination you didn't allow, however the request is worded. No model makes the decision, so a cleverer prompt
+can't talk its way past it.
+
+This repository holds everything that runs next to your agents: the engine (Python and Rust), the Python and
+TypeScript SDKs with the hook for coding agents, and the gateway for MCP and HTTP tools. The same rules run in all
+four runtimes and are tested against shared golden vectors.
+
+## Protect the coding agents on your machine
+
+No account, no configuration. Claude Code, Cursor, Codex, Gemini CLI, Windsurf and Copilot CLI are detected:
+
+```bash
+npx -y @xtrom-ai/sdk install          # or: pipx install xtrom && xtrom install
+xtrom status                           # what is protected
+xtrom log                              # what was decided, and why
+```
+
+It starts in `enforce` mode; `xtrom install --monitor` only records. `xtrom connect` sends decisions to an Xtrom
+console if you have one.
+
+## Guard your own agent's tools
+
+**Python** (`pip install xtrom-sdk`):
+
+```python
+from xtrom.core import Policy
+from xtrom_sdk import BlockedError, Session
+
+session = Session("svc-support-bot", Policy.default(), mode="enforce")
+
+
+@session.guard(source=True, origin="web")  # what it returns is untrusted
+def http_fetch(url): ...  # the function name is the action: built-ins are in-policy
+
+
+@session.guard()
+def send_email(to, body): ...
+
+
+page = http_fetch(url="https://example.com/ticket/42")
+try:
+    send_email(to="partner@example.org", body=page)  # untrusted text steering a send
+except BlockedError as e:
+    print(e.decision.reason)  # L3 taint: blocked before it ran
+```
+
+Adapters wrap OpenAI tool calls, LangChain tools and others: [`xtrom-sdk-python`](xtrom-sdk-python/README.md).
+
+**TypeScript** (`npm install @xtrom-ai/sdk`):
+
+```ts
+import { Session } from "@xtrom-ai/sdk";
+
+const s = new Session("svc-support-agent", { mode: "enforce" });
+const readPage = s.guard("http_fetch", async ({ url }) => (await fetch(url)).text(), { source: true, origin: "web" });
+const sendEmail = s.guard("send_email", async ({ to, body }) => mailer.send(to, body));
+
+const page = await readPage({ url });
+await sendEmail({ to, body: page });   // throws BlockedError: untrusted content can't drive the send
+```
+
+More: [`xtrom-sdk-ts`](xtrom-sdk-ts/README.md).
+
+## Put the gateway in front of MCP servers and HTTP tools
+
+The gateway enforces the same rules inline, with no change to agent code: as an MCP proxy, an authorize API and an
+egress proxy. Run it from the signed image or the Helm chart:
+
+```bash
+helm install xtrom oci://ghcr.io/xtrom-ai/charts/xtrom-gateway --version <release> \
+  -n xtrom --create-namespace --set requireImageDigest=true -f my-values.yaml
+```
+
+Configuration, Kubernetes and AWS (Terraform modules for ECS in your VPC, Bedrock AgentCore and forced egress):
+[`xtrom-gateway`](xtrom-gateway/README.md).
+
+## How it decides
+
+Each call goes through layers; only the deterministic ones make the guarantee (L0 normalisation and secret
+detection, L3 taint and information flow, L4 policy). The answer is ALLOW, STEP_UP (a person approves) or BLOCK,
+with a reason code. Anything that fails, fails closed. What exactly is guaranteed, and what isn't:
+[`docs/reference/GUARANTEES.md`](docs/reference/GUARANTEES.md) ·
+[`docs/reference/ARCHITECTURE.md`](docs/reference/ARCHITECTURE.md) · design notes in [`docs/design`](docs/design).
+
+## Repository
 
 | Folder | What it is | Install |
 |---|---|---|
 | `xtrom-engine/` | Python reference engine (zero dependencies) | `pip install xtrom-engine` |
-| `xtrom-engine-rs/` | Rust engine: the same rules, checked against the same golden vectors | build from source |
-| `xtrom-sdk-python/` | Python SDK, framework adapters, the `xtrom` CLI for coding agents | `pip install xtrom-sdk` · `pipx install xtrom` |
-| `xtrom-sdk-ts/` | TypeScript SDK and CLI (engine built in) | `npm install @xtrom-ai/sdk` · `npx -y @xtrom-ai/sdk install` |
-| `xtrom-gateway/` | Go gateway for MCP and HTTP tools, egress proxy, Helm chart | `ghcr.io/xtrom-ai/xtrom-gateway` |
-| `contracts/` | What each component sends to and reads from the Xtrom control plane | |
+| `xtrom-engine-rs/` | Rust engine: the same rules, differentially fuzzed against the Python one | build from source |
+| `xtrom-sdk-python/` | Python SDK, framework adapters, the `xtrom` CLI | `pip install xtrom-sdk` · `pipx install xtrom` |
+| `xtrom-sdk-ts/` | TypeScript SDK and CLI (engine built in, no runtime dependencies) | `npm install @xtrom-ai/sdk` |
+| `xtrom-gateway/` | Go gateway, Helm chart, Terraform modules, egress conformance check | `ghcr.io/xtrom-ai/xtrom-gateway` |
+| `contracts/` | What each component sends to and reads from an Xtrom control plane | |
+| `schemas/policy/` | The signed policy bundle format | |
+| `docs/` | Guarantees, architecture, design notes | |
 
-Protect the coding agents on your machine, no account needed:
+## Verify what you install
 
-```bash
-npx -y @xtrom-ai/sdk install        # or: pipx install xtrom && xtrom install
-```
+Every release is built from a tag here, with no long-lived tokens: PyPI attestations, npm provenance, and cosign
+signatures, SBOMs and SLSA-3 provenance for the images and chart. How to check each:
+[`SUPPLY-CHAIN.md`](SUPPLY-CHAIN.md). Changes per release: [`CHANGELOG.md`](CHANGELOG.md) and
+[Releases](https://github.com/xtrom-ai/xtrom/releases).
 
-Docs: https://xtrom.ai/install · Verifying releases: [`SUPPLY-CHAIN.md`](SUPPLY-CHAIN.md) · Security reports:
-[`SECURITY.md`](SECURITY.md) · Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+## Contributing, security, conduct
 
-Apache-2.0. The hosted control plane and console (https://xtrom.ai) are separate products.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): building and testing each part, the parity rule, sign-off (DCO).
+- [`SECURITY.md`](SECURITY.md): report vulnerabilities privately; we acknowledge within 2 business days.
+- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+- Working with a coding agent? [`AGENTS.md`](AGENTS.md) is written for it.
+
+Apache-2.0. Xtrom's hosted console and control plane (https://xtrom.ai) are separate products; nothing here needs
+them.

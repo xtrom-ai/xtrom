@@ -159,8 +159,8 @@ can't send gateway or MCP-proxy heartbeats, tool inventories or pin pulls.
 
 ## Forced egress posture
 The gateway only enforces traffic routed through it. Set up network controls (Kubernetes
-`agentNetworkPolicy` or Terraform `modules/agent_forced_egress`) so agents cannot reach the
-Internet directly, then run `product/scripts/verify_egress.py` inside the agent workload. The
+`agentNetworkPolicy` or Terraform `deploy/terraform/agent_forced_egress`) so agents cannot reach the
+Internet directly, then run `scripts/verify_egress.py` (stdlib-only Python) inside the agent workload. The
 report can be POSTed to `POST /v1/admin/forced-egress-attestation` with the admin bearer token, or
 loaded with `XTROM_FORCED_EGRESS=verified` / `XTROM_FORCED_EGRESS_ATTESTATION_FILE`.
 

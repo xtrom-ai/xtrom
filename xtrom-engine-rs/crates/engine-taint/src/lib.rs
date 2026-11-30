@@ -1,7 +1,7 @@
 //! Information-flow-control (IFC) lattice.
 //!
 //! Mirrors `xtrom.core.Label` and `xtrom.core.join` in the Python reference
-//! (see `product/xtrom-engine/xtrom/core.py`). Deterministic, allocation-free
+//! (see `xtrom-engine/xtrom/core.py`). Deterministic, allocation-free
 //! on the decision path, and never fails.
 //!
 //! Invariants (PRODUCT.md):

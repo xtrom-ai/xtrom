@@ -16,6 +16,9 @@ xtrom = "xtrom_sdk.local.cli:main"
 
 [project.urls]
 Homepage = "https://xtrom.ai"
+Source = "https://github.com/xtrom-ai/xtrom"
+Issues = "https://github.com/xtrom-ai/xtrom/issues"
+Changelog = "https://github.com/xtrom-ai/xtrom/releases"
 
 [build-system]
 requires = ["hatchling"]

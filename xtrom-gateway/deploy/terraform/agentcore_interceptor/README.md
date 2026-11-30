@@ -3,7 +3,7 @@
 The Lambda an Amazon Bedrock AgentCore Gateway calls as its REQUEST and RESPONSE interceptor. It forwards each
 payload to your Xtrom gateway and returns its answer, so tool calls get Xtrom's decision before Cedar policy and
 the target. It decides nothing itself, and refuses the call if Xtrom doesn't answer within `timeout_ms`.
-Design: `product/docs/design/AGENTCORE-INTERCEPTOR.md`.
+Design: [`docs/design/AGENTCORE-INTERCEPTOR.md`](https://github.com/xtrom-ai/xtrom/blob/main/docs/design/AGENTCORE-INTERCEPTOR.md).
 
 ## Steps
 
