@@ -7,6 +7,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
   schedule:
     - cron: "23 5 * * 1"      # weekly: new advisories against unchanged code
 
@@ -19,15 +20,12 @@ permissions:
 
 env:
   ACTIONLINT_VERSION: "v1.7.9"
-  ZIZMOR_VERSION: "1.20.0"
   HADOLINT_VERSION: "2.14.0"
   HADOLINT_SHA256: "6bf226944684f56c84dd014e8b979d27425c0148f61b3bd99bcc6f39e9dc5a47"
   TRIVY_VERSION: "0.75.0"
   TRIVY_SHA256: "c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f"
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-  SEMGREP_VERSION: "1.180.0"
-  PIP_AUDIT_VERSION: "2.10.1"
   GOSEC_VERSION: "v2.29.0"
   GOVULNCHECK_VERSION: "v1.8.0"
   CARGO_AUDIT_VERSION: "0.22.2"
@@ -43,8 +41,10 @@ jobs:
         with: { python-version: "3.12" }
       - name: actionlint (workflow syntax, expressions, and shellcheck over every run script)
         run: go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+      - name: dependabot.yml parses (actionlint doesn't read it)
+        run: ruby -ryaml -e 'YAML.load_file(".github/dependabot.yml").fetch("updates").each { |u| u.fetch("schedule").fetch("interval"); u.fetch("cooldown") }'
       - name: zizmor (workflow security)
-        run: pip install "zizmor==${ZIZMOR_VERSION}" && zizmor --offline .github/workflows
+        run: pip install --require-hashes -r .github/requirements/zizmor.txt && zizmor --offline .github/workflows
       - name: shellcheck (shell scripts)
         run: |
           shellcheck --version | head -2
@@ -78,7 +78,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - run: pip install "semgrep==${SEMGREP_VERSION}"
+      - run: pip install --require-hashes -r .github/requirements/semgrep.txt
       # Excluded rules, each owned by another gate:
       #   detected-aws-access-key / detected-private-key → gitleaks, with a fixture allowlist
       #   go math-random-used → gosec G404, with inline #nosec on the one (jitter) use
@@ -127,7 +127,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - run: pip install "pip-audit==${PIP_AUDIT_VERSION}"
+      - run: pip install --require-hashes -r .github/requirements/pip-audit.txt
       # The Python SDK's runtime deps including opt-in extras, read from its pyproject (the TypeScript SDK has
       # no runtime dependencies; scripts/check_packages.py enforces that).
       - run: python3 scripts/sdk_audit_requirements.py > /tmp/sdk-requirements.txt && pip-audit --strict -r /tmp/sdk-requirements.txt
@@ -145,3 +145,19 @@ jobs:
           echo "${TRIVY_SHA256}  $f" | sha256sum -c -
           tar -xzf "$f" trivy && sudo mv trivy /usr/local/bin/
       - run: trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore.yaml --skip-dirs '**/node_modules' .
+
+  fuzz:
+    # Weekly: each gateway fuzz target explores for two minutes (every test run already replays the seed corpora).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: xtrom-gateway/go.mod, cache: false }
+      - name: fuzz the parsers that read untrusted input
+        working-directory: xtrom-gateway
+        run: |
+          for t in FuzzParseJWKS FuzzVerifyEnvelope FuzzCanonical FuzzParsers; do
+            go test ./cmd/gateway -run '^$' -fuzz "^${t}\$" -fuzztime 120s
+          done

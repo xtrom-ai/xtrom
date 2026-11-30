@@ -23,7 +23,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - run: pip install pytest
+      - run: pip install --require-hashes -r .github/requirements/test.txt
       # The SDK runs without its optional extras, so its zero-dependency paths are what CI tests.
       - env:
           COMPONENT: ${{ matrix.component }}
@@ -37,7 +37,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - run: pip install ruff==0.17.5
+      - run: pip install --require-hashes -r .github/requirements/lint.txt
       - run: ruff check --no-cache . && ruff format --check .
 
   type-check:
@@ -47,7 +47,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - run: pip install mypy==1.19.1 cryptography
+      - run: pip install --require-hashes -r .github/requirements/typecheck.txt
       - run: cd xtrom-engine && mypy --config-file ../mypy.ini xtrom
       - run: cd xtrom-sdk-python && MYPYPATH=../xtrom-engine mypy --config-file ../mypy.ini xtrom_sdk
 
@@ -120,7 +120,7 @@ jobs:
         with: { python-version: "3.12" }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: "24" }
-      - run: pip install build && python3 scripts/check_packages.py --out pkg-out
+      - run: pip install --require-hashes -r .github/requirements/build.txt && python3 scripts/check_packages.py --out pkg-out
 
   dco:
     # Every commit in a pull request is signed off by its author (CONTRIBUTING.md).
