@@ -122,6 +122,57 @@ jobs:
         with: { node-version: "24" }
       - run: pip install --require-hashes -r .github/requirements/build.txt && python3 scripts/check_packages.py --out pkg-out
 
+  product-gates:
+    # The product invariants (fail closed, no clocks, randomness or network in a decision path) and the rule that a
+    # package's code never changes without its version: docs/reference/PRODUCT.md, AGENTS.md.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: product invariants
+        run: python3 scripts/check_invariants.py
+      - name: code changes come with a version bump
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check_versions.py "$BASE_SHA"
+
+  worm-integration:
+    # LocalStack-backed WORM sink integration: real S3 API, real Object Lock,
+    # cross-tenant isolation, idempotent puts, retention envelope. Blocking.
+    runs-on: ubuntu-latest
+    services:
+      localstack:
+        image: localstack/localstack:3.8@sha256:b279c01f4cfb8f985a482e4014cabc1e2697b9d7a6c8c8db2e40f4d9f93687c7
+        env:
+          SERVICES: s3
+          DEBUG: 0
+        ports:
+          - 4566:4566
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: install boto3 + pytest
+        run: pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/requirements/test-aws.txt"
+      - name: wait for LocalStack ready
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:4566/_localstack/health >/dev/null 2>&1; then
+              echo "LocalStack up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "LocalStack did not become ready" >&2; exit 1
+      - name: run S3 WORM cross-tenant integration tests
+        env:
+          XTROM_LOCALSTACK_ENDPOINT: http://localhost:4566
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: us-east-1
+        run: cd xtrom-engine && python3 -m pytest -q tests/test_worm_localstack.py
+
+
   dco:
     # Every commit in a pull request is signed off by its author (CONTRIBUTING.md).
     if: github.event_name == 'pull_request'
