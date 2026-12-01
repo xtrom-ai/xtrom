@@ -18,6 +18,9 @@ that produced it: issuer `https://token.actions.githubusercontent.com`, and an e
 |---|---|---|---|
 | Gateway image | `ghcr.io/xtrom-ai/xtrom-gateway` | `xtrom-ai/xtrom` `publish.yml@refs/tags/v<ver>` | cosign signature, CycloneDX SBOM attestation, SLSA-3 provenance |
 | Helm chart (image digests stamped in) | `oci://ghcr.io/xtrom-ai/charts/xtrom-gateway` | `xtrom-ai/xtrom` `publish.yml@refs/tags/v<ver>` | cosign signature |
+
+Tags and chart versions ending in `-rc` are release candidates, published for Xtrom's QA before a release is
+approved. Install the release version: its image tag points at the same signed digest the candidate had.
 | ML detector sidecar (opt-in) | `ghcr.io/xtrom-ai/xtrom-detection` | `xtrom-ai/xtrom-platform` `publish.yml@refs/tags/v<detector ver>` (built from Xtrom's private repository, at its own release tag) | cosign signature, CycloneDX SBOM attestation, SLSA-3 provenance |
 | Python packages | PyPI `xtrom`, `xtrom-engine`, `xtrom-sdk` | `xtrom-ai/xtrom` `publish.yml`, environment `registries` | PyPI attestations (PEP 740) |
 | TypeScript SDK | npm `@xtrom-ai/sdk` | `xtrom-ai/xtrom` `publish.yml`, environment `registries` | npm provenance, registry signatures |
