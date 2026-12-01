@@ -12,10 +12,11 @@ publish.yml verifies it again before stamping it into the chart.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
+import ssl
 import sys
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,13 +34,24 @@ _ACCEPT = ", ".join(
 )
 
 
-def _get(url: str, token: str | None = None, method: str = "GET") -> tuple[bytes, dict[str, str]]:
+def _get(path: str, token: str | None = None, method: str = "GET") -> tuple[bytes, dict[str, str]]:
+    """One HTTPS request to ghcr.io: the host and scheme are fixed, only the path varies."""
     headers = {"Accept": _ACCEPT}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers, method=method)  # fixed https://ghcr.io URLs only
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read(), {k.lower(): v for k, v in r.headers.items()}
+    tls = ssl.create_default_context()  # certificate and hostname verified
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    # The audit rule is about Pythons that skipped certificate checks; this context verifies (TLS 1.2+).
+    conn = http.client.HTTPSConnection("ghcr.io", timeout=30, context=tls)  # nosemgrep: httpsconnection-detected
+    try:
+        conn.request(method, path, headers=headers)
+        r = conn.getresponse()
+        body = r.read()
+        if r.status != 200:
+            raise SystemExit(f"ghcr.io {method} {path.split('?')[0]}: HTTP {r.status}")
+        return body, {k.lower(): v for k, v in r.getheaders()}
+    finally:
+        conn.close()
 
 
 def newest(tags: list[str]) -> str | None:
@@ -48,12 +60,12 @@ def newest(tags: list[str]) -> str | None:
 
 
 def latest() -> tuple[str, str]:
-    token = json.loads(_get(f"https://ghcr.io/token?scope=repository:{REPO}:pull")[0])["token"]
-    tags = json.loads(_get(f"https://ghcr.io/v2/{REPO}/tags/list?n=10000", token)[0]).get("tags") or []
+    token = json.loads(_get(f"/token?scope=repository:{REPO}:pull")[0])["token"]
+    tags = json.loads(_get(f"/v2/{REPO}/tags/list?n=10000", token)[0]).get("tags") or []
     version = newest(tags)
     if version is None:
         raise SystemExit(f"no released X.Y.Z tag on ghcr.io/{REPO}")
-    digest = _get(f"https://ghcr.io/v2/{REPO}/manifests/{version}", token, "HEAD")[1].get("docker-content-digest", "")
+    digest = _get(f"/v2/{REPO}/manifests/{version}", token, "HEAD")[1].get("docker-content-digest", "")
     if not _DIGEST.match(digest):
         raise SystemExit(f"ghcr.io/{REPO}:{version} returned no digest")
     return version, digest
