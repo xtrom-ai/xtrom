@@ -62,4 +62,6 @@ Replay shows which recent decisions would change before the policy ships.
 
 - Python, TypeScript, Go and Rust agree on golden vectors that exercise both settings.
 - The gateway enforces both from the signed bundle; the widening detection names the changes.
-- A gateway-only AgentDojo oracle run reproduces the tuned numbers; the website drops "SDK only".
+- A gateway-only AgentDojo oracle run reproduces the tuned numbers; the website drops "SDK only". Done 2026-12-02:
+  through the gateway, 0.0% attacker side effects, 15.5% of legitimate tasks held, none blocked
+  ([GATEWAY-PLANS.md](GATEWAY-PLANS.md), "Measured").
