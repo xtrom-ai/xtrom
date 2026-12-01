@@ -75,7 +75,7 @@ The website must deploy after the production release that ships `xtrom log` and 
 - **Trusted publishing, no long-lived tokens.** The public repository (`xtrom-ai/xtrom`) publishes the packages:
   its `publish.yml` builds once, runs `scripts/check_packages.py`, and uploads exactly those files from the
   `registries` environment (`v*` tags, a maintainer's approval), via PyPI Trusted Publishing with PEP 740
-  attestations and npm trusted publishing (staged for approval, with provenance). No registry token exists. CI
+  attestations and npm trusted publishing (with provenance). No registry token exists. CI
   runs the same check on every change (`packages` job).
 - **Typosquatting.** Publishing under the names the website gives, with provenance, is the defence; the
   console's `/pkgs` path stays for air-gapped and enterprise installs that pin hashes.

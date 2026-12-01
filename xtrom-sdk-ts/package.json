@@ -1,6 +1,6 @@
 {
   "name": "@xtrom-ai/sdk",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Xtrom SDK — deterministic runtime enforcement for AI agent tools (taint/IFC + policy + fusion), plus a hook for coding agents (Claude Code, Copilot CLI, Cursor, Codex, Gemini CLI, Windsurf) via `npx @xtrom-ai/sdk install`.",
   "license": "Apache-2.0",
   "type": "module",

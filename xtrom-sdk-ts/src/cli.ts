@@ -18,7 +18,7 @@ import { SDK_VERSION } from "./version.ts";
 const HELP = `xtrom ${SDK_VERSION} — deterministic runtime firewall for AI coding agents
 
 Usage:
-  xtrom install [--agent A] [--project] [--monitor] [--url URL (--token TOKEN | --token-stdin)]
+  xtrom install [--agent A] [--project] [--monitor] [--strict] [--url URL (--token TOKEN | --token-stdin)]
                                           Add Xtrom hooks to your coding agents (user scope by
                                           default); --url/--token store reporting creds 0600.
                                           --token-stdin reads the token from XTROM_INSTALL_TOKEN,
@@ -126,7 +126,7 @@ export async function run(argv: string[]): Promise<number> {
     ({ values } = parseArgs({
       args: rest, strict: true, allowPositionals: false,
       options: {
-        project: { type: "boolean" }, monitor: { type: "boolean" }, json: { type: "boolean" },
+        project: { type: "boolean" }, monitor: { type: "boolean" }, strict: { type: "boolean" }, json: { type: "boolean" },
         url: { type: "string" }, token: { type: "string" }, "token-stdin": { type: "boolean" }, agent: { type: "string" },
         all: { type: "boolean" }, since: { type: "string" }, limit: { type: "string" }, off: { type: "boolean" },
       },
@@ -162,7 +162,7 @@ export async function run(argv: string[]): Promise<number> {
         let r;
         try {
           r = install(scope, {
-            agent, monitor: !!values.monitor,
+            agent, monitor: !!values.monitor, strict: !!values.strict,
             controlPlaneUrl: values.url as string | undefined, token,
           });
         } catch (e) { // includes malformed JSON: the file is left untouched

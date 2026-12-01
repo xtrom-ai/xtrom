@@ -31,9 +31,9 @@ either rule is broken, or if a workflow uses a loose signing-identity pattern.
 
 Publishing runs only from `.github/workflows/publish.yml` on a `v*` tag, in the `registries` environment. That
 environment admits only `v*` tags and needs a maintainer's approval, and tags are protected by a ruleset. PyPI and
-npm accept uploads only from that workflow and environment. npm releases are also **staged**: each version goes
-live only after a maintainer approves it on npmjs.com with 2FA, and the trusted publisher allows staging only, so
-even a modified workflow can't publish directly.
+npm accept uploads only from that workflow and environment (trusted publishing: no registry token exists). Tags are
+created by `.github/workflows/release.yml`, using a deploy key that only the `release` environment holds and only
+`main` can use; it may commit nothing but the changelog and the detector pin.
 
 What's inside the packages: only what runs (Python source, the built JavaScript and its TypeScript source,
 README, licence). Nothing is minified or obfuscated, on purpose: the SDK runs inside your agents, so you can read

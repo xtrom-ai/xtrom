@@ -35,6 +35,27 @@ def test_an_unreadable_payload_passes_by_default_and_blocks_in_strict_mode(monke
     assert _denied(*_run(monkeypatch, "[1, 2]"))
 
 
+@pytest.mark.parametrize("hint", [["--event", "pre"], []])  # with and without the agent's event hint
+@pytest.mark.parametrize("stdin", ["not json", "", "   "])
+def test_a_non_payload_is_never_denied_by_default_and_blocks_in_strict_mode(monkeypatch, home, stdin, hint):
+    def run():
+        monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+        out = io.StringIO()
+        monkeypatch.setattr("sys.stdout", out)
+        return H.main(hint), out.getvalue()
+
+    assert not _denied(*run())
+    monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
+    assert _denied(*run())
+
+
+def test_after_the_call_strict_mode_has_nothing_to_block(monkeypatch, home):
+    monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
+    monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    assert H.main(["--event", "post"]) == 0
+
+
 def test_an_internal_failure_blocks_in_strict_mode(monkeypatch, home):
     def boom(*a, **k):
         raise RuntimeError("bug")
