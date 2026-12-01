@@ -6,6 +6,15 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Strict mode now blocks every call the coding-agent hook can't read** (`xtrom-sdk` and `xtrom` 0.5.6,
+  `@xtrom-ai/sdk` 0.8.3). In the Python SDK, text that wasn't JSON or an empty payload passed even in strict mode
+  when the agent gave no event hint. The TypeScript SDK had no strict mode at all, so it ignored `strict` in the
+  shared `~/.xtrom/local/config.json` that `xtrom install --strict` writes; it now honours it and
+  `XTROM_HOOK_STRICT=1`, has `install --strict`, and keeps the setting on re-install. Default (non-strict)
+  behaviour is unchanged: an unreadable payload is never denied, so a broken hook can't break the agent.
+
 ### Fixed
 
 - Packages: `xtrom-engine` 0.4.2, `xtrom-sdk` and `xtrom` 0.5.5, `@xtrom-ai/sdk` 0.8.2 (metadata links to this repository).

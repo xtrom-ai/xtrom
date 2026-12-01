@@ -977,7 +977,9 @@ def main(argv: list[str] | None = None) -> int:
     payload: dict[str, Any] = {}
     try:
         raw = sys.stdin.read()
-        parsed = json.loads(raw) if raw.strip() else {}
+        if not raw.strip():  # nothing to decide on
+            return _refuse(agent, event_hint) if _strict() else 0
+        parsed = json.loads(raw)
         if not isinstance(parsed, dict):
             return _refuse(agent, event_hint) if _strict() else 0
         payload = parsed
@@ -990,8 +992,8 @@ def main(argv: list[str] | None = None) -> int:
             tool_input = _got_tool_input if isinstance(_got_tool_input := canon.get("tool_input"), dict) else {}
             _, is_sink = classify_tool(str(canon.get("tool_name") or ""), tool_input)
             event = str(canon.get("hook_event_name") or "")
-            if strict:
-                return _emit(adapter.render(event, "deny", _STRICT_REASON))
+            if strict:  # an unreadable payload names no event: refuse by the hint or exit status instead
+                return _emit(adapter.render(event, "deny", _STRICT_REASON)) if event else _refuse(agent, event_hint)
             return _emit(
                 adapter.render(
                     event,

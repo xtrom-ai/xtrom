@@ -760,24 +760,51 @@ function emit(o: HookOutput): number {
   return o.exitCode;
 }
 
+const STRICT_REASON = "Xtrom couldn't check this tool call, and this machine runs Xtrom in strict mode, so it is blocked";
+
+/** Strict mode (managed fleets): a hook that can't decide blocks the call instead of letting it run. On with
+ *  `xtrom install --strict` (config, shared with the Python SDK) or XTROM_HOOK_STRICT=1; the environment can only
+ *  turn it on (parity: state.strict). */
+export function isStrict(p: LocalPaths = paths()): boolean {
+  if (["1", "true", "yes"].includes((process.env.XTROM_HOOK_STRICT ?? "").trim().toLowerCase())) return true;
+  try { return readConfig(p).strict === true; } catch { return false; }
+}
+
+/** Strict mode's answer when the hook can't decide: deny through the agent's own protocol, else exit 2 (every
+ *  supported agent treats exit 2 from a pre-tool hook as a block). After the call there is nothing to block. */
+function refuse(agent: string, event: string | null): number {
+  if (["post", "posttooluse", "after"].includes((event ?? "").toLowerCase())) return 0;
+  try { return emit(getAdapter(agent).verdict("deny", STRICT_REASON)); } catch {
+    process.stderr.write(STRICT_REASON + "\n");
+    return 2;
+  }
+}
+
 /** Hook entrypoint. Returns the process exit code (2 = block, for agents that deny by exit status). */
 export async function main(argv: string[] = []): Promise<number> {
   const { agent, event } = parseHookArgs(argv);
   let payload: Json = {};
   try {
     const raw = await readStdin();
-    const parsed = raw.trim() ? JSON.parse(raw) : {};
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return 0;
+    if (!raw.trim()) return isStrict() ? refuse(agent, event) : 0; // nothing to decide on
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return isStrict() ? refuse(agent, event) : 0;
     payload = parsed;
     return emit(await handleAgent(payload, agent, event));
   } catch {
+    let strict = false;
+    try { strict = isStrict(); } catch { strict = false; }
     try {
       const adapter = getAdapter(agent);
       const canon = adapter.normalize(payload, event);
       const [, isSink] = classifyTool(String(canon.tool_name ?? ""), inputOf(canon));
-      return emit(adapter.render(String(canon.hook_event_name ?? ""), isSink ? "ask" : null,
+      const ev = String(canon.hook_event_name ?? "");
+      if (strict) return ev ? emit(adapter.render(ev, "deny", STRICT_REASON)) : refuse(agent, event);
+      return emit(adapter.render(ev, isSink ? "ask" : null,
         "Xtrom local hook failed safely; ask before running this sink tool"));
-    } catch { /* nothing safe left to do */ }
+    } catch {
+      if (strict) return refuse(agent, event);
+    }
   }
   return 0;
 }

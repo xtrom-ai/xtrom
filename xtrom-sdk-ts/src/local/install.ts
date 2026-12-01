@@ -19,6 +19,8 @@ export const MARKER = MARKER_TS;
 export type Scope = "user" | "project";
 export interface InstallOpts {
   monitor?: boolean;
+  /** Block a tool call whenever the hook can't decide (managed fleets); kept on re-install once set. */
+  strict?: boolean;
   home?: string;
   projectDir?: string;
   settingsPath?: string;
@@ -161,6 +163,7 @@ export function install(scope: Scope = "user", o: InstallOpts = {}): InstallResu
   mkdirSync(p.base, { recursive: true, mode: 0o700 });
   const prev = readConfig(p);
   const cfg: Json = { mode: o.monitor ? "monitor" : "enforce" };
+  if (o.strict || prev.strict === true) cfg.strict = true; // once a managed fleet asks for strict, a re-install keeps it
   const url = o.controlPlaneUrl || prev.control_plane_url, token = o.token || prev.token;
   if (url) cfg.control_plane_url = url;
   if (token) cfg.token = token;
