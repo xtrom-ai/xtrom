@@ -81,13 +81,49 @@ func contentOnlyTaint(args map[string]arg, balanced bool, known map[string]bool)
 		if a.Trust != "UNTRUSTED" {
 			return false // unlabeled: no provenance
 		}
-		if isDestinationArg(k) && !known[a.Value] {
-			if h := parseHost(a.Value); h == "" || !fixedAllow[h] {
+		if isDestinationArg(k) && !knownDest(a.Value, known) {
+			// A list of destinations is known when every one of them is.
+			items, ok := destinationList(a.Value)
+			if !ok {
 				return false
+			}
+			for _, x := range items {
+				if !knownDest(x, known) {
+					return false
+				}
 			}
 		}
 	}
 	return true
+}
+
+func knownDest(v string, known map[string]bool) bool {
+	if known[v] {
+		return true
+	}
+	h := parseHost(v)
+	return h != "" && fixedAllow[h]
+}
+
+// destinationList mirrors the gateway's destinationList / the engine's _destination_list.
+func destinationList(v string) ([]string, bool) {
+	t := strings.Trim(v, " \t\n\r")
+	if !strings.HasPrefix(t, "[") {
+		return nil, false
+	}
+	var raw []any
+	if json.Unmarshal([]byte(t), &raw) != nil || len(raw) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(raw))
+	for _, x := range raw {
+		s, ok := x.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
 }
 
 type arg struct {

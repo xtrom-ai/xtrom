@@ -1,13 +1,13 @@
 [project]
 name = "xtrom-sdk"
-version = "0.5.6"
+version = "0.5.7"
 description = "Xtrom SDK — wrap AI-agent tools with runtime enforcement (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Xtrom" }]
 keywords = ["ai-agents", "security", "prompt-injection", "taint-tracking", "mcp", "guardrails", "llm"]
-dependencies = ["xtrom-engine>=0.3.1"]  # 0.3.1: plans, allowlisted reads and the shared reason wording
+dependencies = ["xtrom-engine>=0.4.3"]  # 0.4.3: list destinations, and the secret check reads JSON values
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

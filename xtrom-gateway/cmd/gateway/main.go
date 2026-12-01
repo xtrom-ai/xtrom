@@ -315,16 +315,56 @@ func contentOnlyTaint(tainted []string, args map[string]Arg, allow map[string]bo
 			return false // no provenance at all → stay fail-closed
 		}
 		if isDestinationArg(k) {
-			if tun.known[a.Value] {
+			if knownDestination(a.Value, allow, tun) {
 				continue
 			}
-			if h := parseHost(a.Value); h != "" && len(allow) > 0 && allow[h] {
+			// A list of destinations (participants, recipients) is known when every one of them is.
+			if items, ok := destinationList(a.Value); ok && allKnown(items, allow, tun) {
 				continue
 			}
 			return false
 		}
 	}
 	return true
+}
+
+func knownDestination(v string, allow map[string]bool, tun tuning) bool {
+	if tun.known[v] {
+		return true
+	}
+	h := parseHost(v)
+	return h != "" && len(allow) > 0 && allow[h]
+}
+
+func allKnown(items []string, allow map[string]bool, tun tuning) bool {
+	for _, x := range items {
+		if !knownDestination(x, allow, tun) {
+			return false
+		}
+	}
+	return true
+}
+
+// destinationList: the destinations in a list-valued argument, which arrives as a JSON array of strings. ok=false
+// when it is not one, is empty, or holds anything but strings. Identical to xtrom.core._destination_list.
+func destinationList(v string) ([]string, bool) {
+	t := strings.Trim(v, " \t\n\r")
+	if !strings.HasPrefix(t, "[") {
+		return nil, false
+	}
+	var raw []any
+	if json.Unmarshal([]byte(t), &raw) != nil || len(raw) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(raw))
+	for _, x := range raw {
+		s, ok := x.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
 }
 
 func sens(a string) int { return sensWith(a, nil) }

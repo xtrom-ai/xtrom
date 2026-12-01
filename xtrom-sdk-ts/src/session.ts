@@ -71,6 +71,33 @@ function str(v: unknown): string {
 export const TRACKER_MAX_ENTRIES = 1024;
 export const TRACKER_MAX_CHARS = 8 * 1024 * 1024;
 
+const MAX_DEPTH = 32;
+const MAX_LEAVES = 10_000;
+
+function isContainer(v: unknown): v is object {
+  return Array.isArray(v) || v instanceof Set || v instanceof Map ||
+    (v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype);
+}
+
+/** The scalar values inside an array, Set, Map or plain object (values, not keys: keys are the argument's shape),
+ * or null past the depth or size bounds. Mirrors the Python SDK's _leaves. */
+function leavesOf(value: unknown): unknown[] | null {
+  const out: unknown[] = [];
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  let seen = 0;
+  while (stack.length) {
+    const [x, depth] = stack.pop()!;
+    if (isContainer(x)) {
+      if (depth >= MAX_DEPTH) return null;
+      const items = Array.isArray(x) ? x : x instanceof Set ? [...x] : x instanceof Map ? [...x.values()] : Object.values(x);
+      seen += items.length;
+      if (seen > MAX_LEAVES) return null;
+      for (const y of items) stack.push([y, depth + 1]);
+    } else out.push(x);
+  }
+  return out;
+}
+
 class TaintTracker {
   private recorded: Array<{ s: string; label: Label }> = [];
   private chars = 0;
@@ -90,8 +117,24 @@ class TaintTracker {
     const s = str(value);
     let trust: Trust = "TRUSTED", origin = "arg";
     let isSecret = looksLikeSecret(s) || isKnownSecret(this.policy, value);
+    // A list or object is derived from untrusted output when ANY value in it is: its serialisation as a whole never
+    // appears in a tool's output, so ["eve@evil.example"] read from an injected message would pass as trusted.
+    const texts = [s];
+    if (isContainer(value)) {
+      const leaves = leavesOf(value);
+      if (leaves === null) { // deeper or larger than we read: anything recorded untrusted may be in it
+        if (this.recorded.some((r) => r.label.trust === "UNTRUSTED")) return { trust: "UNTRUSTED", isSecret, origin: "arg:unbounded" };
+      } else {
+        for (const x of leaves) {
+          if (x === null || x === undefined) continue;
+          if (isKnownSecret(this.policy, x) || (typeof x === "string" && looksLikeSecret(x))) isSecret = true;
+          const t = str(x);
+          if (t) texts.push(t);
+        }
+      }
+    }
     for (const { s: rs, label } of this.recorded) {
-      if (rs && (s.includes(rs) || rs.includes(s))) {
+      if (rs && texts.some((t) => t.includes(rs) || rs.includes(t))) {
         if (label.trust === "UNTRUSTED") { trust = "UNTRUSTED"; origin = label.origin; }
         if (label.isSecret) isSecret = true;
       }

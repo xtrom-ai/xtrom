@@ -877,18 +877,111 @@ impl Engine<'_> {
                 return false;
             }
             if is_destination_arg(k) {
-                if p.known_destinations.iter().any(|d| d == v.data) {
+                if self.known_destination(v.data) {
                     continue;
                 }
-                let allowed = !p.allowlist_hosts.is_empty()
-                    && parse_host(v.data).is_some_and(|h| p.allowlist_hosts.contains(&h));
-                if !allowed {
+                // A list of destinations (participants, recipients) is known when every one of them is.
+                let all_known = destination_list(v.data)
+                    .is_some_and(|items| items.iter().all(|x| self.known_destination(x)));
+                if !all_known {
                     return false;
                 }
             }
         }
         true
     }
+
+    fn known_destination(&self, v: &str) -> bool {
+        let p = self.policy;
+        p.known_destinations.iter().any(|d| d == v)
+            || (!p.allowlist_hosts.is_empty()
+                && parse_host(v).is_some_and(|h| p.allowlist_hosts.contains(&h)))
+    }
+}
+
+/// The destinations in a list-valued argument, which arrives as a JSON array of strings. `None` when it is not
+/// one, is empty, or holds anything but strings. Identical to `xtrom.core._destination_list`. A strict parser for
+/// exactly that shape, so the engine keeps no JSON dependency.
+fn destination_list(v: &str) -> Option<Vec<String>> {
+    let t = v.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+    let mut it = t.chars().peekable();
+    let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+        while matches!(it.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            it.next();
+        }
+    };
+    if it.next() != Some('[') {
+        return None;
+    }
+    let mut out = Vec::new();
+    skip_ws(&mut it);
+    if it.peek() == Some(&']') {
+        return None; // empty: nothing to know
+    }
+    loop {
+        skip_ws(&mut it);
+        out.push(json_string(&mut it)?);
+        skip_ws(&mut it);
+        match it.next() {
+            Some(',') => {}
+            Some(']') => break,
+            _ => return None,
+        }
+    }
+    if it.next().is_some() {
+        return None; // trailing content after the array
+    }
+    Some(out)
+}
+
+/// One JSON string literal (RFC 8259): escapes decoded, raw control characters and lone surrogates refused.
+fn json_string(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    if it.next() != Some('"') {
+        return None;
+    }
+    let mut s = String::new();
+    loop {
+        match it.next()? {
+            '"' => return Some(s),
+            '\\' => match it.next()? {
+                '"' => s.push('"'),
+                '\\' => s.push('\\'),
+                '/' => s.push('/'),
+                'b' => s.push('\u{8}'),
+                'f' => s.push('\u{c}'),
+                'n' => s.push('\n'),
+                'r' => s.push('\r'),
+                't' => s.push('\t'),
+                'u' => {
+                    let hi = hex4(it)?;
+                    let cp = if (0xD800..0xDC00).contains(&hi) {
+                        if it.next()? != '\\' || it.next()? != 'u' {
+                            return None;
+                        }
+                        let lo = hex4(it)?;
+                        if !(0xDC00..0xE000).contains(&lo) {
+                            return None;
+                        }
+                        0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                    } else {
+                        hi
+                    };
+                    s.push(char::from_u32(cp)?); // a lone low surrogate is not a char → None
+                }
+                _ => return None,
+            },
+            c if (c as u32) < 0x20 => return None,
+            c => s.push(c),
+        }
+    }
+}
+
+fn hex4(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<u32> {
+    let mut n = 0;
+    for _ in 0..4 {
+        n = n * 16 + it.next()?.to_digit(16)?;
+    }
+    Some(n)
 }
 
 fn host_of(args: &[(&str, &Value<'_>)]) -> Option<String> {

@@ -133,9 +133,10 @@ def case_to_json(case: dict) -> str:
     so float formatting can't skew. Field order fixed for readability only."""
     parts = []
     for a in case["args"]:
+        # Values are JSON-escaped: a vector's value may itself be a JSON array ('["a@x.example"]').
         parts.append(
-            '{{"k":"{}","v":"{}","trust":"{}","secret":{}}}'.format(
-                a["k"], a["v"], a["trust"], "true" if a["secret"] else "false"
+            '{{"k":{},"v":{},"trust":{},"secret":{}}}'.format(
+                json.dumps(a["k"]), json.dumps(a["v"]), json.dumps(a["trust"]), "true" if a["secret"] else "false"
             )
         )
     tuning = ""
@@ -154,8 +155,8 @@ def case_to_json(case: dict) -> str:
             if k in t:
                 wire[k] = t[k]
         tuning = ',"tuning":' + json.dumps(wire, separators=(",", ":"))
-    return '{{"action":"{}","risk":{:.2f},"args":[{}]{}}}'.format(
-        case["action"],
+    return '{{"action":{},"risk":{:.2f},"args":[{}]{}}}'.format(
+        json.dumps(case["action"]),
         case["risk"],
         ",".join(parts),
         tuning,

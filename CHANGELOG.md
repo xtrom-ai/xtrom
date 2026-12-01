@@ -6,6 +6,22 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A list or object argument is labelled by the values inside it** (`xtrom-sdk` and `xtrom` 0.5.7,
+  `@xtrom-ai/sdk` 0.8.4). Both SDKs judged a structured argument by its serialisation as a whole, which never
+  appears in a tool's output, so `recipients=["eve@evil.example"]` taken from an injected message passed as
+  trusted where the same address as a string was blocked. With session taint on (the default) the call was held for
+  approval instead of blocked; with it off, it ran. It is now blocked like the string. The gateway was not affected.
+
+### Fixed
+
+- A list of destinations (`participants`, `recipients`) counts as known when every one of them is a known destination
+  or on an allowlisted host (`xtrom-engine` 0.4.3, both SDKs, the gateway). Before, a list never matched, so balanced
+  mode blocked legitimate calls to known people instead of asking.
+- The secret check reads a JSON list or object value by its strings, so a list of email addresses is no longer taken
+  for a secret (`xtrom-engine` 0.4.3, `@xtrom-ai/sdk` 0.8.4, the gateway). Credentials inside one are still caught.
+
 ## [0.21.0] - 2026-12-01
 
 ### Security
