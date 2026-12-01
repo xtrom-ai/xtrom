@@ -64,9 +64,12 @@ its line under `CHANGELOG.md` [Unreleased]. Releasing is then one click and one 
 1. **Actions → Release → Run workflow** on `main` (`gh workflow run release.yml`). It checks that `main`'s CI is
    green, takes the next version from [Unreleased] (`scripts/release.py`), pins the newest signed ML detector for the
    chart (`scripts/detector_pin.py`), stamps the changelog, commits and tags `vX.Y.Z`, and creates the GitHub release.
-2. The tag starts `publish.yml`: the gateway image and the Helm chart are signed and published straight away.
-   **Approve the `registries` deployment** in that run to upload to PyPI and npm (with attestations and provenance).
-   That approval is the only manual step.
+2. The tag starts `publish.yml`, which builds every artifact once as a **candidate**: the wheels and npm tarball
+   (run artifacts), the signed gateway image (`X.Y.Z-rc`) and chart (`X.Y.Z-rc`); `candidates.json` lists them.
+   Xtrom's QA tests exactly those.
+3. **Approve the `registries` deployment once QA has passed.** That one approval uploads the same files to PyPI and
+   npm (attestations, provenance), adds the release tags to the tested image digest, and republishes the tested
+   chart as `X.Y.Z` (only its version line changes). It is the only manual step.
 
 `main` and `v*` tags are protected; the one credential allowed past them is the `release` environment's deploy key,
 usable only from `main`, and the Release workflow refuses to push a commit that changes anything but `CHANGELOG.md`
