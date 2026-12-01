@@ -106,7 +106,8 @@ cloud-metadata and link-local addresses always, and loopback, private, CGNAT and
 they fall in a range listed here (e.g. `10.20.0.0/16` for an internal API). An allowlisted name that resolves
 into your network is refused too.
 
-**Control plane:** `XTROM_CONTROL_PLANE_URL` + `XTROM_AGENT` enable the
+**Control plane:** `XTROM_CONTROL_PLANE_URL` + `XTROM_TENANT` (your workspace ID, shown in the console; the Helm
+chart's `controlPlane.tenant`) + `XTROM_AGENT` enable the
 **policy cache** (poll `/v1/policies/{tenant}/{agent}` on `XTROM_POLICY_TTL_SECONDS`, default 30s,
 fails **closed** past `XTROM_POLICY_MAX_STALE_SECONDS`, default 300s, except that a **verified signed**
 bundle stays in force for the offline window the workspace signed into it, 24 h by default, kept across
@@ -121,7 +122,8 @@ as `enforcement.disabled`, and MCP tool integrity drops to monitor (pins still r
 **Signed policy:** set `XTROM_POLICY_VERIFY_KEY` to the control plane's ES256 public key (PEM inline or a
 file path; `GET /v1/signing-keys`, optional `XTROM_POLICY_VERIFY_KID` pin). The cache then verifies every
 bundle and enforces only the signed payload — unsigned, tampered, wrong tenant/agent or older (`signed_at`)
-bundles are rejected (`xtrom_policy_cache_refresh_total{outcome="bad_signature"}`), the last good policy
+bundles are rejected (without `XTROM_TENANT` the gateway takes itself for workspace `default`, so it refuses your
+workspace's bundle and won't start) (`xtrom_policy_cache_refresh_total{outcome="bad_signature"}`), the last good policy
 stays in force, and the gateway fails closed past max-stale. With a control plane configured the key is
 mandatory — the gateway refuses to start without it unless `XTROM_LOCAL_DEV=1`, which the Helm chart
 and the Terraform module never set. Bundles may carry per-tool `sensitivity_overrides` (LOW|MEDIUM|HIGH); built-in sinks
