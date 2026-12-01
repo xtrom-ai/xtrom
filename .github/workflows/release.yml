@@ -1,0 +1,94 @@
+name: Release
+# One click releases everything this repository publishes (CONTRIBUTING.md, "Releasing"):
+#   1. main's CI must be green; the next version follows from CHANGELOG.md [Unreleased] (scripts/release.py);
+#      nothing listed means nothing to release, and the run stops;
+#   2. the newest signed ML detector is pinned for the chart (scripts/detector_pin.py, signature verified);
+#   3. the changelog is stamped, committed to main and tagged vX.Y.Z, and the GitHub release is created;
+#   4. the tag starts publish.yml: the gateway image and chart publish at once, and PyPI and npm wait for one
+#      maintainer approval of the `registries` environment. That approval is the only manual step.
+#
+# main and v* tags are protected (PRs with required checks; maintainers-only tags). The one credential allowed past
+# both is a deploy key held in the `release` environment, which only main can use. This job checks that its commit
+# changes nothing but CHANGELOG.md and detector.json before pushing, so the bypass can't carry code.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:   # one release at a time, queued; never cancelled part-way
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write   # the GitHub release
+      actions: read     # main's CI status
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1  # zizmor: ignore[artipacked] -- this job pushes the release commit and tag
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: main's CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          c="$(gh run list --workflow ci.yml --commit "$sha" --json conclusion --jq '.[0].conclusion // ""')"
+          [ "$c" = success ] || { echo "::error::CI on ${sha:0:12} is '${c:-not run}', not success: release a green main"; exit 1; }
+      - name: next version from the changelog
+        id: v
+        run: |
+          set -euo pipefail
+          V="$(python3 scripts/release.py next)"
+          [ -n "$V" ] || { echo "::error::Nothing under ## [Unreleased] in CHANGELOG.md, so there is nothing to release."; exit 1; }
+          ! git rev-parse -q --verify "refs/tags/v$V" >/dev/null || { echo "::error::v$V already exists."; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$V" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: pin the newest signed detector
+        run: |
+          set -euo pipefail
+          read -r NEW DIG < <(python3 scripts/detector_pin.py latest)
+          read -r CUR _ < <(python3 scripts/detector_pin.py current)
+          if [ "$(printf '%s\n' "$CUR" "$NEW" | sort -V | tail -1)" != "$NEW" ] || [ "$NEW" = "$CUR" ]; then
+            echo "detector $CUR is the newest release" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          ID='^https://github\.com/xtrom-ai/xtrom-platform/\.github/workflows/publish\.yml@refs/tags/v'"${NEW//./\\.}"'$'
+          cosign verify "ghcr.io/xtrom-ai/xtrom-detection@${DIG}" \
+            --certificate-identity-regexp "$ID" --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          python3 scripts/detector_pin.py set "$NEW" "$DIG"
+          echo "detector $CUR → $NEW @ $DIG (signature verified)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: stamp the changelog, commit and tag
+        env:
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py notes > "$RUNNER_TEMP/notes.md"
+          python3 scripts/release.py stamp "$V" "$(date -u +%F)"
+          changed="$(git diff --name-only | sort | tr '\n' ' ')"
+          case "$changed" in
+            "CHANGELOG.md " | "CHANGELOG.md xtrom-gateway/deploy/detector.json ") ;;
+            *) echo "::error::the release commit may change only CHANGELOG.md and detector.json, not: $changed"; exit 1 ;;
+          esac
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "Release v$V"
+          git tag -a "v$V" -m "Release v$V"
+          git push --atomic origin HEAD:main "refs/tags/v$V"
+      - name: GitHub release
+        env:
+          V: ${{ steps.v.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$V" --verify-tag --title "v$V" --notes-file "$RUNNER_TEMP/notes.md"
+          {
+            echo "v$V is tagged and publish.yml is running on it."
+            echo "Approve the \`registries\` deployment there to upload to PyPI and npm."
+          } >> "$GITHUB_STEP_SUMMARY"

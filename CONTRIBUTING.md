@@ -58,11 +58,17 @@ Fuzz a gateway parser further: `(cd xtrom-gateway && go test ./cmd/gateway -run 
 
 ## Releasing (maintainers)
 
-1. Bump the package versions that changed (a version already on PyPI or npm can't be published again) (`xtrom-engine`, `xtrom-sdk-python` and `xtrom-alias/pypi` together,
-   `xtrom-sdk-ts`), and, when Xtrom has released a new detector, its pin in `xtrom-gateway/deploy/detector.json`.
-2. Tag the release commit on `main`: `git tag -s vX.Y.Z && git push origin vX.Y.Z` (tags are protected; only
-   maintainers can create `v*`).
-3. `publish.yml` runs on the tag. Approve the `registries` deployment to upload to PyPI and npm, then approve the
-   staged npm version on npmjs.com. The gateway image and chart are signed and published in the same run.
-4. Move `CHANGELOG.md`'s [Unreleased] entries under the new version, then `gh release create vX.Y.Z` with those notes.
+Package versions are bumped in the pull requests that change them (CI checks it), and every user-visible change has
+its line under `CHANGELOG.md` [Unreleased]. Releasing is then one click and one approval:
+
+1. **Actions → Release → Run workflow** on `main` (`gh workflow run release.yml`). It checks that `main`'s CI is
+   green, takes the next version from [Unreleased] (`scripts/release.py`), pins the newest signed ML detector for the
+   chart (`scripts/detector_pin.py`), stamps the changelog, commits and tags `vX.Y.Z`, and creates the GitHub release.
+2. The tag starts `publish.yml`: the gateway image and the Helm chart are signed and published straight away.
+   **Approve the `registries` deployment** in that run to upload to PyPI and npm (with attestations and provenance).
+   That approval is the only manual step.
+
+`main` and `v*` tags are protected; the one credential allowed past them is the `release` environment's deploy key,
+usable only from `main`, and the Release workflow refuses to push a commit that changes anything but `CHANGELOG.md`
+and `xtrom-gateway/deploy/detector.json`.
 
