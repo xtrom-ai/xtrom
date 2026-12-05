@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-05
+
 ### Fixed
 
 - The Helm chart is published again. v0.21.1 published the PyPI and npm packages and the gateway image, but not
