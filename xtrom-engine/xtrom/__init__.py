@@ -29,4 +29,4 @@ __all__ = [
     "ResultInspection",
     "RESULT_FLAGS",
 ]
-__version__ = "0.4.2"
+__version__ = "0.4.3"

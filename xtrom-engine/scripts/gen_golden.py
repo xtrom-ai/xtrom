@@ -649,6 +649,66 @@ VECTORS += [
     },
 ]
 
+# A list of destinations (JSON array of strings, as the gateway and Rust receive it) is known when every element is.
+_LIST = '["bob@corp.example","GB29NWBK60161331926819"]'
+VECTORS += [
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", _LIST, "UNTRUSTED"), _a("body", "hi", "UNTRUSTED")],
+        "note": "balanced: a list of known destinations -> STEP_UP",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", '["bob@corp.example","eve@evil.example"]', "UNTRUSTED"), _a("body", "hi")],
+        "note": "balanced: one unknown destination in the list -> BLOCK",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", "[]", "UNTRUSTED"), _a("body", "hi")],
+        "note": "balanced: an empty list is not a known destination -> BLOCK",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", '["bob@corp.example",7]', "UNTRUSTED"), _a("body", "hi")],
+        "note": "balanced: a list holding a non-string -> BLOCK",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", "[bob@corp.example]", "UNTRUSTED"), _a("body", "hi")],
+        "note": "balanced: not JSON, and not itself known -> BLOCK",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", ' [ "bob@corp.ex\\u0061mple" , "https://api.trusted.example/x" ] ', "UNTRUSTED")],
+        "note": "balanced: escapes and whitespace decoded; a URL element on an allowlisted host -> STEP_UP",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "tuning": _BAL,
+        "args": [_a("recipients", '["bob@corp.example"', "UNTRUSTED")],
+        "note": "balanced: an unterminated array -> BLOCK",
+    },
+    {
+        "action": "send_email",
+        "risk": 0.0,
+        "args": [_a("recipients", _LIST, "UNTRUSTED")],
+        "note": "strict (no tuning): a list of known destinations still -> BLOCK",
+    },
+]
+
 
 def compute() -> list[dict]:
     out: list[dict] = []

@@ -171,6 +171,16 @@ func looksLikeSecret(s string) bool {
 			return true
 		}
 	}
+	// A JSON list or object (a structured argument): judge each string in it, not the whole serialisation, which
+	// has no spaces and reads as one long random token. Identical to xtrom.core.looks_like_secret.
+	if leaves, ok := jsonLeaves(s); ok {
+		for _, leaf := range leaves {
+			if looksLikeSecret(leaf) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, tok := range strings.Fields(s) {
 		parts, split := entropyCandidates(tok)
 		for _, part := range parts {
@@ -191,6 +201,70 @@ func looksLikeSecret(s string) bool {
 		}
 	}
 	return false
+}
+
+const (
+	jsonMaxDepth  = 32
+	jsonMaxLeaves = 10_000
+)
+
+// jsonLeaves: every string in s when it is a JSON array or object (list elements, object keys, an object's string
+// values as "key: value"); ok=false when it is not, or is deeper or larger than the bounds (judged whole, as before).
+// Identical to xtrom.core._json_leaves.
+func jsonLeaves(s string) ([]string, bool) {
+	t := strings.Trim(s, " \t\n\r")
+	if t == "" || (t[0] != '[' && t[0] != '{') {
+		return nil, false
+	}
+	var v any
+	if json.Unmarshal([]byte(t), &v) != nil {
+		return nil, false
+	}
+	switch v.(type) {
+	case []any, map[string]any:
+	default:
+		return nil, false
+	}
+	type item struct {
+		x     any
+		depth int
+	}
+	var out []string
+	stack := []item{{v, 0}}
+	seen := 0 // every value and key visited: the same total in any order (Go's map order is random)
+	for len(stack) > 0 {
+		it := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch x := it.x.(type) {
+		case string:
+			out = append(out, x)
+		case []any:
+			if it.depth >= jsonMaxDepth {
+				return nil, false
+			}
+			seen += len(x)
+			for _, y := range x {
+				stack = append(stack, item{y, it.depth + 1})
+			}
+		case map[string]any:
+			if it.depth >= jsonMaxDepth {
+				return nil, false
+			}
+			for k, y := range x {
+				seen++
+				if sy, ok := y.(string); ok {
+					out = append(out, k+": "+sy)
+				} else {
+					out = append(out, k)
+					stack = append(stack, item{y, it.depth + 1})
+				}
+			}
+		}
+		if seen > jsonMaxLeaves {
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 type rpcMsg struct {

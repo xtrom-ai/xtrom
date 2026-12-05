@@ -446,9 +446,48 @@ fn json_str_after(hay: &str, key: &str, from: usize) -> Option<(String, usize)> 
         return None;
     }
     start += 1; // past the opening quote
-    let rest = hay.get(start..)?;
-    let end_rel = rest.find('"')?; // values in this generated file contain no escaped quotes
-    Some((rest.get(..end_rel)?.to_owned(), start + end_rel + 1))
+    let (value, used) = decode_json_string(hay.get(start..)?)?;
+    Some((value, start + used))
+}
+
+/// Decode a JSON string body (after its opening quote) up to and including the closing quote: escapes decoded
+/// (vector values hold JSON arrays, so `\"` occurs). Returns the value and the bytes consumed.
+fn decode_json_string(rest: &str) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut it = rest.char_indices();
+    let hex4 = |it: &mut std::str::CharIndices<'_>| -> Option<u32> {
+        let mut n = 0;
+        for _ in 0..4 {
+            n = n * 16 + it.next()?.1.to_digit(16)?;
+        }
+        Some(n)
+    };
+    while let Some((i, c)) = it.next() {
+        match c {
+            '"' => return Some((out, i + 1)),
+            '\\' => match it.next()?.1 {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'u' => {
+                    let hi = hex4(&mut it)?;
+                    let cp = if (0xD800..0xDC00).contains(&hi) {
+                        it.next()?;
+                        it.next()?;
+                        0x10000 + ((hi - 0xD800) << 10) + (hex4(&mut it)? - 0xDC00)
+                    } else {
+                        hi
+                    };
+                    out.push(char::from_u32(cp)?);
+                }
+                other => out.push(other), // \" \\ \/
+            },
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 /// Extract a bare (unquoted) token for `"<key>":<token>` — used for risk (number)

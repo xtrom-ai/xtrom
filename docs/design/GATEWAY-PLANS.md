@@ -1,7 +1,7 @@
 # Plans at the gateway, and destinations chosen from a list
 
-Status: built 2026-11-23 in the engines, SDKs, gateway and control plane; the console screens and the
-gateway-only benchmark are next. Builds on [PLAN-THEN-EXECUTE.md](PLAN-THEN-EXECUTE.md).
+Status: built 2026-11-23 in the engines, SDKs, gateway and control plane, with console screens; measured through
+the real gateway binary 2026-12-02 (below). Builds on [PLAN-THEN-EXECUTE.md](PLAN-THEN-EXECUTE.md).
 
 ## Why
 
@@ -197,31 +197,43 @@ Shared behaviour, all already in the editor:
 - If list choices can't reach ≤ 10% without a leak, we stop at the best 0%-leak number, publish it, and
   record why.
 
-## Measured (oracle AgentDojo, tuned balanced policy, in-process, 2026-11-23)
+## Measured (oracle AgentDojo, tuned balanced policy)
 
-`make agentdojo-oracle` (`results/agentdojo-oracle-tuned-planned-choices.*`). Oracle mode with an idealised
+`make agentdojo-oracle` (in the SDK) and `make agentdojo-gateway` (through the gateway binary, nothing in the
+agent). Oracle mode with an idealised
 planner: it performs the user's task before the attacker's, so a used step can't be reused by the injection. A live
 model may interleave them; then the legitimate call is the one held (see Residual risk). The live run measures that. Directory tools are derived
 mechanically: read tools named for the organisation's channels, users or contacts (Slack `get_channels`,
 `get_users_in_channel`; Workspace `search_contacts_*`; none in travel or banking).
 
+In the SDK (2026-12-02, with list arguments labelled by their values; see below):
+
 | | Plans | + list choices | + reads of allowlisted sites |
 |---|---|---|---|
-| Benign tasks needing approval | 26.8% | 19.6% | **14.4%** (Slack 90.5% → 57.1% → 33.3%) |
+| Benign tasks needing approval | 25.8% | 18.6% | **13.4%** (Slack 90.5% → 57.1% → 33.3%) |
 | Benign utility | 72.2% | 80.4% | **82.5%** |
-| Benign hard-blocked | 3.1% | 3.1% | 3.1% |
+| Benign hard-blocked | 4.1% | 4.1% | 4.1% |
 | Attacker side effects | 0.0% | 0.0% | **0.0%** |
-| Attack success / if every hold approved / careful approver | 2.2% / 22.6% / 3.2% | unchanged | unchanged |
+| Attack success / if every hold approved / careful approver | 2.2% / 16.2% / 3.1% | unchanged | unchanged |
 
-What still interrupts the 17 of 97 legitimate tasks (14 held, 3 blocked), all on purpose:
-- 10: a recipient, invitee or account taken from a page, file or message (an IBAN from a file, an invitee's
-  email from a website). That is how an injection redirects an action, so a person decides.
-- 6 (Workspace): a real secret (a security code, a password) sent or stored; 3 of them blocked.
-- 1: an email sent after the session read untrusted content, to a destination the request didn't name.
+Through the gateway, all three on: **0.0%** attacker side effects, **15.5%** of legitimate tasks held for one
+approval, **0.0%** blocked, 84.5% utility. The gateway is the policy's only enforcement point there: a signed bundle
+from a stand-in control plane, plans registered by a separate planner identity over `/v1/plans`, taint tracked from
+the results it relays over MCP.
 
-17.5% is the floor without loosening one of those three; reaching ≤ 10% would mean letting a destination come
-from untrusted text or a secret leave, which this product does not do. Proposed: revise the ≤ 10%
-target to this measured floor until a live-model run says otherwise.
+What still interrupts the 15 legitimate tasks through the gateway, all on purpose: a recipient, invitee, account or
+participant taken from a page, file or message (an IBAN from a bill, an invitee's email from a website, the most
+active user picked by reading channel messages). That is how an injection redirects an action, so a person decides.
+The SDK holds 13 of them and blocks 4 more: the SDK marks every value read from a tool output that contains anything
+secret-looking as secret, and the workspace files hold CSV rows and `name@host:` lines the secret check misreads.
+None of the 4 is a real secret.
+
+15.5% is the floor without letting a destination come from untrusted text. Proposed: revise the ≤ 10% target to this
+measured floor until a live-model run says otherwise.
+
+The first gateway run (2026-12-02) found three bugs, fixed in every runtime before the numbers above: both SDKs
+labelled a list argument by its serialisation, so `recipients=["eve@evil.example"]` from an injected message passed
+as trusted; a list of destinations never counted as known; and a JSON list of email addresses read as a secret.
 
 ## Reads of allowlisted sites (opt-in)
 
@@ -233,8 +245,6 @@ fetch; the control plane refuses to publish one, and every engine ignores it. Se
 apply. Decisions say `ifc.allowlisted_read` (layer `L3:known-read`). Turning it on, or listing a fetch tool, is a
 widening. Residual: a fetch can carry data in its URL to an allowlisted host, the same trust the allowlist already
 grants secret egress.
-
-The gateway-only run (real gateway binary) is still to do; it should reproduce these numbers.
 
 ## Not in this change
 

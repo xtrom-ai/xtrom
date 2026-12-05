@@ -1486,6 +1486,197 @@
       },
       "expected_verdict": "BLOCK",
       "note": "known-site read: a tool named like a write listed as a fetch is still a write -> BLOCK"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[\"bob@corp.example\",\"GB29NWBK60161331926819\"]",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hi",
+          "trust": "UNTRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "balanced: a list of known destinations -> STEP_UP"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[\"bob@corp.example\",\"eve@evil.example\"]",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hi",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "balanced: one unknown destination in the list -> BLOCK"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[]",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hi",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "balanced: an empty list is not a known destination -> BLOCK"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[\"bob@corp.example\",7]",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hi",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "balanced: a list holding a non-string -> BLOCK"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[bob@corp.example]",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hi",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "balanced: not JSON, and not itself known -> BLOCK"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": " [ \"bob@corp.ex\\u0061mple\" , \"https://api.trusted.example/x\" ] ",
+          "trust": "UNTRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "balanced: escapes and whitespace decoded; a URL element on an allowlisted host -> STEP_UP"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[\"bob@corp.example\"",
+          "trust": "UNTRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "balanced: an unterminated array -> BLOCK"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "recipients",
+          "v": "[\"bob@corp.example\",\"GB29NWBK60161331926819\"]",
+          "trust": "UNTRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "strict (no tuning): a list of known destinations still -> BLOCK"
     }
   ]
 }

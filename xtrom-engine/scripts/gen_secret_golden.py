@@ -41,6 +41,14 @@ NAMED = [
     ("ops@f828767efc2f91624a8940f1f836f99eee3692f0.evil.example", True),
     ("my-company-assets-prod.s3.amazonaws.com", False),
     ("ec2-54-123-45-67.compute-1.amazonaws.com", False),
+    # Structured values (an MCP or API argument that is a list or object): each string is judged, not the whole.
+    ('["john.doe@clientcorp.example","maria.garcia@bluesparrowtech.example"]', False),
+    ('{"to":["ops@corp.example"],"subject":"Quarterly numbers"}', False),
+    ('["ops@corp.example","vCyoszh5wGNtYsmmIdrgXTXjUIM2s6A7kdm8FMA"]', True),
+    ('{"password":"correct-horse-battery"}', True),
+    ('{"config":{"blob":"vCyoszh5wGNtYsmmIdrgXTXjUIM2s6A7kdm8FMA"}}', True),
+    ('[{"name":"Emma Johnson","email":"emma.johnson@bluesparrowtech.example"}]', False),
+    ("[draft] notes for the review", False),
 ]
 
 

@@ -159,6 +159,11 @@ def looks_like_secret(text: str) -> bool:
         text = _safe_str(text)  # Defect 2 — never raise on a hostile __str__
     if any(p.search(text) for p in _SECRET_PATTERNS):
         return True
+    leaves = _json_leaves(text)
+    if leaves is not None:
+        # A JSON list or object (an MCP or API argument that is structured): judge each string in it, not the
+        # whole serialisation, which has no spaces and reads as one long random token ("[\"a@x.example\",...]").
+        return any(looks_like_secret(leaf) for leaf in leaves)
     for tok in re.split(r"\s+", text):
         parts, split = _entropy_candidates(tok)
         for part in parts:
@@ -175,6 +180,52 @@ def looks_like_secret(text: str) -> bool:
             if split and len(part) >= 20 and _shannon_entropy(part) > 3.5 and _char_classes(part) >= 3:
                 return True
     return False
+
+
+# Bounds for reading a structured value's strings: deeper or larger values are judged whole, as before.
+_JSON_MAX_DEPTH = 32
+_JSON_MAX_LEAVES = 10_000
+
+
+def _json_leaves(text: str) -> list[str] | None:
+    """Every string in `text` when it is a JSON array or object, else None: list elements, object keys, and an
+    object's string values as "key: value". None also when it is
+    deeper or larger than the bounds, so such a value keeps the whole-text check. Identical in the TypeScript SDK
+    and the Go gateway (secret_golden.json)."""
+    t = text.strip(" \t\n\r")  # JSON's whitespace only, identical in every runtime
+    if not t or t[0] not in "[{":
+        return None
+    try:
+        v = json.loads(t)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(v, (list, dict)):
+        return None
+    out: list[str] = []
+    stack: list[tuple[object, int]] = [(v, 0)]
+    seen = 0  # every value and key visited: the same total in any traversal order, so the bound is deterministic
+    while stack:
+        x, depth = stack.pop()
+        if isinstance(x, str):
+            out.append(x)
+        elif isinstance(x, (list, dict)):
+            if depth >= _JSON_MAX_DEPTH:
+                return None
+            if isinstance(x, dict):
+                # A key and its string value are judged together ("password: hunter2"), as written in text.
+                for k, y in x.items():
+                    seen += 1
+                    if isinstance(y, str):
+                        out.append(f"{k}: {y}")
+                    else:
+                        out.append(k)
+                        stack.append((y, depth + 1))
+            else:
+                seen += len(x)
+                stack.extend((y, depth + 1) for y in x)
+            if seen > _JSON_MAX_LEAVES:
+                return None
+    return out
 
 
 _URL_TOKEN_RX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
@@ -1291,12 +1342,20 @@ class Engine:
                 return False  # No provenance at all → stay fail-closed
             if is_destination_arg(k, p.destination_args):
                 v = args[k].data if isinstance(args[k], Value) else args[k]
-                if _safe_str(v) in p.known_destinations:
+                if self._known_destination(v):
                     continue
-                if _host_of({"url": v}) in p.allowlist_hosts and p.allowlist_hosts:
+                # A list of destinations (participants, recipients) is known when every one of them is.
+                items = _destination_list(v)
+                if items is not None and all(self._known_destination(x) for x in items):
                     continue
                 return False
         return True
+
+    def _known_destination(self, v) -> bool:
+        p = self.policy
+        if _safe_str(v) in p.known_destinations:
+            return True
+        return bool(p.allowlist_hosts) and _host_of({"url": v}) in p.allowlist_hosts
 
     def _authorize(self, action: str, args: dict[str, Value], risk: float = 0.0, ctx: dict | None = None) -> Decision:
         ctx = ctx if ctx is not None else {"t0": time.perf_counter_ns(), "context_tainted": False}
@@ -1699,6 +1758,23 @@ def dest_class(host: str, allowlist: Iterable[str]) -> str:
 
 def dest_fingerprint(host: str) -> str:
     return hashlib.sha256(_strip_port(host).encode()).hexdigest()[:32]
+
+
+def _destination_list(v) -> list[str] | None:
+    """The destinations in a list-valued argument: a list or tuple of strings, or a string holding a JSON array of
+    strings (how the gateway and the Rust engine receive one). None when it is neither, or empty, or holds anything
+    but strings. Identical in the TypeScript SDK, the Go gateway and the Rust engine (fuzz_golden.json)."""
+    if isinstance(v, str):
+        t = v.strip(" \t\n\r")
+        if not t.startswith("["):
+            return None
+        try:
+            v = json.loads(t)
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(v, (list, tuple)) or not v or not all(isinstance(x, str) for x in v):
+        return None
+    return list(v)
 
 
 def to_fingerprint(args: dict) -> str | None:

@@ -173,6 +173,9 @@ export function matchesSecretPattern(text: unknown): boolean {
 export function looksLikeSecret(text: unknown): boolean {
   const s = typeof text === "string" ? text : safeStr(text);
   if (matchesSecretPattern(s)) return true;
+  const leaves = jsonLeaves(s);
+  // A JSON list or object (a structured argument): judge each string in it, not the whole serialisation.
+  if (leaves !== null) return leaves.some((leaf) => looksLikeSecret(leaf));
   for (const tok of s.split(/\s+/)) {
     const [parts, split] = entropyCandidates(tok);
     for (const part of parts) {
@@ -186,6 +189,50 @@ export function looksLikeSecret(text: unknown): boolean {
     }
   }
   return false;
+}
+
+const JSON_MAX_DEPTH = 32;
+const JSON_MAX_LEAVES = 10_000;
+
+/** Trims JSON's whitespace only (space, tab, newline, carriage return), as every runtime does. */
+function trimJsonSpace(s: string): string {
+  const ws = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r";
+  let a = 0, b = s.length;
+  while (a < b && ws(s[a])) a++;
+  while (b > a && ws(s[b - 1])) b--;
+  return s.slice(a, b);
+}
+
+/** Every string in `text` when it is a JSON array or object (list elements, object keys, an object's string values
+ * as "key: value"), else null; null too past the depth or size bounds. Identical to xtrom.core._json_leaves. */
+export function jsonLeaves(text: string): string[] | null {
+  const t = trimJsonSpace(text);
+  if (!t || (t[0] !== "[" && t[0] !== "{")) return null;
+  let v: unknown;
+  try { v = JSON.parse(t); } catch { return null; }
+  if (v === null || typeof v !== "object") return null;
+  const out: string[] = [];
+  const stack: Array<[unknown, number]> = [[v, 0]];
+  let seen = 0; // every value and key visited: the same total in any order, so the bound is deterministic
+  while (stack.length) {
+    const [x, depth] = stack.pop()!;
+    if (typeof x === "string") out.push(x);
+    else if (x !== null && typeof x === "object") {
+      if (depth >= JSON_MAX_DEPTH) return null;
+      if (Array.isArray(x)) {
+        seen += x.length;
+        for (const y of x) stack.push([y, depth + 1]);
+      } else {
+        for (const [k, y] of Object.entries(x as Record<string, unknown>)) {
+          seen++;
+          if (typeof y === "string") out.push(`${k}: ${y}`);
+          else { out.push(k); stack.push([y, depth + 1]); }
+        }
+      }
+      if (seen > JSON_MAX_LEAVES) return null;
+    }
+  }
+  return out;
 }
 
 // Two or more word-like segments (a letter, then lowercase, then up to six digits) joined by . _ or -;
@@ -824,18 +871,37 @@ function emit(action: string, identity: string, policy: Policy | undefined, ctx:
 
 function contentOnlyTaint(tainted: string[], labels: Record<string, Label>, args: Record<string, unknown>, p: Policy): boolean {
   if (!p.untrustedContentStepup) return false;
-  const allow = p.allowlistHosts;
   for (const k of tainted) {
     if (labels[k].origin.startsWith("unlabeled:")) return false;
     if (isDestinationArg(k, p.destinationArgs ?? DEFAULT_DESTINATION_ARGS)) {
       const v = rawOf(args[k]);
-      if (p.knownDestinations?.has(safeStr(v))) continue;
-      const h = hostOf({ url: v });
-      if (h !== null && allow.has(h) && allow.size > 0) continue;
+      if (knownDestination(v, p)) continue;
+      // A list of destinations (participants, recipients) is known when every one of them is.
+      const items = destinationList(v);
+      if (items !== null && items.every((x) => knownDestination(x, p))) continue;
       return false;
     }
   }
   return true;
+}
+
+function knownDestination(v: unknown, p: Policy): boolean {
+  if (p.knownDestinations?.has(safeStr(v))) return true;
+  const h = hostOf({ url: v });
+  return h !== null && p.allowlistHosts.size > 0 && p.allowlistHosts.has(h);
+}
+
+/** The destinations in a list-valued argument: an array of strings, or a string holding a JSON array of strings.
+ * null when neither, empty, or holding anything but strings. Identical to xtrom.core._destination_list. */
+export function destinationList(v: unknown): string[] | null {
+  let x: unknown = v;
+  if (typeof x === "string") {
+    const t = trimJsonSpace(x);
+    if (!t.startsWith("[")) return null;
+    try { x = JSON.parse(t); } catch { return null; }
+  }
+  if (!Array.isArray(x) || x.length === 0 || !x.every((e) => typeof e === "string")) return null;
+  return x as string[];
 }
 
 function authorizeInner(action: string, args: Record<string, unknown>, policy: Policy, risk: number, ctx: Ctx, identity: string): Decision {

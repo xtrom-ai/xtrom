@@ -74,6 +74,36 @@ class StepUpRequired(Exception):
         super().__init__(f"STEP-UP required for {decision.action}: {decision.reason}")
 
 
+_CONTAINERS = (list, tuple, set, frozenset, dict)
+_MAX_DEPTH = 32
+_MAX_LEAVES = 10_000
+
+
+def _leaves(value) -> list | None:
+    """The scalar values inside a list, tuple, set or dict (an object's values, not its keys: keys are the
+    argument's shape, and a short one like "to" is in almost any output), or None past the depth or size bounds."""
+    out: list = []
+    stack: list[tuple[object, int]] = [(value, 0)]
+    seen = 0
+    while stack:
+        x, depth = stack.pop()
+        if isinstance(x, _CONTAINERS):
+            if depth >= _MAX_DEPTH:
+                return None
+            items = list(x.values()) if isinstance(x, dict) else list(x)
+            seen += len(items)
+            if seen > _MAX_LEAVES:
+                return None
+            stack.extend((y, depth + 1) for y in items)
+        else:
+            out.append(x)
+    return out
+
+
+def _jsonable(o):
+    return sorted(o, key=str) if isinstance(o, (set, frozenset)) else str(o)
+
+
 class _TaintTracker:
     """Practical cross-call provenance: records source-tool outputs and propagates
     taint by content containment (an untrusted value flowing into a later arg taints it).
@@ -94,6 +124,12 @@ class _TaintTracker:
         self._known_secret = known_secret
 
     def _is_secret(self, value, s: str) -> bool:
+        if isinstance(value, _CONTAINERS):
+            # Judged as JSON, so each value inside is checked on its own (core.looks_like_secret reads JSON).
+            s = json.dumps(value, default=_jsonable, ensure_ascii=False)
+            leaves = _leaves(value) or []
+            if any(self._known_secret(x) for x in leaves):
+                return True
         return looks_like_secret(s) or self._known_secret(value)
 
     def record(self, value, trust: Trust, origin: str) -> None:
@@ -109,8 +145,18 @@ class _TaintTracker:
     def label_for(self, value) -> Label:
         s = str(value)
         trust, secret, origin = Trust.TRUSTED, self._is_secret(value, s), "arg"
+        # A list or object is derived from untrusted output when ANY value in it is: its str() as a whole never
+        # appears in a tool's output, so ["eve@evil.example"] read from an injected message would pass as trusted.
+        texts = [s]
+        if isinstance(value, _CONTAINERS):
+            leaves = _leaves(value)
+            if leaves is None:  # deeper or larger than we read: anything recorded untrusted may be in it
+                if any(lbl.trust is Trust.UNTRUSTED for _, lbl in self._recorded):
+                    return Label(Trust.UNTRUSTED, secret, "arg:unbounded")
+                leaves = []
+            texts += [str(x) for x in leaves if x is not None and str(x)]
         for rs, lbl in self._recorded:
-            if rs and (rs in s or s in rs):  # derived-from relationship
+            if rs and any(rs in t or t in rs for t in texts):  # derived-from relationship
                 if lbl.trust is Trust.UNTRUSTED:
                     trust, origin = Trust.UNTRUSTED, lbl.origin
                 if lbl.is_secret:
