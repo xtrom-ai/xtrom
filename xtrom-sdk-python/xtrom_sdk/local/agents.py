@@ -166,12 +166,28 @@ class Adapter:
         raise NotImplementedError
 
 
+# Devin Desktop's tool names (docs.devin.ai, hooks). Devin also runs the hooks in Claude Code's settings, so the
+# Claude adapter reads them too: a Devin "exec" must be judged as the shell command it is, not as an unknown tool.
+DEVIN_TOOLS = {
+    "exec": "Bash",
+    "read": "Read",
+    "write": "Write",
+    "edit": "Edit",
+    "apply_patch": "Edit",
+    "grep": "Grep",
+    "glob": "Glob",
+    "webfetch": "WebFetch",
+    "websearch": "WebSearch",
+}
+
+
 class ClaudeCode(Adapter):
     id, label, client = "claude", "Claude Code", "claude-code"
     detect = (".claude",)
     user_config = project_config = (".claude", "settings.json")
     events = ((PRE, PRE), (POST, POST))
     can_ask = True
+    tool_map = DEVIN_TOOLS  # Claude Code's own names are capitalised, so they never collide
 
     def entry(self, canonical_event: str, cmd: HookCommand) -> Json:
         return {
@@ -335,13 +351,13 @@ class GeminiCLI(Adapter):
 
 
 class Windsurf(Adapter):
-    """Windsurf / Devin Desktop Cascade. One event per action kind; the only way to block is exit 2
-    with the reason on stderr."""
+    """Windsurf Cascade before its move to Devin Desktop (which has its own adapter below). One event per action
+    kind; the only way to block is exit 2 with the reason on stderr."""
 
     id, label, client = "windsurf", "Windsurf", "windsurf"
     detect = (".codeium", "windsurf")
     user_config = (".codeium", "windsurf", "hooks.json")
-    project_config = (".devin", "hooks.json")
+    project_config = (".windsurf", "hooks.json")
     events = (
         ("pre_run_command", PRE),
         ("pre_read_code", PRE),
@@ -378,7 +394,28 @@ class Windsurf(Adapter):
         return {"command": cmd.line, "show_output": False}
 
 
-_ADAPTERS: tuple[Adapter, ...] = (ClaudeCode(), CopilotCLI(), Cursor(), CodexCLI(), GeminiCLI(), Windsurf())
+class Devin(Adapter):
+    """Devin Desktop (formerly Windsurf) and the Devin CLI: PreToolUse / PostToolUse with Claude-style payloads and
+    lowercase tool names. Hooks sit under a "hooks" key in ~/.config/devin/config.json or .devin/config.json; a
+    pre-hook blocks by exiting 2 with the reason on stderr. It can't pause for a person here, so "ask" becomes deny.
+    """
+
+    id, label, client = "devin", "Devin Desktop", "devin"
+    detect = (".config", "devin")
+    user_config = (".config", "devin", "config.json")
+    project_config = (".devin", "config.json")
+    events = ((PRE, PRE), (POST, POST))
+    tool_map = DEVIN_TOOLS
+
+    def verdict(self, decision: str, reason: str) -> HookOutput:
+        return HookOutput(None, 2, reason)
+
+    def entry(self, canonical_event: str, cmd: HookCommand) -> Json:
+        # The matcher is a regular expression on the tool name here (".*": every tool), not a glob.
+        return {"matcher": ".*", "hooks": [{"type": "command", "command": cmd.line, "timeout": 10}]}
+
+
+_ADAPTERS: tuple[Adapter, ...] = (ClaudeCode(), CopilotCLI(), Cursor(), CodexCLI(), GeminiCLI(), Windsurf(), Devin())
 AGENTS: dict[str, Adapter] = {a.id: a for a in _ADAPTERS}
 DEFAULT_AGENT = "claude"
 
@@ -400,6 +437,8 @@ ALIASES = {
     "codex-cli": "codex",
     "openai-codex": "codex",
     "gemini-cli": "gemini",
+    "devin-desktop": "devin",
+    "devin-cli": "devin",
 }
 
 

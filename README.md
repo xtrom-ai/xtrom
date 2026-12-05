@@ -18,7 +18,7 @@ four runtimes and are tested against shared golden vectors.
 
 ## Protect the coding agents on your machine
 
-No account, no configuration. Claude Code, Cursor, Codex, Gemini CLI, Windsurf and Copilot CLI are detected:
+No account, no configuration. Claude Code, Cursor, Codex, Gemini CLI, Copilot CLI, Devin Desktop and Windsurf are detected:
 
 ```bash
 npx -y @xtrom-ai/sdk install          # or: pipx install xtrom && xtrom install

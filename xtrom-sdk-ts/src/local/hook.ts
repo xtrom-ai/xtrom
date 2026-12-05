@@ -50,7 +50,7 @@ const SHELL_STARTUP_RE = new RegExp(
   + "|kshrc|cshrc|tcshrc|envrc)(?![A-Za-z0-9_-])|fish[/\\\\]+config\\.fish|[/\\\\]etc[/\\\\]+(profile|environment"
   + "|zshenv|zshrc|bash\\.bashrc)(?![A-Za-z0-9_-])|profile\\.ps1|launchctl\\s+setenv|\\bsetx\\b", "i");
 // Shell can reach a config without spelling its path (`cd ~/.cursor && rm hooks.json`).
-const SHELL_AGENT_DIR_RE = /\.(claude|cursor|copilot|codex|gemini|codeium|devin|windsurf)(?![A-Za-z0-9_-])|\.github[/\\]+hooks|github-copilot|gemini-cli|COPILOT_HOME|CODEX_HOME/i;
+const SHELL_AGENT_DIR_RE = /\.(claude|cursor|copilot|codex|gemini|codeium|devin|windsurf)(?![A-Za-z0-9_-])|\.github[/\\]+hooks|\.config[/\\]+devin(?![A-Za-z0-9_-])|github-copilot|gemini-cli|COPILOT_HOME|CODEX_HOME/i;
 const SHELL_AGENT_FILE_RE = /(^|[^A-Za-z0-9_-])(settings(\.local)?\.json|managed-settings\.json|hooks(\.json)?|config\.(json|toml)|xtrom\.json)(?![A-Za-z0-9_-])/i;
 // Re-running the installer can switch to monitor mode or remove the hooks entirely.
 // `connect` can switch the team's reporting off or send this machine's decisions to someone else's console.
@@ -61,7 +61,8 @@ const AGENT_SETTINGS_RE = new RegExp([
   String.raw`\.copilot[/\\]+(hooks([/\\]|\b)|settings\.json|config\.json)|\.github[/\\]+hooks([/\\]|\b)|github-copilot[/\\]+policy`,
   String.raw`\.codex[/\\]+(hooks\.json|config\.toml)`,
   String.raw`\.gemini[/\\]+settings\.json|gemini-cli[/\\]+settings\.json`,
-  String.raw`\.codeium[/\\]+(windsurf[/\\]+)?hooks\.json|\.(devin|windsurf)[/\\]+hooks\.json|Devin[/\\]+hooks\.json`,
+  String.raw`\.codeium[/\\]+(windsurf[/\\]+)?hooks\.json|\.(devin|windsurf)[/\\]+hooks\.json|Devin[/\\]+hooks\.json` +
+  String.raw`|\.devin[/\\]+(hooks\.v1\.json|config(\.local)?\.json)|(^|[/\\])devin[/\\]+config\.json`,
 ].join("|"), "i");
 
 // After untrusted input, shell runs silently only if every segment is a recognised local developer

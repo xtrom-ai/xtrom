@@ -139,11 +139,19 @@ export abstract class Adapter {
   abstract entry(canonicalEvent: string, cmd: HookCommand): Json;
 }
 
+/** Devin Desktop's tool names (docs.devin.ai, hooks). Devin also runs the hooks in Claude Code's settings, so the
+ * Claude adapter reads them too: a Devin "exec" is judged as the shell command it is. Same in the Python SDK. */
+const DEVIN_TOOLS: Record<string, string> = {
+  exec: "Bash", read: "Read", write: "Write", edit: "Edit", apply_patch: "Edit", grep: "Grep", glob: "Glob",
+  webfetch: "WebFetch", websearch: "WebSearch",
+};
+
 class ClaudeCode extends Adapter {
   id = "claude"; label = "Claude Code"; client = "claude-code";
   detect = [".claude"]; userConfig = [".claude", "settings.json"]; projectConfig = [".claude", "settings.json"];
   events = [[PRE, PRE], [POST, POST]] as const;
   override canAsk = true;
+  override toolMap: Record<string, string> = DEVIN_TOOLS; // Claude Code's own names are capitalised: no collision
   entry(_e: string, cmd: HookCommand): Json {
     return { matcher: "*", hooks: [{ type: "command", command: cmd.argv[0], args: cmd.argv.slice(1), timeout: 10 }] };
   }
@@ -248,7 +256,7 @@ class GeminiCLI extends Adapter {
  * the reason on stderr. */
 class Windsurf extends Adapter {
   id = "windsurf"; label = "Windsurf"; client = "windsurf";
-  detect = [".codeium", "windsurf"]; userConfig = [".codeium", "windsurf", "hooks.json"]; projectConfig = [".devin", "hooks.json"];
+  detect = [".codeium", "windsurf"]; userConfig = [".codeium", "windsurf", "hooks.json"]; projectConfig = [".windsurf", "hooks.json"];
   events = [["pre_run_command", PRE], ["pre_read_code", PRE], ["pre_write_code", PRE], ["pre_mcp_tool_use", PRE],
     ["post_run_command", POST], ["post_mcp_tool_use", POST]] as const;
   private tools: Record<string, string> = { run_command: "Bash", read_code: "Read", write_code: "Edit", mcp_tool_use: "mcp" };
@@ -272,7 +280,20 @@ class Windsurf extends Adapter {
   entry(_e: string, cmd: HookCommand): Json { return { command: cmd.line(), show_output: false }; }
 }
 
-const ADAPTERS: readonly Adapter[] = [new ClaudeCode(), new CopilotCLI(), new Cursor(), new CodexCLI(), new GeminiCLI(), new Windsurf()];
+/** Devin Desktop (formerly Windsurf) and the Devin CLI: PreToolUse / PostToolUse with Claude-style payloads and
+ * lowercase tool names, under a "hooks" key in ~/.config/devin/config.json or .devin/config.json; a pre-hook blocks
+ * by exiting 2 with the reason on stderr; "ask" becomes deny. Same in the Python SDK. */
+class Devin extends Adapter {
+  id = "devin"; label = "Devin Desktop"; client = "devin";
+  detect = [".config", "devin"]; userConfig = [".config", "devin", "config.json"]; projectConfig = [".devin", "config.json"];
+  events = [[PRE, PRE], [POST, POST]] as const;
+  override toolMap: Record<string, string> = DEVIN_TOOLS;
+  override verdict(_d: "deny" | "ask", reason: string): HookOutput { return out(null, 2, reason); }
+  // The matcher is a regular expression on the tool name here (".*": every tool), not a glob.
+  entry(_e: string, cmd: HookCommand): Json { return { matcher: ".*", hooks: [{ type: "command", command: cmd.line(), timeout: 10 }] }; }
+}
+
+const ADAPTERS: readonly Adapter[] = [new ClaudeCode(), new CopilotCLI(), new Cursor(), new CodexCLI(), new GeminiCLI(), new Windsurf(), new Devin()];
 export const AGENTS: Readonly<Record<string, Adapter>> = Object.fromEntries(ADAPTERS.map((a) => [a.id, a]));
 export const AGENT_IDS = ADAPTERS.map((a) => a.id);
 export const DEFAULT_AGENT = "claude";
@@ -292,7 +313,7 @@ export const detected = (home: string, env?: Record<string, string | undefined>)
 // Names people type for an agent (its product name or CLI), mapped to the id. Same in the Python SDK.
 export const ALIASES: Readonly<Record<string, string>> = Object.freeze({
   "claude-code": "claude", "copilot-cli": "copilot", "github-copilot": "copilot", "codex-cli": "codex",
-  "openai-codex": "codex", "gemini-cli": "gemini",
+  "openai-codex": "codex", "gemini-cli": "gemini", "devin-desktop": "devin", "devin-cli": "devin",
 });
 
 export function resolveAgents(spec: string | undefined, home: string, env?: Record<string, string | undefined>): string[] {

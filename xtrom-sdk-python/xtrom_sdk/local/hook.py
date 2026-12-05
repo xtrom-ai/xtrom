@@ -77,6 +77,7 @@ _XTROM_HOME_RE = re.compile(r"(^|[^A-Za-z0-9_-])\.xtrom(?![A-Za-z0-9_-])", re.I)
 # tools an agent config dir and a config file name anywhere in the command are enough to ask.
 _SHELL_AGENT_DIR_RE = re.compile(
     r"\.(claude|cursor|copilot|codex|gemini|codeium|devin|windsurf)(?![A-Za-z0-9_-])|\.github[/\\]+hooks"
+    r"|\.config[/\\]+devin(?![A-Za-z0-9_-])"
     r"|github-copilot|gemini-cli|COPILOT_HOME|CODEX_HOME",
     re.I,
 )
@@ -98,7 +99,8 @@ _AGENT_SETTINGS_RE = re.compile(
     r"|\.copilot[/\\]+(hooks([/\\]|\b)|settings\.json|config\.json)|\.github[/\\]+hooks([/\\]|\b)|github-copilot[/\\]+policy"
     r"|\.codex[/\\]+(hooks\.json|config\.toml)"
     r"|\.gemini[/\\]+settings\.json|gemini-cli[/\\]+settings\.json"
-    r"|\.codeium[/\\]+(windsurf[/\\]+)?hooks\.json|\.(devin|windsurf)[/\\]+hooks\.json|Devin[/\\]+hooks\.json",
+    r"|\.codeium[/\\]+(windsurf[/\\]+)?hooks\.json|\.(devin|windsurf)[/\\]+hooks\.json|Devin[/\\]+hooks\.json"
+    r"|\.devin[/\\]+(hooks\.v1\.json|config(\.local)?\.json)|(^|[/\\])devin[/\\]+config\.json",
     re.I,
 )
 
