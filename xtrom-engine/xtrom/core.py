@@ -188,15 +188,15 @@ _JSON_MAX_LEAVES = 10_000
 
 
 # Tokens for the entropy check: split on whitespace, commas and semicolons (a CSV row or a list in prose is several
-# values, never one secret), and trim quotes (escaped too), brackets and a trailing colon off each token's edges ("name@host:" in
-# a header line, '"file.docx",'), so an address, URL or name is recognised as one. Known credential patterns run on
-# the raw text before this. Identical in the TypeScript SDK and the Go gateway (secret_golden.json).
+# values, never one secret), and trim quotes (escaped too), brackets and a trailing colon off each token's edges
+# ("name@host:" in a header line, '"file.docx",'), so an address, URL or name is recognised as one. Known credential
+# patterns run on the raw text before this. Identical in the TypeScript SDK and the Go gateway (secret_golden.json).
 _TOKEN_SPLIT_RE = re.compile(r"[\s,;]+")
-_TOKEN_EDGE = "\"'`()[]{}<>:\\"
+_TOKEN_EDGE_CHARS = "\"'`()[]{}<>:\\"  # noqa: S105 — punctuation, not a password
 
 
 def _secret_tokens(text: str) -> list[str]:
-    return [t for t in (raw.strip(_TOKEN_EDGE) for raw in _TOKEN_SPLIT_RE.split(text)) if t]
+    return [t for t in (raw.strip(_TOKEN_EDGE_CHARS) for raw in _TOKEN_SPLIT_RE.split(text)) if t]
 
 
 def _json_leaves(text: str) -> list[str] | None:

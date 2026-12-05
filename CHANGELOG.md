@@ -6,6 +6,26 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Devin Desktop (formerly Windsurf) is protected again, and so is Devin running Claude Code's hooks**
+  (`xtrom-sdk` and `xtrom` 0.5.8, `@xtrom-ai/sdk` 0.8.5). Devin Desktop moved its hooks to
+  `~/.config/devin/config.json` / `.devin/config.json` with Claude-style events and lowercase tool names; the
+  Windsurf adapter wrote files it no longer reads, so `xtrom install` left it unprotected. New `--agent devin`. Devin
+  also runs the hooks in Claude Code's settings, and the Claude hook let its `exec` through as an unknown tool; it now
+  judges it as the shell command it is. The tamper guard covers Devin's hook files.
+- **Catastrophic shell commands need a person even in a clean session**: `rm -r` on `/`, `~`, `.`, `..` or `*`,
+  `--no-preserve-root`, `dd` onto a device, `mkfs`, a recursive `chmod`/`chown` on `/` or home, a force-push to
+  `main`/`master`, and `DROP`/`TRUNCATE` through a database client. Before, they ran unless untrusted content had
+  been read first. Routine clean-ups such as `rm -rf node_modules` are untouched.
+
+### Fixed
+
+- The secret check no longer reads a CSV row, an address followed by a colon or a quoted file name as a random token
+  (`xtrom-engine` 0.4.4, `@xtrom-ai/sdk` 0.8.5, the gateway). On AgentDojo this removes the SDK's last blocked
+  legitimate tasks (4.1% to 0%). Credentials in the same punctuation are still caught.
+- Windsurf's project-level hook file is `.windsurf/hooks.json`.
+
 ## [0.21.2] - 2026-12-05
 
 ### Fixed
