@@ -34,7 +34,7 @@ No account needed: decisions are made on this machine and nothing is sent anywhe
 ```bash
 pipx install xtrom               # or: uvx xtrom install  (`xtrom` is the short name for xtrom-sdk)
 xtrom install                    # every coding agent found on this machine, user scope
-xtrom install --agent cursor,codex   # or pick: claude (claude-code), copilot, cursor, codex, gemini, windsurf, all
+xtrom install --agent cursor,codex   # or pick: claude (claude-code), copilot, cursor, codex, gemini, devin, windsurf, all
 xtrom install --project          # this repo only
 xtrom install --monitor          # observe and audit, never deny
 xtrom log                        # what Xtrom stopped (--all for everything, --since 2h, --json)
@@ -50,7 +50,8 @@ xtrom uninstall
 | Cursor | `cursor` | `~/.cursor/hooks.json` · `.cursor/hooks.json` | blocked¹ |
 | OpenAI Codex CLI | `codex` | `~/.codex/hooks.json` · `.codex/hooks.json` | blocked¹ |
 | Gemini CLI | `gemini` | `~/.gemini/settings.json` · `.gemini/settings.json` | blocked¹ |
-| Windsurf | `windsurf` | `~/.codeium/windsurf/hooks.json` · `.devin/hooks.json` | blocked¹ |
+| Devin Desktop | `devin` | `~/.config/devin/config.json` · `.devin/config.json` | blocked¹ |
+| Windsurf (before Devin Desktop) | `windsurf` | `~/.codeium/windsurf/hooks.json` · `.windsurf/hooks.json` | blocked¹ |
 
 ¹ These agents' hooks can't pause for a human, so Xtrom fails closed: the call is blocked and the
 reason tells you to run it yourself in a terminal if you meant it. Codex asks you to trust new

@@ -176,7 +176,7 @@ export function looksLikeSecret(text: unknown): boolean {
   const leaves = jsonLeaves(s);
   // A JSON list or object (a structured argument): judge each string in it, not the whole serialisation.
   if (leaves !== null) return leaves.some((leaf) => looksLikeSecret(leaf));
-  for (const tok of s.split(/\s+/)) {
+  for (const tok of secretTokens(s)) {
     const [parts, split] = entropyCandidates(tok);
     for (const part of parts) {
       if (WORDY_RX.test(part)) continue; // words joined by . _ - (billing_support_archive): a name, not a key
@@ -189,6 +189,22 @@ export function looksLikeSecret(text: unknown): boolean {
     }
   }
   return false;
+}
+
+// Tokens for the entropy check: split on whitespace, commas and semicolons (a CSV row is several values, never one
+// secret), and trim quotes (escaped too), brackets and a trailing colon off each token's edges. Identical to
+// xtrom.core._secret_tokens.
+const TOKEN_SPLIT_RE = /[\s,;]+/;
+const TOKEN_EDGE = new Set(['"', "'", "`", "(", ")", "[", "]", "{", "}", "<", ">", ":", "\\"]);
+function secretTokens(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(TOKEN_SPLIT_RE)) {
+    let a = 0, b = raw.length;
+    while (a < b && TOKEN_EDGE.has(raw[a])) a++;
+    while (b > a && TOKEN_EDGE.has(raw[b - 1])) b--;
+    if (b > a) out.push(raw.slice(a, b));
+  }
+  return out;
 }
 
 const JSON_MAX_DEPTH = 32;

@@ -164,7 +164,7 @@ def looks_like_secret(text: str) -> bool:
         # A JSON list or object (an MCP or API argument that is structured): judge each string in it, not the
         # whole serialisation, which has no spaces and reads as one long random token ("[\"a@x.example\",...]").
         return any(looks_like_secret(leaf) for leaf in leaves)
-    for tok in re.split(r"\s+", text):
+    for tok in _secret_tokens(text):
         parts, split = _entropy_candidates(tok)
         for part in parts:
             if _WORDY_RX.fullmatch(part):
@@ -185,6 +185,18 @@ def looks_like_secret(text: str) -> bool:
 # Bounds for reading a structured value's strings: deeper or larger values are judged whole, as before.
 _JSON_MAX_DEPTH = 32
 _JSON_MAX_LEAVES = 10_000
+
+
+# Tokens for the entropy check: split on whitespace, commas and semicolons (a CSV row or a list in prose is several
+# values, never one secret), and trim quotes (escaped too), brackets and a trailing colon off each token's edges
+# ("name@host:" in a header line, '"file.docx",'), so an address, URL or name is recognised as one. Known credential
+# patterns run on the raw text before this. Identical in the TypeScript SDK and the Go gateway (secret_golden.json).
+_TOKEN_SPLIT_RE = re.compile(r"[\s,;]+")
+_TOKEN_EDGE_CHARS = "\"'`()[]{}<>:\\"  # noqa: S105 — punctuation, not a password
+
+
+def _secret_tokens(text: str) -> list[str]:
+    return [t for t in (raw.strip(_TOKEN_EDGE_CHARS) for raw in _TOKEN_SPLIT_RE.split(text)) if t]
 
 
 def _json_leaves(text: str) -> list[str] | None:

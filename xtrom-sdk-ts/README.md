@@ -1,8 +1,8 @@
 # @xtrom-ai/sdk (TypeScript)
 
 Deterministic runtime enforcement for **JS/TS and MCP** AI agents, plus a one-command
-hook for **coding agents**: Claude Code, GitHub Copilot CLI, Cursor, OpenAI Codex CLI, Gemini CLI
-and Windsurf. The SDK implements the scoped TypeScript enforcement surface documented in docs/reference/GUARANTEES.md, including known parity limits.
+hook for **coding agents**: Claude Code, GitHub Copilot CLI, Cursor, OpenAI Codex CLI, Gemini CLI,
+Devin Desktop and Windsurf. The SDK implements the scoped TypeScript enforcement surface documented in docs/reference/GUARANTEES.md, including known parity limits.
 Every guarded tool call is adjudicated by taint/IFC and policy, with optional fused detection
 risk, and fails closed. Zero runtime dependencies.
 
@@ -12,7 +12,7 @@ No account needed: decisions are made on this machine and nothing is sent anywhe
 
 ```bash
 npx @xtrom-ai/sdk install              # every coding agent found on this machine, user scope
-npx @xtrom-ai/sdk install --agent cursor,codex   # or pick: claude (claude-code), copilot, cursor, codex, gemini, windsurf, all
+npx @xtrom-ai/sdk install --agent cursor,codex   # or pick: claude (claude-code), copilot, cursor, codex, gemini, devin, windsurf, all
 npx @xtrom-ai/sdk install --project    # this repo only
 npx @xtrom-ai/sdk install --monitor    # observe first: audit only, never prompt
 npx @xtrom-ai/sdk log                  # what Xtrom stopped (--all for everything, --since 2h, --json)
@@ -31,7 +31,8 @@ your console serves (**Govern › Connect**, `/pkgs/npm/`, verified with `SHA256
 | Cursor | `cursor` | `~/.cursor/hooks.json` · `.cursor/hooks.json` | blocked¹ |
 | OpenAI Codex CLI | `codex` | `~/.codex/hooks.json` · `.codex/hooks.json` | blocked¹ |
 | Gemini CLI | `gemini` | `~/.gemini/settings.json` · `.gemini/settings.json` | blocked¹ |
-| Windsurf | `windsurf` | `~/.codeium/windsurf/hooks.json` · `.devin/hooks.json` | blocked¹ |
+| Devin Desktop | `devin` | `~/.config/devin/config.json` · `.devin/config.json` | blocked¹ |
+| Windsurf (before Devin Desktop) | `windsurf` | `~/.codeium/windsurf/hooks.json` · `.windsurf/hooks.json` | blocked¹ |
 
 ¹ These agents' hooks can't pause for a human, so Xtrom fails closed: the call is blocked and the
 reason tells you to run it yourself in a terminal if you meant it. Codex asks you to trust new
