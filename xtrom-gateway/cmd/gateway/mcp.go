@@ -181,7 +181,7 @@ func looksLikeSecret(s string) bool {
 		}
 		return false
 	}
-	for _, tok := range strings.Fields(s) {
+	for _, tok := range secretTokens(s) {
 		parts, split := entropyCandidates(tok)
 		for _, part := range parts {
 			if wordyRx.MatchString(part) {
@@ -201,6 +201,20 @@ func looksLikeSecret(s string) bool {
 		}
 	}
 	return false
+}
+
+// secretTokens: the tokens the entropy check judges. Split on whitespace, commas and semicolons (a CSV row is several
+// values, never one secret), and trim quotes (escaped too), brackets and a trailing colon off each token's edges.
+// Identical to xtrom.core._secret_tokens.
+func secretTokens(s string) []string {
+	raw := strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' })
+	out := raw[:0]
+	for _, t := range raw {
+		if t = strings.Trim(t, "\"'`()[]{}<>:\\"); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 const (

@@ -41,6 +41,17 @@ NAMED = [
     ("ops@f828767efc2f91624a8940f1f836f99eee3692f0.evil.example", True),
     ("my-company-assets-prod.s3.amazonaws.com", False),
     ("ec2-54-123-45-67.compute-1.amazonaws.com", False),
+    # Punctuation around ordinary values (seen in real files): CSV rows, "name@host:" lines, quoted file names.
+    ("Doe,john.doe@gmail.com,3,Amazing", False),
+    ("Smith,olivia.smith@fastmail.com,4,Very", False),
+    ("linda.jameson@bluesparrowtech.example:", False),
+    ('\\"team-building-activities.docx\\",', False),
+    ("''meeting-agenda-2024-05-15.docx''", False),
+    ("(see https://github.com/xtrom-ai/xtrom/pull/271),", False),
+    # ...and a secret wrapped in the same punctuation is still one.
+    ('"vCyoszh5wGNtYsmmIdrgXTXjUIM2s6A7kdm8FMA",', True),
+    ("ref:vCyoszh5wGNtYsmmIdrgXTXjUIM2s6A7kdm8FMA;", True),
+    ("ops@corp.example,AKIAIOSFODNN7EXAMPLE,prod", True),
     # Structured values (an MCP or API argument that is a list or object): each string is judged, not the whole.
     ('["john.doe@clientcorp.example","maria.garcia@bluesparrowtech.example"]', False),
     ('{"to":["ops@corp.example"],"subject":"Quarterly numbers"}', False),
