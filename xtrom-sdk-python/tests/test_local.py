@@ -1370,3 +1370,48 @@ def test_devin_desktop_exec_is_judged_as_a_shell_command():
     assert A.get("devin").config_path("user", Path("/h"), Path("/p")) == Path("/h/.config/devin/config.json")
     assert A.get("devin").config_path("project", Path("/h"), Path("/p")) == Path("/p/.devin/config.json")
     assert A.get("windsurf").config_path("project", Path("/h"), Path("/p")) == Path("/p/.windsurf/hooks.json")
+
+
+def test_catastrophic_commands_ask_even_in_a_clean_session():
+    """`rm -rf ~`, a force-push to main or a DROP TABLE need a person even when nothing untrusted was read; routine
+    clean-ups (`rm -rf node_modules`) don't. Cases shared with the TypeScript SDK."""
+    cases = json.loads((Path(__file__).resolve().parents[2] / "xtrom-engine" / "catastrophic_cases.json").read_text())
+    for command, want in cases["cases"]:
+        assert bool(H.catastrophic_command(command)) is want, command
+    reset()
+    p = paths()
+    out = handle(
+        {
+            "session_id": "clean",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf ~/ --no-preserve-root"},
+        },
+        p,
+    )
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask", out
+    assert "hard to undo" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert (
+        handle(
+            {
+                "session_id": "clean",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "rm -rf node_modules"},
+            },
+            p,
+        )
+        is None
+    )
+    denied = handle_agent(
+        {
+            "conversation_id": "c",
+            "hook_event_name": "preToolUse",
+            "tool_name": "Shell",
+            "tool_input": {"command": "git push --force origin main"},
+        },
+        "cursor",
+        None,
+        p,
+    )
+    assert denied.stdout["permission"] == "deny", "Cursor can't ask, so it is blocked with the reason"

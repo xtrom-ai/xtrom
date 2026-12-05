@@ -749,6 +749,90 @@ def _report(
         pass
 
 
+# Catastrophic shell commands: hard to undo, and wrong far more often than right when an agent runs them. Asked for
+# even in a clean session (routine `rm -rf node_modules` or `rm -rf build` is not). Same rule in the TypeScript SDK;
+# shared cases in xtrom-engine/catastrophic_cases.json.
+_CATASTROPHIC_SPLIT_RE = re.compile(r"[;&|\n]+")
+_CATASTROPHIC_TARGETS = frozenset(
+    {
+        "/",
+        "/*",
+        "~",
+        "~/",
+        "~/*",
+        "$HOME",
+        "$HOME/",
+        "$HOME/*",
+        "${HOME}",
+        "${HOME}/",
+        "${HOME}/*",
+        ".",
+        "./",
+        "./*",
+        "..",
+        "../",
+        "*",
+        "/Users",
+        "/home",
+        "/root",
+        "/etc",
+        "/usr",
+        "/var",
+        "/opt",
+        "/System",
+    }
+)
+_WRAPPERS = frozenset({"sudo", "doas", "nohup", "time", "command", "exec", "env"})
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+_PROTECTED_REF_RE = re.compile(r"^\+?(HEAD:)?(refs/heads/)?(main|master)$|:(refs/heads/)?(main|master)$")
+_SQL_DESTROY_RE = re.compile(r"\b(drop\s+(table|database|schema)|truncate\s+table)\b", re.I)
+_SQL_CLIENTS = frozenset({"psql", "mysql", "mariadb", "sqlite3"})
+
+
+def _catastrophic_segment(seg: str, depth: int = 0) -> str:
+    toks = [t.strip("'\"") for t in seg.split()]
+    while toks and (toks[0] in _WRAPPERS or ("=" in toks[0] and not toks[0].startswith("-"))):
+        toks = toks[1:]
+    if not toks:
+        return ""
+    cmd, args = toks[0].rsplit("/", 1)[-1], toks[1:]
+    opts = [a for a in args if a.startswith("-")]
+    targets = [a for a in args if not a.startswith("-")]
+    short = "".join(o[1:] for o in opts if not o.startswith("--"))
+    if cmd in _SHELLS and "-c" in args and depth < 2:
+        inner = seg.split("-c", 1)[1].strip().strip("'\"")
+        return catastrophic_command(inner, depth + 1)
+    if cmd == "rm":
+        if "--no-preserve-root" in args:
+            return "rm --no-preserve-root"
+        recursive = "r" in short.lower() or "--recursive" in opts
+        hit = next((t for t in targets if t in _CATASTROPHIC_TARGETS), None)
+        if recursive and hit:
+            return f"rm -r {hit}"
+    if cmd == "dd" and any(a.startswith("of=/dev/") for a in args):
+        return "dd onto a device"
+    if cmd.startswith("mkfs"):
+        return cmd
+    if cmd in ("chmod", "chown") and "R" in short and any(t in _CATASTROPHIC_TARGETS for t in targets):
+        return f"{cmd} -R on a whole tree"
+    if cmd == "git" and "push" in args:
+        force = "f" in short or any(o.startswith("--force") for o in opts) or any(t.startswith("+") for t in targets)
+        if force and any(_PROTECTED_REF_RE.search(t) for t in targets):
+            return "force-push to main/master"
+    if cmd in _SQL_CLIENTS and _SQL_DESTROY_RE.search(seg):
+        return "DROP/TRUNCATE in a database"
+    return ""
+
+
+def catastrophic_command(command: str, depth: int = 0) -> str:
+    """What makes a shell command catastrophic ("" when nothing does)."""
+    for seg in _CATASTROPHIC_SPLIT_RE.split(command):
+        what = _catastrophic_segment(seg, depth)
+        if what:
+            return what
+    return ""
+
+
 class LocalDecision:
     """A hook-level verdict that never reached the engine (tamper guard, fail-safe)."""
 
@@ -765,6 +849,23 @@ class LocalDecision:
         self.taint_sources = _origin_tags(list(origins))
         self.secret_in_args = False
         self.latency_us = 0
+
+
+def catastrophic_check(tool_name: str, tool_input: dict[str, Any], origins: list[str]) -> LocalDecision | None:
+    if tool_name not in {"Bash", "PowerShell"}:
+        return None
+    what = catastrophic_command(str(tool_input.get("command") or ""))
+    if not what:
+        return None
+    return LocalDecision(
+        Verdict.STEP_UP,
+        "shell_catastrophic",
+        "local:destructive",
+        f"This can delete or overwrite a lot at once ({what}) and is hard to undo. Confirm it's something you "
+        "asked for.",
+        "local.catastrophic",
+        origins,
+    )
 
 
 def tamper_check(tool_name: str, tool_input: dict[str, Any], origins: list[str]) -> LocalDecision | None:
@@ -877,7 +978,11 @@ def evaluate(
     if event != _agents.PRE:
         return None, ""
     try:
-        decision = tamper_check(tool_name, tool_input, origins) or decide(payload, state, state_ok, client)
+        decision = (
+            tamper_check(tool_name, tool_input, origins)
+            or catastrophic_check(tool_name, tool_input, origins)
+            or decide(payload, state, state_ok, client)
+        )
     except Exception:
         action, is_sink = classify_tool(tool_name, tool_input)
         if not is_sink:

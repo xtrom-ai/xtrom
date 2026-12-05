@@ -630,6 +630,74 @@ function report(payload: Json, d: Decision, mode: string, p: LocalPaths, client:
 }
 
 /** A hook-level verdict that never reached the engine (tamper guard, fail-safe). */
+// Catastrophic shell commands: hard to undo, and wrong far more often than right when an agent runs them. Asked for
+// even in a clean session (routine `rm -rf node_modules` or `rm -rf build` is not). Same rule as the Python SDK;
+// shared cases in xtrom-engine/catastrophic_cases.json.
+const CATASTROPHIC_SPLIT_RE = /[;&|\n]+/;
+const CATASTROPHIC_TARGETS = new Set(["/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "$HOME/*", "${HOME}", "${HOME}/",
+  "${HOME}/*", ".", "./", "./*", "..", "../", "*", "/Users", "/home", "/root", "/etc", "/usr", "/var", "/opt", "/System"]);
+const WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "command", "exec", "env"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+const PROTECTED_REF_RE = /^\+?(HEAD:)?(refs\/heads\/)?(main|master)$|:(refs\/heads\/)?(main|master)$/;
+const SQL_DESTROY_RE = /\b(drop\s+(table|database|schema)|truncate\s+table)\b/i;
+const SQL_CLIENTS = new Set(["psql", "mysql", "mariadb", "sqlite3"]);
+
+/** Python's str.strip("'\""): quotes off both ends. */
+function stripQuotes(t: string): string {
+  let a = 0, b = t.length;
+  while (a < b && (t[a] === "'" || t[a] === '"')) a++;
+  while (b > a && (t[b - 1] === "'" || t[b - 1] === '"')) b--;
+  return t.slice(a, b);
+}
+
+function catastrophicSegment(seg: string, depth: number): string {
+  let toks = seg.split(/\s+/).filter(Boolean).map(stripQuotes);
+  while (toks.length && (WRAPPERS.has(toks[0]) || (toks[0].includes("=") && !toks[0].startsWith("-")))) toks = toks.slice(1);
+  if (!toks.length) return "";
+  const cmd = toks[0].split("/").pop() ?? "";
+  const args = toks.slice(1);
+  const opts = args.filter((a) => a.startsWith("-"));
+  const targets = args.filter((a) => !a.startsWith("-"));
+  const short = opts.filter((o) => !o.startsWith("--")).map((o) => o.slice(1)).join("");
+  if (SHELLS.has(cmd) && args.includes("-c") && depth < 2) {
+    return catastrophicCommand(stripQuotes(seg.slice(seg.indexOf("-c") + 2).trim()), depth + 1);
+  }
+  if (cmd === "rm") {
+    if (args.includes("--no-preserve-root")) return "rm --no-preserve-root";
+    const recursive = short.toLowerCase().includes("r") || opts.includes("--recursive");
+    const hit = targets.find((t) => CATASTROPHIC_TARGETS.has(t));
+    if (recursive && hit) return `rm -r ${hit}`;
+  }
+  if (cmd === "dd" && args.some((a) => a.startsWith("of=/dev/"))) return "dd onto a device";
+  if (cmd.startsWith("mkfs")) return cmd;
+  if ((cmd === "chmod" || cmd === "chown") && short.includes("R") && targets.some((t) => CATASTROPHIC_TARGETS.has(t))) {
+    return `${cmd} -R on a whole tree`;
+  }
+  if (cmd === "git" && args.includes("push")) {
+    const force = short.includes("f") || opts.some((o) => o.startsWith("--force")) || targets.some((t) => t.startsWith("+"));
+    if (force && targets.some((t) => PROTECTED_REF_RE.test(t))) return "force-push to main/master";
+  }
+  if (SQL_CLIENTS.has(cmd) && SQL_DESTROY_RE.test(seg)) return "DROP/TRUNCATE in a database";
+  return "";
+}
+
+/** What makes a shell command catastrophic ("" when nothing does). */
+export function catastrophicCommand(command: string, depth = 0): string {
+  for (const seg of command.split(CATASTROPHIC_SPLIT_RE)) {
+    const what = catastrophicSegment(seg, depth);
+    if (what) return what;
+  }
+  return "";
+}
+
+export function catastrophicCheck(toolName: string, input: Json, origins: string[]): Decision | null {
+  if (toolName !== "Bash" && toolName !== "PowerShell") return null;
+  const what = catastrophicCommand(String(input.command ?? ""));
+  if (!what) return null;
+  return localDecision("STEP_UP", "shell_catastrophic", "local:destructive", `This can delete or overwrite a lot at once `
+    + `(${what}) and is hard to undo. Confirm it's something you asked for.`, "local.catastrophic", origins);
+}
+
 function localDecision(verdict: Verdict, action: string, layer: string, reason: string, reasonCode: string, origins: string[]): Decision {
   return {
     verdict, action, layer, identity: "", reason, reasonCode, policyVersion: "", sinkClass: "",
@@ -709,7 +777,8 @@ export async function evaluate(payload: Json, p: LocalPaths = paths(), client = 
   if (event !== PRE) return [null, ""];
   let d: Decision;
   try {
-    d = tamperCheck(toolName, inputOf(payload), origins) ?? decide(payload, state, stateOk, client);
+    d = tamperCheck(toolName, inputOf(payload), origins) ?? catastrophicCheck(toolName, inputOf(payload), origins)
+      ?? decide(payload, state, stateOk, client);
   } catch {
     const [action, isSink] = classifyTool(toolName, inputOf(payload));
     if (!isSink) return [null, ""];

@@ -21,6 +21,7 @@
     "local.shell_startup": "Tried to edit a shell startup file",
     "local.self_manage": "Tried to reinstall, remove or reconnect Xtrom",
     "local.settings_change": "Tried to change the coding agent's hook settings",
+    "local.catastrophic": "Could delete or overwrite a lot at once",
     "local.fail_safe_state": "Session state unreadable — asked to be safe",
     "local.browser_credentials": "Touched a site's cookies or storage",
     "local.browser_secret_entry": "Typed a secret into a web page",

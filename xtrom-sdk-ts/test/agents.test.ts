@@ -239,3 +239,15 @@ test("Devin Desktop's exec is judged as a shell command, by its adapter and by t
   assert.equal(A.getAdapter("devin").configPath("project", "/h", "/p"), join("/p", ".devin", "config.json"));
   assert.equal(A.getAdapter("windsurf").configPath("project", "/h", "/p"), join("/p", ".windsurf", "hooks.json"));
 });
+
+test("catastrophic commands ask even in a clean session; routine clean-ups don't (cases shared with Python)", async () => {
+  const { catastrophicCommand } = await import("../src/local/hook.ts");
+  const cases = JSON.parse(readFileSync(join(PRODUCT, "xtrom-engine", "catastrophic_cases.json"), "utf8")).cases as [string, boolean][];
+  for (const [command, want] of cases) assert.equal(!!catastrophicCommand(command), want, command);
+  const { p } = isolate();
+  const out = await handle({ session_id: "clean", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "rm -rf ~/ --no-preserve-root" } }, p);
+  assert.equal((out?.hookSpecificOutput as Json)?.permissionDecision, "ask");
+  assert.equal(await handle({ session_id: "clean", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "rm -rf node_modules" } }, p), null);
+  const denied = await handleAgent({ conversation_id: "c", hook_event_name: "preToolUse", tool_name: "Shell", tool_input: { command: "git push --force origin main" } }, "cursor", null, p);
+  assert.equal(denied.stdout?.permission, "deny");
+});
