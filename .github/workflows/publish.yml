@@ -114,10 +114,12 @@ jobs:
           mkdir rc rel && tar -xzf "chart-rc/xtrom-gateway-${V}-rc.tgz" -C rc
           cp -R rc/xtrom-gateway rel/xtrom-gateway
           sed -i -E "s/^version: .*/version: ${V}/" rel/xtrom-gateway/Chart.yaml
-          # The release chart may differ from the tested one only in its version line.
-          changed="$(diff -r rc/xtrom-gateway rel/xtrom-gateway | grep -c '^[<>]' || true)"
-          diff rc/xtrom-gateway/Chart.yaml rel/xtrom-gateway/Chart.yaml | grep -q "^> version: ${V}\$" \
-            && [ "$changed" = 2 ] || { echo "::error::the release chart differs from the tested candidate"; exit 1; }
+          # The release chart may differ from the tested one only in its version line. diff exits 1 when the files
+          # differ (always, here), so its output is captured first: under pipefail a diff | grep pipeline fails.
+          d="$(diff -r rc/xtrom-gateway rel/xtrom-gateway || true)"
+          if [ "$(grep -c '^[<>]' <<<"$d" || true)" != 2 ] || ! grep -qxF "> version: ${V}" <<<"$d"; then
+            echo "::error::the release chart differs from the tested candidate"; printf '%s\n' "$d"; exit 1
+          fi
           helm package rel/xtrom-gateway -d dist
           printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           if ! OUT="$(helm push "dist/xtrom-gateway-${V}.tgz" oci://ghcr.io/xtrom-ai/charts 2>&1)"; then
