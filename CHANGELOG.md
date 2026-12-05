@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-05
+
 ### Security
 
 - **Devin Desktop (formerly Windsurf) is protected again, and so is Devin running Claude Code's hooks**
