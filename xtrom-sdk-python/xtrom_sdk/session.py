@@ -28,6 +28,7 @@ import inspect
 import json
 import time
 import uuid
+import warnings
 from collections.abc import Callable
 
 from xtrom import allowances as _allowances
@@ -162,6 +163,31 @@ class _TaintTracker:
                 if lbl.is_secret:
                     secret = True
         return Label(trust, secret, origin)
+
+
+def _named_arguments(sig: inspect.Signature, arguments: dict) -> dict:
+    """The call's arguments as the engine must see them: one entry per value, by name.
+
+    `**kwargs` is spread into its own keys and `*args` becomes `<name>_0`, `<name>_1`, ... Bound as-is, a tool
+    written `def wire_transfer(**kwargs)` reached the engine as ONE argument named `kwargs` holding a dict, so the
+    rules that read arguments by name (the transfer hold on `amount`, destination and allowlist checks on `url`,
+    `to`, `iban` ...) never saw them and a large transfer ran without a person. A spread key that collides with a
+    named parameter is refused (TypeError, so the call fails closed), never silently overwritten."""
+    out: dict = {}
+    spread: dict = {}
+    for name, value in arguments.items():
+        kind = sig.parameters[name].kind if name in sig.parameters else None
+        if kind is inspect.Parameter.VAR_KEYWORD and isinstance(value, dict):
+            spread.update({str(k): v for k, v in value.items()})
+        elif kind is inspect.Parameter.VAR_POSITIONAL and isinstance(value, tuple):
+            spread.update({f"{name}_{i}": v for i, v in enumerate(value)})
+        else:
+            out[name] = value
+    clash = set(spread) & set(out)
+    if clash:
+        raise TypeError(f"argument name(s) {sorted(clash)} given both as a parameter and in *args/**kwargs")
+    out.update(spread)
+    return out
 
 
 class Session:
@@ -313,12 +339,22 @@ class Session:
         def deco(func: Callable) -> Callable:
             action = func.__name__
             sig = inspect.signature(func)
+            if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()):
+                # Positional *args reach the engine as args_0, args_1, ...: secrets, taint and URLs in them are still
+                # checked, but a rule that reads an argument by name (the transfer hold on `amount`, destination
+                # checks on `to`/`iban`) cannot find it. Say so once, where the tool is defined.
+                warnings.warn(
+                    f"xtrom: tool {action!r} takes *args; rules that read arguments by name (amount, to, iban, url) "
+                    "can't see positional values. Give the tool named parameters.",
+                    stacklevel=2,
+                )
 
             @functools.wraps(func)
             def wrapper(*args, **kwargs):
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
-                arg_values = {name: Value(val, self._tracker.label_for(val)) for name, val in bound.arguments.items()}
+                named = _named_arguments(sig, bound.arguments)
+                arg_values = {name: Value(val, self._tracker.label_for(val)) for name, val in named.items()}
                 # SESSION taint applies to every call, source tools included. `source=True` says where
                 # a tool's OUTPUT goes, not what the tool can DO: a dual-use tool (execute_sql, an MCP
                 # call) can read and write, and a reworded write through it must not slip past. The
@@ -338,14 +374,14 @@ class Session:
                 )
                 decision = self._apply_hold(decision)
                 if decision.verdict is Verdict.STEP_UP:
-                    decision = self._apply_allowance(decision, self._call_key(action, bound.arguments))
+                    decision = self._apply_allowance(decision, self._call_key(action, named))
                 self.decisions.append(decision)
 
                 approved = None
                 if decision.verdict is Verdict.STEP_UP:
                     approved = bool(self._on_step_up(decision)) if self._on_step_up else False
                     if approved:
-                        self._inherit(decision, self._call_key(action, bound.arguments))
+                        self._inherit(decision, self._call_key(action, named))
                 prior_flags = tuple(self.context_flags)
                 # A quarantine or SOC hold is enforced in monitor mode too.
                 mode = "enforce" if decision.reason_code in _HELD_CODES else self.mode
@@ -369,7 +405,7 @@ class Session:
                     self._report(decision, approved, source, prior_flags, None)
                     raise
                 self._record_choices(action, result)
-                self._memory_write(action, bound.arguments, arg_values)
+                self._memory_write(action, named, arg_values)
                 recalled_untrusted = self._memory_recall_untrusted(action, result)
                 inspection = self._ingest_result(
                     result,

@@ -6,6 +6,19 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A guarded Python tool's arguments reach the engine by name, however the tool is written** (`xtrom-sdk` and
+  `xtrom` 0.5.9). A tool declared with `**kwargs` was judged on one argument holding a dict, so rules that read
+  arguments by name (the transfer hold on `amount`, destination and allowlist checks) did not apply: a transfer above
+  the hold ran without a person. A LangChain or CrewAI tool wrapped with `wrap_langchain_tool`/`wrap_crewai_tool` and
+  called with a plain string (`tool.invoke("...")`) was judged with no arguments, so a secret in that string was not
+  caught; called with a string and keywords (`tool.invoke("...", config=...)`), the string was skipped. All now see
+  every value by name (`**kwargs` keys as themselves, positional input as `input`), so a `**params` tool whose keys
+  include `url`, `to` or `amount` now gets the destination and threshold checks it missed. A tool that takes
+  `*args` gets a warning at definition: its values are checked for secrets, taint and hosts, but name-based rules
+  can't find them. The TypeScript SDK and the gateway were not affected.
+
 ## [0.21.3] - 2026-12-05
 
 ### Security
