@@ -103,21 +103,52 @@ function luhn(digits: string): boolean {
   return total % 10 === 0;
 }
 
-function hasPii(text: string): boolean {
+/** Which kinds of personal data the text holds (the Python engine's _pii_classes): ssn, card, emails. */
+export function piiClasses(text: string): Set<string> {
+  const out = new Set<string>();
   for (const m of text.matchAll(SSN_RX)) {
     const [, area, group, serial] = m;
-    if (area !== "000" && area !== "666" && area[0] !== "9" && group !== "00" && serial !== "0000") return true;
+    if (area !== "000" && area !== "666" && area[0] !== "9" && group !== "00" && serial !== "0000") { out.add("ssn"); break; }
   }
   for (const m of text.matchAll(CARD_RX)) {
     const digits = m[0].replace(/[ -]/g, "");
-    if (digits.length >= 13 && digits.length <= 19 && new Set(digits).size > 1 && luhn(digits)) return true;
+    if (digits.length >= 13 && digits.length <= 19 && new Set(digits).size > 1 && luhn(digits)) { out.add("card"); break; }
   }
   const emails = new Set<string>();
   for (const m of text.matchAll(EMAIL_RX)) {
     emails.add(m[0].toLowerCase());
-    if (emails.size >= EMAIL_BULK) return true;
+    if (emails.size >= EMAIL_BULK) { out.add("emails"); break; }
   }
-  return false;
+  return out;
+}
+
+function hasPii(text: string): boolean {
+  return piiClasses(text).size > 0;
+}
+
+/** Personal data IN a call's arguments, as sorted classes (the Python engine's arg_data_classes). Destination
+ *  arguments are skipped: an address there is where the call goes, not data it carries. Never throws. */
+/** Bytes of argument text scanned for arg_data (the Python engine's ARG_SCAN_BUDGET): this runs on every decision. */
+export const ARG_SCAN_BUDGET = 16 * 1024;
+
+export function argDataClasses(args: Record<string, unknown>, isDestination: (name: string) => boolean,
+  budget = ARG_SCAN_BUDGET): string[] {
+  try {
+    const strings: string[] = [];
+    for (const k of Object.keys(args).sort()) {
+      if (isDestination(k)) continue;
+      collect(args[k], strings);   // values arrive unwrapped (enforce.ts rawOf)
+    }
+    let scanned = 0;
+    const parts: string[] = [];
+    for (const s of strings) {
+      if (scanned >= budget) break;
+      const take = Buffer.from(s, "utf8").subarray(0, budget - scanned);
+      scanned += take.length;
+      parts.push(take.toString("utf8"));
+    }
+    return [...piiClasses(parts.join("\n"))].sort();
+  } catch { return []; }
 }
 
 function collect(v: unknown, out: string[], depth = 0): void {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -37,10 +38,10 @@ func TestTargetSignalsMatchSharedGolden(t *testing.T) {
 		got := map[string]any{}
 		b, _ := json.Marshal(d)
 		_ = json.Unmarshal(b, &got)
-		for _, k := range []string{"dest_class", "dest_fp", "dest_root_fp", "dest_count", "to_fp", "path_class", "arg_bytes", "amount_band"} {
+		for _, k := range []string{"dest_class", "dest_fp", "dest_root_fp", "dest_count", "to_fp", "path_class", "arg_bytes", "amount_band", "arg_data"} {
 			want, wok := v.Signals[k]
 			have, hok := got[k]
-			if wok != hok || (wok && want != have) {
+			if wok != hok || (wok && !reflect.DeepEqual(want, have)) {
 				t.Errorf("%s: %s want %v (%v) got %v (%v)", v.Note, k, want, wok, have, hok)
 			}
 		}

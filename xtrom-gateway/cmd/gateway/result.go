@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"regexp"
 	"sort"
 	"strings"
@@ -147,26 +148,98 @@ func luhn(d string) bool {
 	return total%10 == 0
 }
 
-func hasPII(text string) bool {
+// piiClasses: which kinds of personal data the text holds (the reference's _pii_classes): ssn, card, emails.
+func piiClasses(text string) map[string]bool {
+	out := map[string]bool{}
 	for _, m := range resultSSNRx.FindAllStringSubmatch(text, -1) {
 		if m[1] != "000" && m[1] != "666" && m[1][0] != '9' && m[2] != "00" && m[3] != "0000" {
-			return true
+			out["ssn"] = true
+			break
 		}
 	}
 	for _, m := range resultCardRx.FindAllString(text, -1) {
 		d := strings.NewReplacer(" ", "", "-", "").Replace(m)
 		if len(d) >= 13 && len(d) <= 19 && strings.Count(d, d[:1]) != len(d) && luhn(d) {
-			return true
+			out["card"] = true
+			break
 		}
 	}
 	seen := map[string]bool{}
 	for _, m := range resultEmailRx.FindAllString(text, -1) {
 		seen[strings.ToLower(m)] = true
 		if len(seen) >= resultEmailBulk {
-			return true
+			out["emails"] = true
+			break
 		}
 	}
-	return false
+	return out
+}
+
+func hasPII(text string) bool {
+	return len(piiClasses(text)) > 0
+}
+
+// argScanBudget: bytes of argument text scanned for arg_data (the reference's ARG_SCAN_BUDGET). It runs on every
+// decision, so it is far below the result budget.
+const argScanBudget = 16 << 10
+
+// budgetParts keeps the first `budget` bytes of strs, dropping a split trailing rune as the reference's
+// decode("ignore") does.
+func budgetParts(strs []string, budget int) []string {
+	scanned := 0
+	parts := make([]string, 0, len(strs))
+	for _, s := range strs {
+		if scanned >= budget {
+			break
+		}
+		take := s
+		if len(take) > budget-scanned {
+			take = take[:budget-scanned]
+		}
+		scanned += len(take)
+		for len(take) > 0 {
+			r, n := utf8.DecodeLastRuneInString(take)
+			if r != utf8.RuneError || n != 1 {
+				break
+			}
+			take = take[:len(take)-1]
+		}
+		parts = append(parts, take)
+	}
+	return parts
+}
+
+// argDataClasses: personal data IN a call's non-destination arguments, as sorted classes (the reference's
+// arg_data_classes). A list or object reaches the gateway as JSON text (the MCP path); it is decoded and walked like
+// a result so the same strings are scanned. Anything else is scanned as the string it is.
+func argDataClasses(args map[string]Arg) []string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var strs []string
+	for _, k := range keys {
+		if isDestinationArg(k) {
+			continue
+		}
+		v := args[k].Value
+		if t := strings.TrimSpace(v); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
+			var dec any
+			if json.Unmarshal([]byte(t), &dec) == nil {
+				resultStrings(dec, &strs, 0)
+				continue
+			}
+		}
+		strs = append(strs, v)
+	}
+	cls := piiClasses(strings.Join(budgetParts(strs, argScanBudget), "\n"))
+	out := make([]string, 0, len(cls))
+	for c := range cls {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func anyMatch(rxs []*regexp.Regexp, s string) bool {

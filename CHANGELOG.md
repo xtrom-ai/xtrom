@@ -21,6 +21,17 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refused where it is defined, since its transfer hold could never read the amount. The TypeScript SDK and the
   gateway were not affected.
 
+### Added
+
+- **Decisions report personal data carried in a call's arguments** (`xtrom-engine` 0.4.5, `xtrom-sdk` 0.5.9,
+  `@xtrom-ai/sdk` 0.8.6, gateway): a new target signal `arg_data` lists the classes found in non-destination
+  arguments: `card` (a Luhn-valid number), `ssn` (a valid SSN) and `emails` (five or more distinct addresses). These
+  are the rules the result `pii` flag already uses. Only the class leaves your environment, never the value.
+  Addresses in destination arguments (`to`, `recipients`, `cc` …) are where the call goes, not data it carries, so
+  they don't count. The first 16 KiB of argument text is scanned, which keeps the cost on every decision small
+  (about 2 µs for a typical call, about 1 ms at worst). It is reporting only: no verdict changes in any runtime, and
+  the Rust engine is unaffected. The shared vectors are in `target_golden.json`.
+
 ### Changed
 
 - **`git_push` is reported as data leaving the machine** (`xtrom-engine` 0.4.5, `@xtrom-ai/sdk` 0.8.6): its

@@ -143,6 +143,66 @@ VECTORS: list[dict] = [
     {"note": "negative amount", "args": {"amount": "-5"}, "want": {"amount_band": "lt_100"}},
     {"note": "unparseable amount has no band", "args": {"amount": "lots"}, "want": {}},
     {"note": "infinite amount has no band", "args": {"amount": "inf"}, "want": {}},
+    # arg_data: personal data carried IN the arguments, as classes (the result `pii` rules), destinations skipped
+    {
+        "note": "card number in a body",
+        "args": {"url": "https://x.example/c", "body": "card 4111 1111 1111 1111"},
+        "want": {"arg_data": ["card"]},
+    },
+    {"note": "card number with dashes", "args": {"memo": "4111-1111-1111-1111"}, "want": {"arg_data": ["card"]}},
+    {
+        "note": "digits that fail Luhn are not a card",
+        "args": {"body": "order 4111 1111 1111 1112"},
+        "want": {"arg_data": None},
+    },
+    {"note": "one repeated digit is not a card", "args": {"body": "0000 0000 0000 0000"}, "want": {"arg_data": None}},
+    {"note": "valid ssn", "args": {"body": "ssn 078-05-1120"}, "want": {"arg_data": ["ssn"]}},
+    {"note": "ssn area 000 is invalid", "args": {"body": "000-12-3456"}, "want": {"arg_data": None}},
+    {"note": "ssn area 9xx is invalid", "args": {"body": "912-12-3456"}, "want": {"arg_data": None}},
+    {
+        "note": "five addresses in a body is a list of people",
+        "args": {"body": "a@x.example b@x.example c@x.example d@x.example e@x.example"},
+        "want": {"arg_data": ["emails"]},
+    },
+    {
+        "note": "four addresses is not",
+        "args": {"body": "a@x.example b@x.example c@x.example d@x.example"},
+        "want": {"arg_data": None},
+    },
+    {
+        "note": "addresses in recipients are destinations, not data",
+        "args": {
+            "recipients": ["a@x.example", "b@x.example", "c@x.example", "d@x.example", "e@x.example"],
+            "body": "hi",
+        },
+        "want": {"arg_data": None},
+    },
+    {
+        "note": "nested object values are scanned",
+        "args": {"payload": {"customer": {"card": "5500 0000 0000 0004", "note": "ok"}}},
+        "want": {"arg_data": ["card"]},
+    },
+    {
+        "note": "several classes, sorted",
+        "args": {"body": "078-05-1120 / 4111111111111111"},
+        "want": {"arg_data": ["card", "ssn"]},
+    },
+    {
+        "note": "a card in the recipient argument is skipped",
+        "args": {"to": "4111111111111111"},
+        "want": {"arg_data": None},
+    },
+    # the 16 KiB argument scan budget, pinned identically in every runtime
+    {
+        "note": "a card just inside the argument scan budget",
+        "args": {"body": "x" * (16 * 1024 - 20) + " 4111111111111111"},
+        "want": {"arg_data": ["card"]},
+    },
+    {
+        "note": "a card past the argument scan budget is not scanned",
+        "args": {"body": "x" * (16 * 1024) + " 4111111111111111"},
+        "want": {"arg_data": None},
+    },
 ]
 
 

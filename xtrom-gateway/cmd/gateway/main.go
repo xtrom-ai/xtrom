@@ -144,14 +144,15 @@ type Decision struct {
 	Stream string `json:"stream,omitempty"`
 	Seq    uint64 `json:"seq,omitempty"`
 	// What the call targeted, as categories + a host fingerprint (target.go). Never raw values.
-	DestClass  string `json:"dest_class,omitempty"`
-	DestFp     string `json:"dest_fp,omitempty"`
-	DestRootFp string `json:"dest_root_fp,omitempty"`
-	DestCount  int    `json:"dest_count,omitempty"`
-	ToFp       string `json:"to_fp,omitempty"` // every destination named (hosts + recipients): scoped approvals key on it
-	PathClass  string `json:"path_class,omitempty"`
-	ArgBytes   string `json:"arg_bytes,omitempty"`
-	AmountBand string `json:"amount_band,omitempty"`
+	DestClass  string   `json:"dest_class,omitempty"`
+	DestFp     string   `json:"dest_fp,omitempty"`
+	DestRootFp string   `json:"dest_root_fp,omitempty"`
+	DestCount  int      `json:"dest_count,omitempty"`
+	ToFp       string   `json:"to_fp,omitempty"` // every destination named (hosts + recipients): scoped approvals key on it
+	PathClass  string   `json:"path_class,omitempty"`
+	ArgBytes   string   `json:"arg_bytes,omitempty"`
+	AmountBand string   `json:"amount_band,omitempty"`
+	ArgData    []string `json:"arg_data,omitempty"`
 	// Approvals that work (allowances.go): the session read untrusted content, a privacy-safe session
 	// id, the opaque keyed fingerprint of a held call ("approve this exact call"), and the allowance
 	// that let an otherwise-held call run.

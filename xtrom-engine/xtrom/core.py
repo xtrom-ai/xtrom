@@ -554,21 +554,64 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
-def _has_pii(text: str) -> bool:
+PII_CLASSES = ("card", "emails", "ssn")  # what arg_data can report, sorted
+
+
+def _pii_classes(text: str) -> set[str]:
+    """Which kinds of personal data the text holds: a valid SSN, a Luhn-valid card number, ≥5 distinct addresses.
+    The rules of the result `pii` flag, per class (Go piiClasses, TS piiClasses)."""
+    out: set[str] = set()
     for m in _SSN_RX.finditer(text):
         area, group, serial = m.group(1), m.group(2), m.group(3)
         if area not in ("000", "666") and area[0] != "9" and group != "00" and serial != "0000":
-            return True
+            out.add("ssn")
+            break
     for m in _CARD_RX.finditer(text):
         digits = m.group(0).replace(" ", "").replace("-", "")
         if 13 <= len(digits) <= 19 and len(set(digits)) > 1 and _luhn(digits):
-            return True
+            out.add("card")
+            break
     emails: set[str] = set()
     for m in _EMAIL_RX.finditer(text):
         emails.add(m.group(0).lower())
         if len(emails) >= _EMAIL_BULK:
-            return True
-    return False
+            out.add("emails")
+            break
+    return out
+
+
+def _has_pii(text: str) -> bool:
+    return bool(_pii_classes(text))
+
+
+# Bytes of argument text scanned for arg_data. Far below the result budget: this runs on every decision, and 256 KiB of
+# card-shaped digits cost ~18 ms in the reference, an attacker's lever on decision latency. Personal data in an exfil
+# payload sits near its start; secrets and taint are still checked on the whole call by their own rules.
+ARG_SCAN_BUDGET = 16 * 1024
+
+
+def arg_data_classes(args: dict, budget: int = ARG_SCAN_BUDGET) -> list[str]:
+    """Personal data IN a call's arguments, as classes only (card, emails, ssn), never the values. Destination
+    arguments (to, recipients, cc, channel …) are skipped: an address there is where the call goes, not data it
+    carries, and a mail-out to five people would otherwise read as a data leak. Same string walk and byte budget as
+    a tool result. Never raises."""
+    try:
+        strings: list[str] = []
+        for k in sorted(args, key=_safe_str):
+            if is_destination_arg(_safe_str(k)):
+                continue
+            v = args[k].data if isinstance(args[k], Value) else args[k]
+            _result_strings(v, strings)
+        scanned, parts = 0, []
+        for st in strings:
+            if scanned >= budget:
+                break
+            take = st.encode("utf-8", "surrogatepass")[: budget - scanned]
+            scanned += len(take)
+            parts.append(take.decode("utf-8", "ignore"))
+        return sorted(_pii_classes("\n".join(parts)))
+    except Exception:  # noqa: BLE001 — a signal must never break adjudication
+        return []
 
 
 def _result_strings(value: Any, out: list[str], depth: int = 0) -> None:
@@ -1694,6 +1737,8 @@ def decision_signals(d: Decision) -> dict:
 #   amount_band  lt_100 | lt_500 | lt_1k | lt_2500 | lt_5k | le_10k | gt_10k   (the `amount` arg, parsed as the
 #                transfer rule parses it; only when finite). Lets replay judge a lowered transfer threshold
 #                (docs/design/POLICY-THRESHOLDS.md) without sending the amount itself.
+#   arg_data     sorted classes of personal data in the call's non-destination arguments: card (Luhn-valid number),
+#                emails (≥5 distinct addresses), ssn (valid SSN) — the result `pii` rules. Only the class is sent.
 _INTERNAL_SUFFIXES = (".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet")
 _PATH_TOKENS = frozenset(
     {"path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source", "target", "dest", "folder"}
@@ -1898,6 +1943,9 @@ def target_signals(args: dict, allowlist: Iterable[str] = ()) -> dict:
         amt = _amount_of(args)
         if amt is not None and math.isfinite(amt):
             out["amount_band"] = _amount_band(amt)
+        data = arg_data_classes(args)
+        if data:
+            out["arg_data"] = data
         return out
     except Exception:  # noqa: BLE001 — a signal must never break adjudication
         return {}
