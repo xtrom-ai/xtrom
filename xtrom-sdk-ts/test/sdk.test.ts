@@ -129,3 +129,11 @@ test("Ingress window is bounded and evicts the oldest fingerprint", async () => 
   for (let i = 0; i < Ingress.WINDOW - 1; i++) twice.untrusted(`f-${i}`, "web");
   assert.equal(twice.isLaundered("dup"), true);
 });
+
+test("git_push is classed egress for reporting, like the Python engine; decisions are unchanged", async () => {
+  const { sinkClass, EGRESS_ACTIONS, SINK_ACTIONS } = await import("../src/enforce.ts");
+  assert.equal(sinkClass("git_push"), "egress");
+  assert.equal(EGRESS_ACTIONS.has("git_push"), false);
+  assert.equal(SINK_ACTIONS.has("git_push"), false);
+  assert.equal(sinkClass("write_file"), "write");
+});

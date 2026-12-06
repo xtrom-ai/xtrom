@@ -17,7 +17,15 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every value by name (`**kwargs` keys as themselves, positional input as `input`), so a `**params` tool whose keys
   include `url`, `to` or `amount` now gets the destination and threshold checks it missed. A tool that takes
   `*args` gets a warning at definition: its values are checked for secrets, taint and hosts, but name-based rules
-  can't find them. The TypeScript SDK and the gateway were not affected.
+  can't find them, and a tool that moves money (`wire_transfer` and other financial actions) and takes `*args` is
+  refused where it is defined, since its transfer hold could never read the amount. The TypeScript SDK and the
+  gateway were not affected.
+
+### Changed
+
+- **`git_push` is reported as data leaving the machine** (`xtrom-engine` 0.4.5, `@xtrom-ai/sdk` 0.8.6): its
+  `sink_class` is `egress`, not `write`, so reports, case stories and detections count a push as outbound. Decisions
+  are unchanged in every runtime.
 
 ## [0.21.3] - 2026-12-05
 

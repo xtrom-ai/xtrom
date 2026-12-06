@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Xtrom" }]
 keywords = ["ai-agents", "security", "prompt-injection", "taint-tracking", "mcp", "guardrails", "llm"]
-dependencies = ["xtrom-engine>=0.4.4"]  # 0.4.4: the secret check splits CSV rows and trims punctuation
+dependencies = ["xtrom-engine>=0.4.5"]  # 0.4.5: git_push is reported as egress
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

@@ -174,3 +174,17 @@ def test_a_positional_input_that_clashes_with_an_input_keyword_fails_closed():
     with pytest.raises(BlockedError):
         wrap_langchain_tool(s, tool).invoke("a", input="b")
     assert tool.calls == []
+
+
+def test_a_payment_tool_that_takes_args_is_refused_where_it_is_defined():
+    s = _session()
+    with pytest.raises(TypeError, match="moves money"):
+
+        @s.guard()
+        def wire_transfer(*args):
+            return "sent"
+
+    # named parameters, or **kwargs (spread by name), stay fine
+    @s.guard()
+    def wire_transfer(**kwargs):  # noqa: F811
+        return "sent"

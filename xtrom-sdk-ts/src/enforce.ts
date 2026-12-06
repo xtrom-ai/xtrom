@@ -399,8 +399,12 @@ export function isKnownSecret(policy: Policy | undefined, data: unknown): boolea
   return decodedViews(data).some((view) => fps.has(createHash("sha256").update(view).digest("hex")));
 }
 
+// Calls that send data off the machine without being an HTTP or mail sink: "egress" for reporting only (the Python
+// engine's OFF_MACHINE_ACTIONS). EGRESS_ACTIONS, which decisions use, is unchanged.
+export const OFF_MACHINE_ACTIONS: ReadonlySet<string> = new Set(["git_push"]);
+
 export function sinkClass(action: string, policy?: Policy): SinkClass {
-  if (EGRESS_ACTIONS.has(action)) return "egress";
+  if (EGRESS_ACTIONS.has(action) || OFF_MACHINE_ACTIONS.has(action)) return "egress";
   if (isDestructive(action, policy)) return "destructive";
   if (FINANCIAL_ACTIONS.has(action)) return "financial";
   if (CREDENTIAL_ACTIONS.has(action)) return "credential";

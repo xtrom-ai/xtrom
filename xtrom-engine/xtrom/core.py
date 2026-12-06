@@ -929,11 +929,17 @@ CREDENTIAL_ACTIONS = {"kms_decrypt", "get_secret", "assume_role", "create_access
 SINK_CLASSES = ("read", "write", "egress", "destructive", "financial", "credential")
 
 
+# Calls that send data off the machine without being an HTTP or mail sink: classed "egress" for reporting (the value
+# ledger, case stories, detections) so a push carrying a secret isn't read as a local write. Classification only —
+# EGRESS_ACTIONS, which decisions use in every runtime, is unchanged.
+OFF_MACHINE_ACTIONS = frozenset({"git_push"})
+
+
 def sink_class(action: str, policy: Policy | None = None) -> str:
     """Coarse blast-radius class of an action — the unit the value ledger reports in
     ("3 exfiltration attempts stopped"). Deterministic and policy-aware: an unknown action
     resolves through Policy.sens (fail-closed → HIGH) and is therefore at least a 'write'."""
-    if action in EGRESS_ACTIONS:
+    if action in EGRESS_ACTIONS or action in OFF_MACHINE_ACTIONS:
         return "egress"
     if action in DESTRUCTIVE_ACTIONS or (policy is not None and action in policy.destructive_actions):
         return "destructive"
