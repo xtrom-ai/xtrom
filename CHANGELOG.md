@@ -9,7 +9,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 
 - **A guarded Python tool's arguments reach the engine by name, however the tool is written** (`xtrom-sdk` and
-  `xtrom` 0.5.9). A tool declared with `**kwargs` was judged on one argument holding a dict, so rules that read
+  `xtrom` 0.5.10). A tool declared with `**kwargs` was judged on one argument holding a dict, so rules that read
   arguments by name (the transfer hold on `amount`, destination and allowlist checks) did not apply: a transfer above
   the hold ran without a person. A LangChain or CrewAI tool wrapped with `wrap_langchain_tool`/`wrap_crewai_tool` and
   called with a plain string (`tool.invoke("...")`) was judged with no arguments, so a secret in that string was not
@@ -28,7 +28,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Decisions report personal data carried in a call's arguments** (`xtrom-engine` 0.4.5, `xtrom-sdk` 0.5.9,
+- **Decisions report personal data carried in a call's arguments** (`xtrom-engine` 0.4.5, `xtrom-sdk` 0.5.10,
   `@xtrom-ai/sdk` 0.8.6, gateway): a new target signal `arg_data` lists the classes found in non-destination
   arguments: `card` (a Luhn-valid number), `ssn` (a valid SSN) and `emails` (five or more distinct addresses). These
   are the rules the result `pii` flag already uses. Only the class leaves your environment, never the value.
