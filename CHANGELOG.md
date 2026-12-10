@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-10
+
 ### Security
 
 - **A guarded Python tool's arguments reach the engine by name, however the tool is written** (`xtrom-sdk` and
