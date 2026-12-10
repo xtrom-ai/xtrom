@@ -188,3 +188,17 @@ def test_a_payment_tool_that_takes_args_is_refused_where_it_is_defined():
     @s.guard()
     def wire_transfer(**kwargs):  # noqa: F811
         return "sent"
+
+
+def test_a_payment_tool_with_a_named_amount_may_also_take_args():
+    # The hold reads `amount`; extra positional values beyond it don't hide it, so this warns and is not refused.
+    s = _session()
+    with pytest.warns(UserWarning, match="takes \\*args"):
+
+        @s.guard()
+        def wire_transfer(iban, amount, *extra):
+            raise AssertionError("must not run")
+
+    with pytest.raises(StepUpRequired):
+        wire_transfer(IBAN, 240_000, "memo")
+    assert _last(s).reason_code == "policy.transfer_threshold_stepup"

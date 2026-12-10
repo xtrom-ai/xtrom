@@ -77,6 +77,9 @@ type Arg struct {
 	Secret bool   `json:"secret"`
 	Value  string `json:"value"`
 	Host   string `json:"host"`
+	// Raw is the argument as decoded from an MCP call (string, number, object, list), never serialized. Signals that
+	// walk an argument's strings use it, as the SDKs walk theirs: no second parse, and a number is not text.
+	Raw any `json:"-"`
 }
 
 type Req struct {

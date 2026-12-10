@@ -342,11 +342,15 @@ class Session:
             if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()):
                 # Positional *args reach the engine as args_0, args_1, ...: secrets, taint and URLs in them are still
                 # checked, but a rule that reads an argument by name (the transfer hold on `amount`, destination
-                # checks on `to`/`iban`) cannot find it. A tool that moves money is refused outright (fail closed: its
-                # transfer hold could never apply); any other says so once, where the tool is defined.
+                # checks on `to`/`iban`) cannot find it. A tool that moves money with no named `amount` and no
+                # **kwargs is refused outright (fail closed: its transfer hold could never apply); any other warns once.
                 from xtrom.core import sink_class
 
-                if sink_class(action, self.engine.policy) == "financial":
+                params = sig.parameters.values()
+                amount_visible = "amount" in sig.parameters or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params
+                )
+                if sink_class(action, self.engine.policy) == "financial" and not amount_visible:
                     raise TypeError(
                         f"xtrom: tool {action!r} moves money and takes *args, so the transfer hold can't read its "
                         "amount. Give it named parameters (e.g. def wire_transfer(iban, amount))."
