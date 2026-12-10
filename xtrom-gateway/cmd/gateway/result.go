@@ -210,8 +210,9 @@ func budgetParts(strs []string, budget int) []string {
 }
 
 // argDataClasses: personal data IN a call's non-destination arguments, as sorted classes (the reference's
-// arg_data_classes). A list or object reaches the gateway as JSON text (the MCP path); it is decoded and walked like
-// a result so the same strings are scanned. Anything else is scanned as the string it is.
+// arg_data_classes). An MCP argument is walked as decoded (Arg.Raw), like the reference walks its arguments: strings
+// are scanned, numbers and booleans are not. Without Raw (an HTTP decide request), a list or object given as JSON text
+// is decoded and walked the same way, and anything else is scanned as the string it is.
 func argDataClasses(args map[string]Arg) []string {
 	keys := make([]string, 0, len(args))
 	for k := range args {
@@ -221,6 +222,10 @@ func argDataClasses(args map[string]Arg) []string {
 	var strs []string
 	for _, k := range keys {
 		if isDestinationArg(k) {
+			continue
+		}
+		if raw := args[k].Raw; raw != nil {
+			resultStrings(raw, &strs, 0)
 			continue
 		}
 		v := args[k].Value

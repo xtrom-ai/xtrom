@@ -32,7 +32,7 @@ func TestTargetSignalsMatchSharedGolden(t *testing.T) {
 	for _, v := range doc.Vectors {
 		args := map[string]Arg{}
 		for k, val := range v.Args {
-			args[k] = Arg{Trust: "TRUSTED", Value: stringify(val)} // lists arrive as JSON text, as on the MCP path
+			args[k] = Arg{Trust: "TRUSTED", Value: stringify(val), Raw: val} // as buildArgs makes them on the MCP path
 		}
 		d := withTarget(Decision{}, args, allow)
 		got := map[string]any{}

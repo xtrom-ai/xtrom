@@ -156,6 +156,11 @@ VECTORS: list[dict] = [
         "want": {"arg_data": None},
     },
     {"note": "one repeated digit is not a card", "args": {"body": "0000 0000 0000 0000"}, "want": {"arg_data": None}},
+    {
+        "note": "a number argument is not text: card-shaped digits in an integer are not scanned",
+        "args": {"card_number": 4111111111111111},
+        "want": {"arg_data": None},
+    },
     {"note": "valid ssn", "args": {"body": "ssn 078-05-1120"}, "want": {"arg_data": ["ssn"]}},
     {"note": "ssn area 000 is invalid", "args": {"body": "000-12-3456"}, "want": {"arg_data": None}},
     {"note": "ssn area 9xx is invalid", "args": {"body": "912-12-3456"}, "want": {"arg_data": None}},

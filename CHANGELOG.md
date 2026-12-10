@@ -9,7 +9,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 
 - **A guarded Python tool's arguments reach the engine by name, however the tool is written** (`xtrom-sdk` and
-  `xtrom` 0.5.9). A tool declared with `**kwargs` was judged on one argument holding a dict, so rules that read
+  `xtrom` 0.5.10). A tool declared with `**kwargs` was judged on one argument holding a dict, so rules that read
   arguments by name (the transfer hold on `amount`, destination and allowlist checks) did not apply: a transfer above
   the hold ran without a person. A LangChain or CrewAI tool wrapped with `wrap_langchain_tool`/`wrap_crewai_tool` and
   called with a plain string (`tool.invoke("...")`) was judged with no arguments, so a secret in that string was not
@@ -17,18 +17,24 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every value by name (`**kwargs` keys as themselves, positional input as `input`), so a `**params` tool whose keys
   include `url`, `to` or `amount` now gets the destination and threshold checks it missed. A tool that takes
   `*args` gets a warning at definition: its values are checked for secrets, taint and hosts, but name-based rules
-  can't find them, and a tool that moves money (`wire_transfer` and other financial actions) and takes `*args` is
-  refused where it is defined, since its transfer hold could never read the amount. The TypeScript SDK and the
-  gateway were not affected.
+  can't find them, and a tool that moves money (`wire_transfer` and other financial actions), takes `*args` and has
+  neither a named `amount` parameter nor `**kwargs` is refused where it is defined, since its transfer hold could
+  never read the amount. The TypeScript SDK and the gateway were not affected.
+
+- **Rust engine dependencies** (`xtrom-engine-rs`, built from source; not in the published packages): `serde_json`
+  1.0.157 (RUSTSEC-2026-0649: a `RawValue` read from a map skipped JSON validation; -0650: deeply nested untrusted
+  input could overflow the stack; -0659: a `bool` map key could produce a non-UTF-8 error message), and `serde`
+  1.0.230 and `ecdsa` 0.17.1 in place of yanked releases.
 
 ### Added
 
-- **Decisions report personal data carried in a call's arguments** (`xtrom-engine` 0.4.5, `xtrom-sdk` 0.5.9,
+- **Decisions report personal data carried in a call's arguments** (`xtrom-engine` 0.4.5, `xtrom-sdk` 0.5.10,
   `@xtrom-ai/sdk` 0.8.6, gateway): a new target signal `arg_data` lists the classes found in non-destination
   arguments: `card` (a Luhn-valid number), `ssn` (a valid SSN) and `emails` (five or more distinct addresses). These
   are the rules the result `pii` flag already uses. Only the class leaves your environment, never the value.
   Addresses in destination arguments (`to`, `recipients`, `cc` …) are where the call goes, not data it carries, so
-  they don't count. The first 16 KiB of argument text is scanned, which keeps the cost on every decision small
+  they don't count. Only text is scanned: a number argument is not read as a card, in every runtime. The first 16 KiB
+  of argument text is scanned, which keeps the cost on every decision small
   (about 2 µs for a typical call, about 1 ms at worst). It is reporting only: no verdict changes in any runtime, and
   the Rust engine is unaffected. The shared vectors are in `target_golden.json`.
 

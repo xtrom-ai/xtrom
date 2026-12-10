@@ -633,6 +633,15 @@
    }
   },
   {
+   "note": "a number argument is not text: card-shaped digits in an integer are not scanned",
+   "args": {
+    "card_number": 4111111111111111
+   },
+   "signals": {
+    "arg_bytes": "lt_1k"
+   }
+  },
+  {
    "note": "valid ssn",
    "args": {
     "body": "ssn 078-05-1120"

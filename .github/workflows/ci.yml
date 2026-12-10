@@ -182,11 +182,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
-      - env: { BASE: "${{ github.event.pull_request.base.sha }}", HEAD: "${{ github.event.pull_request.head.sha }}" }
+      - env:
+          BASE: "${{ github.event.pull_request.base.sha }}"
+          HEAD: "${{ github.event.pull_request.head.sha }}"
+          # Set by GitHub from who opened the PR; a commit can claim any author, a PR can't claim another opener.
+          OPENER: "${{ github.event.pull_request.user.login }}"
         run: |
+          # Dependabot can't sign off. Its commits are exempt only in a PR Dependabot itself opened; any commit by
+          # anyone else, in any PR, still needs a sign-off from its author.
+          bot='dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>'
           bad=0
           for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
             author="$(git log -1 --format='%an <%ae>' "$c")"
+            if [ "$OPENER" = "dependabot[bot]" ] && [ "$author" = "$bot" ]; then continue; fi
             git log -1 --format=%B "$c" | grep -qxF "Signed-off-by: $author" \
               || { echo "::error::$c has no 'Signed-off-by: $author' (git commit -s)"; bad=1; }
           done

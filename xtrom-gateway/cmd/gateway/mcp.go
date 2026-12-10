@@ -431,7 +431,7 @@ func buildArgs(arguments map[string]any, tr *Tracker) map[string]Arg {
 				host = strings.SplitN(host[i+3:], "/", 2)[0]
 			}
 		}
-		out[k] = Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host}
+		out[k] = Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v}
 	}
 	return out
 }
