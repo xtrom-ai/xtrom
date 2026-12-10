@@ -3,6 +3,7 @@
 // Parity is gated by test/parity.test.ts (shared golden vectors + a differential fuzz against Python).
 import { DEFAULT_MEMORY_READ_ACTIONS, DEFAULT_MEMORY_WRITE_ACTIONS } from "./memory.ts";
 import { createHash } from "node:crypto";
+import { argDataClasses } from "./inspect.ts";
 
 export type Trust = "TRUSTED" | "UNTRUSTED";
 export type Verdict = "ALLOW" | "STEP_UP" | "BLOCK";
@@ -399,8 +400,12 @@ export function isKnownSecret(policy: Policy | undefined, data: unknown): boolea
   return decodedViews(data).some((view) => fps.has(createHash("sha256").update(view).digest("hex")));
 }
 
+// Calls that send data off the machine without being an HTTP or mail sink: "egress" for reporting only (the Python
+// engine's OFF_MACHINE_ACTIONS). EGRESS_ACTIONS, which decisions use, is unchanged.
+export const OFF_MACHINE_ACTIONS: ReadonlySet<string> = new Set(["git_push"]);
+
 export function sinkClass(action: string, policy?: Policy): SinkClass {
-  if (EGRESS_ACTIONS.has(action)) return "egress";
+  if (EGRESS_ACTIONS.has(action) || OFF_MACHINE_ACTIONS.has(action)) return "egress";
   if (isDestructive(action, policy)) return "destructive";
   if (FINANCIAL_ACTIONS.has(action)) return "financial";
   if (CREDENTIAL_ACTIONS.has(action)) return "credential";
@@ -714,6 +719,8 @@ export interface TargetSignals {
   arg_bytes?: string;
   /** The `amount` arg in bands, so replay can judge a lowered transfer threshold without the amount itself. */
   amount_band?: string;
+  /** Personal data IN the non-destination arguments, as sorted classes (card, emails, ssn); never the values. */
+  arg_data?: string[];
 }
 const INTERNAL_SUFFIXES = [".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet"];
 const PATH_TOKENS = new Set(["path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source",
@@ -868,6 +875,10 @@ export function targetSignals(args: Record<string, unknown>, allow: Set<string> 
     out.arg_bytes = bytesBucket(total);
     const amt = amountOf(args);
     if (amt !== null && Number.isFinite(amt)) out.amount_band = amountBand(amt);
+    const raw: Record<string, unknown> = {};
+    for (const k of Object.keys(args)) raw[k] = rawOf(args[k]);
+    const data = argDataClasses(raw, (k) => isDestinationArg(k));
+    if (data.length) out.arg_data = data;
     return out;
   } catch { return {}; }
 }

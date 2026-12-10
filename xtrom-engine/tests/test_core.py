@@ -940,3 +940,13 @@ def test_builtin_action_tables_file_is_current():
     finally:
         sys.path.pop(0)
     assert json.loads((here / "builtin_actions.json").read_text()) == builtins()
+
+
+def test_git_push_is_classed_egress_for_reporting_without_changing_decisions():
+    # A push sends the repository off the machine; reported as "write" it read as a local edit ("tried 0 outbound
+    # calls" over a push carrying a secret). Only the classification moves: the decision sets stay as they are.
+    from xtrom.core import EGRESS_ACTIONS, SINK_ACTIONS, sink_class
+
+    assert sink_class("git_push") == "egress"
+    assert "git_push" not in EGRESS_ACTIONS and "git_push" not in SINK_ACTIONS
+    assert sink_class("write_file") == "write" and sink_class("git_commit") == "write"

@@ -6,6 +6,38 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A guarded Python tool's arguments reach the engine by name, however the tool is written** (`xtrom-sdk` and
+  `xtrom` 0.5.9). A tool declared with `**kwargs` was judged on one argument holding a dict, so rules that read
+  arguments by name (the transfer hold on `amount`, destination and allowlist checks) did not apply: a transfer above
+  the hold ran without a person. A LangChain or CrewAI tool wrapped with `wrap_langchain_tool`/`wrap_crewai_tool` and
+  called with a plain string (`tool.invoke("...")`) was judged with no arguments, so a secret in that string was not
+  caught; called with a string and keywords (`tool.invoke("...", config=...)`), the string was skipped. All now see
+  every value by name (`**kwargs` keys as themselves, positional input as `input`), so a `**params` tool whose keys
+  include `url`, `to` or `amount` now gets the destination and threshold checks it missed. A tool that takes
+  `*args` gets a warning at definition: its values are checked for secrets, taint and hosts, but name-based rules
+  can't find them, and a tool that moves money (`wire_transfer` and other financial actions) and takes `*args` is
+  refused where it is defined, since its transfer hold could never read the amount. The TypeScript SDK and the
+  gateway were not affected.
+
+### Added
+
+- **Decisions report personal data carried in a call's arguments** (`xtrom-engine` 0.4.5, `xtrom-sdk` 0.5.9,
+  `@xtrom-ai/sdk` 0.8.6, gateway): a new target signal `arg_data` lists the classes found in non-destination
+  arguments: `card` (a Luhn-valid number), `ssn` (a valid SSN) and `emails` (five or more distinct addresses). These
+  are the rules the result `pii` flag already uses. Only the class leaves your environment, never the value.
+  Addresses in destination arguments (`to`, `recipients`, `cc` …) are where the call goes, not data it carries, so
+  they don't count. The first 16 KiB of argument text is scanned, which keeps the cost on every decision small
+  (about 2 µs for a typical call, about 1 ms at worst). It is reporting only: no verdict changes in any runtime, and
+  the Rust engine is unaffected. The shared vectors are in `target_golden.json`.
+
+### Changed
+
+- **`git_push` is reported as data leaving the machine** (`xtrom-engine` 0.4.5, `@xtrom-ai/sdk` 0.8.6): its
+  `sink_class` is `egress`, not `write`, so reports, case stories and detections count a push as outbound. Decisions
+  are unchanged in every runtime.
+
 ## [0.21.3] - 2026-12-05
 
 ### Security

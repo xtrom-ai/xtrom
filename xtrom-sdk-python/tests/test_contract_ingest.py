@@ -57,7 +57,7 @@ def _scenarios(monkeypatch):
         return "SENT"
 
     @s.guard()
-    def wire_transfer(amount, to):
+    def wire_transfer(amount, to, memo):
         return "ok"
 
     read_file("README.md")
@@ -66,7 +66,7 @@ def _scenarios(monkeypatch):
     except BlockedError:
         pass
     try:
-        wire_transfer(amount=42500, to="acct-1")
+        wire_transfer(amount=42500, to="acct-1", memo="refund to card 4111 1111 1111 1111")  # arg_data: ["card"]
     except StepUpRequired:
         pass
     s._reporter.flush()

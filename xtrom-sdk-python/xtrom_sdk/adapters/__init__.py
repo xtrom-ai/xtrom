@@ -281,17 +281,37 @@ class _WrappedTool:
         target = self._target(method)
         ran = False
 
-        flat_args = {}
-        if kwargs:
-            flat_args = dict(kwargs)
-        elif method == "invoke" and len(args) == 1 and isinstance(args[0], dict):
-            flat_args = dict(args[0])
+        dict_input = method == "invoke" and len(args) == 1 and isinstance(args[0], dict) and not kwargs
+        positional = bool(args) and not dict_input
+        flat_args = dict(args[0]) if dict_input else dict(kwargs)
+        if positional:
+            # `tool.invoke("…")`, `tool.run("…")`, `tool.invoke("…", config=…)`: the engine must see the positional
+            # input too. Without this it judged only the keywords, or no arguments at all, so a secret or an untrusted
+            # URL in the string went unchecked. A keyword already named `input` is refused rather than shadowed.
+            pos = {"input": args[0]} if len(args) == 1 else {f"input_{i}": a for i, a in enumerate(args)}
+            if set(pos) & set(flat_args):
+                raise BlockedError(
+                    type(
+                        "Decision",
+                        (),
+                        {
+                            "verdict": Verdict.BLOCK,
+                            "layer": "adapter:fail-closed",
+                            "reason": "positional input clashes with a keyword argument named the same",
+                            "action": str(self.name),
+                            "reason_code": "xtrom.adjudication_error",
+                        },
+                    )()
+                )
+            flat_args.update(pos)
 
         def invoke(**flat):
             nonlocal ran
             ran = True
+            if positional:
+                return target(*args, **kwargs)
             if flat_args:
-                if method == "invoke" and len(args) == 1 and isinstance(args[0], dict) and not kwargs:
+                if dict_input:
                     return target(flat)
                 return target(**flat)
             return target(*args, **kwargs)

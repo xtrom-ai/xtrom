@@ -3,7 +3,7 @@
 from .session import BlockedError, Session, StepUpRequired
 
 __all__ = ["Session", "BlockedError", "StepUpRequired", "xtrom_headers", "API_VERSION"]
-__version__ = "0.5.8"
+__version__ = "0.5.9"
 
 # Version headers any future HTTP integration (e.g. remote authorize call,
 # telemetry ship, control-plane sync) should attach so the server can log SDK

@@ -12,6 +12,7 @@ package main
 //	path_class  credentials | system | temp | home | workspace | other   (first path-like arg)
 //	arg_bytes   lt_1k | lt_10k | lt_100k | ge_100k
 //	amount_band lt_100 | lt_500 | lt_1k | lt_2500 | lt_5k | le_10k | gt_10k   (the amount arg, when finite)
+//	arg_data    sorted classes of personal data in non-destination args: card | emails | ssn (result pii rules)
 
 import (
 	"crypto/sha256"
@@ -33,6 +34,7 @@ type targetSignals struct {
 	PathClass  string
 	ArgBytes   string
 	AmountBand string
+	ArgData    []string
 }
 
 var (
@@ -315,6 +317,7 @@ func computeTarget(args map[string]Arg, allow map[string]bool) targetSignals {
 	if amt, ok := amountOf(args); ok && !math.IsInf(amt, 0) && !math.IsNaN(amt) {
 		t.AmountBand = amountBand(amt)
 	}
+	t.ArgData = argDataClasses(args)
 	return t
 }
 
@@ -326,6 +329,9 @@ func withTarget(d Decision, args map[string]Arg, allow map[string]bool) Decision
 	t := computeTarget(args, allow)
 	d.DestClass, d.DestFp, d.DestRootFp, d.DestCount, d.PathClass, d.ArgBytes = t.DestClass, t.DestFp, t.DestRootFp, t.DestCount, t.PathClass, t.ArgBytes
 	d.AmountBand = t.AmountBand
+	if len(t.ArgData) > 0 {
+		d.ArgData = t.ArgData
+	}
 	d.ToFp = t.ToFp
 	return d
 }
