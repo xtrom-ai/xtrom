@@ -182,7 +182,7 @@ jobs:
       actions: read   # the SLSA generator reads this run to describe the build
       id-token: write   # OIDC for Sigstore keyless signing
       packages: write   # push to GHCR
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0  # zizmor: ignore[unpinned-uses] the generator verifies its own ref; a SHA pin breaks provenance (see above)
     with:
       image: ghcr.io/xtrom-ai/xtrom-gateway
       digest: ${{ needs.ghcr.outputs.digest }}
