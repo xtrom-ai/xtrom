@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-11
+
 ### Security
 
 - **Gateway image built with Go 1.27.5** (was 1.27.4): fixes four Go standard-library vulnerabilities reachable from
