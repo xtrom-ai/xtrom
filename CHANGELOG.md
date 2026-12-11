@@ -6,6 +6,13 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Gateway image built with Go 1.27.5** (was 1.27.4): fixes four Go standard-library vulnerabilities reachable from
+  the gateway: GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and `net/http/httputil` (HTTP/2 and request
+  handling), and GO-2026-7038 (memory use when decoding JSON). The minimum Go for building from source is 1.26.12.
+  Upgrade gateways running the v0.22.0 image or earlier.
+
 ### Changed
 
 - **Breaking: a guarded Python tool that takes only `*args` is refused where it is defined** (`xtrom-sdk` and `xtrom`
