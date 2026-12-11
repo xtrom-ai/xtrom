@@ -5,7 +5,7 @@
 # Build-stage pins to $BUILDPLATFORM so the Go toolchain runs natively on the
 # runner and cross-compiles to $TARGETARCH — no QEMU required in CI.
 # Digest-pinned (manifest-list). Refresh: docker buildx imagetools inspect <ref> --format '{{.Manifest.Digest}}'
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
