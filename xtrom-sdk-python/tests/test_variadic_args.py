@@ -77,12 +77,21 @@ def test_a_kwargs_tool_still_receives_exactly_what_it_was_called_with():
     assert seen == {"path": "notes.md", "opts": {"encoding": "utf-8"}}
 
 
-def test_positional_varargs_are_named_and_still_checked_for_secrets_and_hosts():
+def test_a_tool_that_takes_only_args_is_refused_where_it_is_defined():
+    s = _session()
+    with pytest.raises(TypeError, match="takes only \\*args"):
+
+        @s.guard()
+        def http_post(*args):
+            return "ok"
+
+
+def test_extra_positional_values_beside_named_ones_are_named_and_still_checked():
     s = _session()
     with pytest.warns(UserWarning, match="takes \\*args"):
 
         @s.guard()
-        def http_post(*args):
+        def http_post(url, *rest):
             raise AssertionError("must not run")
 
     with pytest.raises(BlockedError):
