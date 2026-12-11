@@ -1,2 +1,2 @@
-mypy==1.19.1
-cryptography==50.0.2
+mypy==2.4.1
+cryptography==51.0.1
