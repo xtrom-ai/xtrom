@@ -15,6 +15,9 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Gateway dependencies updated:** AWS SDK for Go v2 1.49.0 (config, IAM, S3, Secrets Manager, STS), go-redis
+  9.24.1 and miniredis 2.41.0 (tests). Minor and patch releases; no behavior change for the gateway.
+
 - **Breaking: a guarded Python tool that takes only `*args` is refused where it is defined** (`xtrom-sdk` and `xtrom`
   0.6.0). Its values reached the engine as `args_0`, `args_1`, …, so rules that read arguments by name (the transfer
   hold on `amount`, destination checks on `to`, `iban`, `url`) could never apply; 0.5.10 warned, 0.6.0 raises
