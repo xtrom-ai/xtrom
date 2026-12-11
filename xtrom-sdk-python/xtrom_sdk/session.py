@@ -342,11 +342,13 @@ class Session:
             if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()):
                 # Positional *args reach the engine as args_0, args_1, ...: secrets, taint and URLs in them are still
                 # checked, but a rule that reads an argument by name (the transfer hold on `amount`, destination
-                # checks on `to`/`iban`) cannot find it. A tool that moves money with no named `amount` and no
-                # **kwargs is refused outright (fail closed: its transfer hold could never apply); any other warns once.
+                # checks on `to`/`iban`) cannot find it. Refused where it is defined (fail closed): a tool that takes
+                # ONLY *args (no named parameter, no **kwargs), so no rule could ever read it by name, and a tool that
+                # moves money with no named `amount` and no **kwargs, whose transfer hold could never apply. A tool
+                # with named parameters as well warns once.
                 from xtrom.core import sink_class
 
-                params = sig.parameters.values()
+                params = list(sig.parameters.values())
                 amount_visible = "amount" in sig.parameters or any(
                     p.kind is inspect.Parameter.VAR_KEYWORD for p in params
                 )
@@ -354,6 +356,12 @@ class Session:
                     raise TypeError(
                         f"xtrom: tool {action!r} moves money and takes *args, so the transfer hold can't read its "
                         "amount. Give it named parameters (e.g. def wire_transfer(iban, amount))."
+                    )
+                if all(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params):
+                    raise TypeError(
+                        f"xtrom: tool {action!r} takes only *args, so rules that read arguments by name (amount, to, "
+                        "iban, url) could never see them. Give it named parameters (e.g. def http_post(url, body)), "
+                        "or **kwargs."
                     )
                 warnings.warn(
                     f"xtrom: tool {action!r} takes *args; rules that read arguments by name (amount, to, iban, url) "

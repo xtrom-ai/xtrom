@@ -13,6 +13,14 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   handling), and GO-2026-7038 (memory use when decoding JSON). The minimum Go for building from source is 1.26.12.
   Upgrade gateways running the v0.22.0 image or earlier.
 
+### Changed
+
+- **Breaking: a guarded Python tool that takes only `*args` is refused where it is defined** (`xtrom-sdk` and `xtrom`
+  0.6.0). Its values reached the engine as `args_0`, `args_1`, …, so rules that read arguments by name (the transfer
+  hold on `amount`, destination checks on `to`, `iban`, `url`) could never apply; 0.5.10 warned, 0.6.0 raises
+  `TypeError` at definition, the same as a payment tool already did. To upgrade, give the tool named parameters
+  (`def http_post(url, body)`) or `**kwargs`. A tool with named parameters and extra `*args` still only warns.
+
 ## [0.22.0] - 2026-12-10
 
 ### Security
