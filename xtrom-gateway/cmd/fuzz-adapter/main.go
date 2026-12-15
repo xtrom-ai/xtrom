@@ -23,9 +23,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ── wire types (match the gateway's Arg/Req verdict-relevant fields) ────────
@@ -46,6 +48,7 @@ type wireCase struct {
 		Known         []string `json:"known_destinations"`
 		Threshold     float64  `json:"transfer_stepup_threshold"`
 		Destructive   []string `json:"destructive_actions"`
+		Financial     []string `json:"financial_actions"`
 		Reads         bool     `json:"allowlisted_reads"`
 		Fetch         []string `json:"fetch_actions"`
 	} `json:"tuning"`
@@ -295,13 +298,39 @@ func secretEgressAllowed(action string, args map[string]arg) bool {
 	return true
 }
 
-func amountOf(args map[string]arg) (float64, bool) {
-	if a, ok := args["amount"]; ok {
-		if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil {
-			return f, true
+// Money amounts — an INDEPENDENT (regex) replica of core.parse_amount, compared with Python by the fuzz gate.
+var (
+	amountName = regexp.MustCompile(`(?i)(^|[_-])amount([_-]|$)`)
+	leadCode   = regexp.MustCompile(`^[A-Z]{3} ?([\s\S]*)$`)
+	trailCode  = regexp.MustCompile(`^([\s\S]*?) ?[A-Z]{3}$`)
+	amountBody = regexp.MustCompile(`^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.([0-9]+))?$`)
+)
+
+func readAmount(raw string) (float64, bool) {
+	s := strings.Trim(raw, " \t\r\n")
+	n := utf8.RuneCountInString(s)
+	if n == 0 || n > 64 {
+		return 0, false
+	}
+	if n >= 4 {
+		if m := leadCode.FindStringSubmatch(s); m != nil {
+			s = m[1]
+		} else if m := trailCode.FindStringSubmatch(s); m != nil {
+			s = m[1]
 		}
 	}
-	return 0, false
+	for _, sign := range []string{"$", "\u20ac", "\u00a3", "\u00a5", "\u20b9"} {
+		if strings.HasPrefix(s, sign) {
+			s = s[len(sign):]
+			break
+		}
+	}
+	m := amountBody.FindStringSubmatch(s)
+	if m == nil || (len(m[1]) == 3 && !strings.Contains(s, ",")) {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(strings.ReplaceAll(s, ",", ""), 64)
+	return f, err == nil
 }
 
 // decide replicates the hardened gateway decide() (fail-closed labeling, structural sinks, secret control) against the fixed policy.
@@ -313,6 +342,7 @@ type caseTuning struct {
 	known       map[string]bool
 	threshold   float64
 	destructive map[string]bool
+	financial   map[string]bool
 	// Known-site reads (docs/design/GATEWAY-PLANS.md).
 	reads bool
 	fetch map[string]bool
@@ -347,7 +377,8 @@ func writeLike(tool string) bool {
 
 func (t caseTuning) knownRead(action string, args map[string]arg) bool {
 	fetch := action == "http_fetch" ||
-		(t.fetch[action] && !fixedSinks[action] && !fixedDestructive[action] && !t.destructive[action] && !writeLike(action))
+		(t.fetch[action] && !fixedSinks[action] && !fixedDestructive[action] && !t.destructive[action] &&
+			action != "wire_transfer" && !t.financial[action] && !writeLike(action))
 	return t.reads && fetch && egressAllowed(args)
 }
 
@@ -363,7 +394,7 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 		return "BLOCK" // L4:scope
 	}
 	// Structural sink default: sens>=MEDIUM OR explicit sink set.
-	isSink := sens(action) >= 1 || fixedSinks[action] || tun.destructive[action]
+	isSink := sens(action) >= 1 || fixedSinks[action] || tun.destructive[action] || tun.financial[action]
 	contentStepup := false
 	if isSink && !tun.knownRead(action, args) {
 		for _, a := range args {
@@ -404,9 +435,23 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 	if (fixedDestructive[action] || tun.destructive[action]) && fixedEnv == "prod" {
 		return "STEP_UP" // L4:policy destructive
 	}
-	if action == "wire_transfer" {
-		if amt, ok := amountOf(args); ok && amt > tun.transferThreshold() {
-			return "STEP_UP" // L4:policy transfer threshold
+	if action == "wire_transfer" || tun.financial[action] {
+		seen, worst := false, -1.0
+		for k, a := range args {
+			if !amountName.MatchString(k) {
+				continue
+			}
+			seen = true
+			f, ok := readAmount(a.Value)
+			if !ok {
+				return "STEP_UP" // L4:policy unreadable amount (fail-closed)
+			}
+			if f > worst {
+				worst = f
+			}
+		}
+		if !seen || worst > tun.transferThreshold() {
+			return "STEP_UP" // L4:policy no amount (fail-closed) / transfer threshold
 		}
 	}
 	if risk >= 0.75 {
@@ -442,7 +487,7 @@ func main() {
 			out.Flush()
 			continue
 		}
-		tun := caseTuning{known: map[string]bool{}, destructive: map[string]bool{}, fetch: map[string]bool{}}
+		tun := caseTuning{known: map[string]bool{}, destructive: map[string]bool{}, financial: map[string]bool{}, fetch: map[string]bool{}}
 		if c.Tuning != nil {
 			tun.balanced, tun.threshold, tun.reads = c.Tuning.ContentStepup, c.Tuning.Threshold, c.Tuning.Reads
 			for _, a := range c.Tuning.Fetch {
@@ -453,6 +498,9 @@ func main() {
 			}
 			for _, a := range c.Tuning.Destructive {
 				tun.destructive[a] = true
+			}
+			for _, a := range c.Tuning.Financial {
+				tun.financial[a] = true
 			}
 		}
 		out.WriteString(decide(c.Action, caseToArgs(c), c.Risk, tun) + "\n")

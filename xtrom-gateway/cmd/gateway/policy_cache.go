@@ -121,6 +121,7 @@ type policyEnvelope struct {
 		KnownDestinations      []knownDest       `json:"known_destinations"`
 		TransferThreshold      float64           `json:"transfer_stepup_threshold"`
 		DestructiveActions     []string          `json:"destructive_actions"`
+		FinancialActions       []string          `json:"financial_actions"`
 		Planners               []string          `json:"planners"`
 		DirectoryTools         []string          `json:"directory_tools"`
 		AllowlistedReads       bool              `json:"allowlisted_reads"`
@@ -393,7 +394,7 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 	for _, k := range env.Policy.KnownDestinations {
 		known = append(known, string(k))
 	}
-	threshold, extraDestructive := env.Policy.TransferThreshold, env.Policy.DestructiveActions
+	threshold, extraDestructive, extraFinancial := env.Policy.TransferThreshold, env.Policy.DestructiveActions, env.Policy.FinancialActions
 	planners, directory := env.Policy.Planners, env.Policy.DirectoryTools
 	reads, fetch := env.Policy.AllowlistedReads, env.Policy.FetchActions
 	var signedAt int64
@@ -417,7 +418,7 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		capList, hostList, envName = p.Capabilities, p.AllowlistHosts, p.Env
 		version, overrides, signedAt = strconv.FormatInt(p.Version, 10), p.SensitivityOverrides, p.SignedAt
 		stepup, known = p.UntrustedContentStepup, p.KnownDestinations
-		threshold, extraDestructive = p.TransferStepupThreshold, p.DestructiveActions
+		threshold, extraDestructive, extraFinancial = p.TransferStepupThreshold, p.DestructiveActions, p.FinancialActions
 		planners, directory = p.Planners, p.DirectoryTools
 		reads, fetch = p.AllowlistedReads, p.FetchActions
 		if p.SchemaVersion < 3 {
@@ -446,10 +447,15 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 	c.version = version
 	c.sens = sensLevels(overrides)
 	c.tun = tuning{contentStepup: stepup, known: make(map[string]bool, len(known)), transferThreshold: threshold,
-		destructive: make(map[string]bool, len(extraDestructive))}
+		destructive: make(map[string]bool, len(extraDestructive)), financial: make(map[string]bool, len(extraFinancial))}
 	for _, a := range extraDestructive {
 		if a != "" {
 			c.tun.destructive[a] = true
+		}
+	}
+	for _, a := range extraFinancial {
+		if a != "" {
+			c.tun.financial[a] = true
 		}
 	}
 	for _, d := range known {

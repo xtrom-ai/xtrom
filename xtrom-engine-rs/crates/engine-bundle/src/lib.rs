@@ -94,6 +94,9 @@ pub struct Bundle {
     pub transfer_stepup_threshold: f64,
     #[serde(default)]
     pub destructive_actions: Vec<String>,
+    // Money tools added to the built-in `wire_transfer` (tighten-only; GHSA-m6mv-vw65-x5h7).
+    #[serde(default)]
+    pub financial_actions: Vec<String>,
     // Plans (schema 3, docs/design/GATEWAY-PLANS.md): who may register plans (the gateway's concern) and the
     // read tools a plan may choose destinations from. Absent in schema 2.
     #[serde(default)]
@@ -196,6 +199,11 @@ pub fn to_policy(bundle: &Bundle) -> Policy {
             policy.destructive_actions.push(a.clone());
         }
     }
+    for a in &bundle.financial_actions {
+        if !a.is_empty() && !policy.financial_actions.contains(a) {
+            policy.financial_actions.push(a.clone());
+        }
+    }
     policy
 }
 
@@ -235,6 +243,7 @@ fn build_policy(
         allowlist_hosts: allowlist_hosts.to_vec(),
         egress_actions: egress,
         destructive_actions: destructive,
+        financial_actions: Vec::new(),
         env: if env.is_empty() {
             "dev".to_string()
         } else {

@@ -67,7 +67,7 @@ const ACTIONS: &[&str] = &[
 ];
 
 const ARG_KEYS: &[&str] = &[
-    "path", "amount", "url", "memo", "host", "body", "to", "payload",
+    "path", "amount", "url", "memo", "host", "body", "to", "payload", "fee_amount",
 ];
 
 const ARG_VALS: &[&str] = &[
@@ -85,6 +85,16 @@ const ARG_VALS: &[&str] = &[
     "ftp://api.trusted.example/x", // non-http scheme → raw → NOT allowlisted → secret egress BLOCK (was FAIL-OPEN)
     "a@b@api.trusted.example",     // multi-@: no http:// prefix → raw (see canonical note)
     "user@api.trusted.example",    // userinfo host (no scheme → raw)
+    // Money amounts (GHSA-m6mv-vw65-x5h7), same list and order as cli_fuzz_cross.py::ARG_VALS:
+    "1,000,000",
+    "$50,000",
+    "USD 9,999.50",
+    "9999 EUR",
+    "NaN",
+    "-50000",
+    "1e6",
+    "10.500",
+    "€1,234.56",
 ];
 
 /// The one `ARG_VALS` entry the Python reference's `looks_like_secret` flags.
@@ -123,6 +133,8 @@ struct Tuning {
     /// Tighten-only approval thresholds (design/POLICY-THRESHOLDS.md): 0.0 = the built-in transfer hold.
     threshold: f64,
     destructive: Vec<String>,
+    /// Money tools added to the built-in `wire_transfer` (GHSA-m6mv-vw65-x5h7).
+    financial: Vec<String>,
     /// Known-site reads (docs/design/GATEWAY-PLANS.md).
     reads: bool,
     fetch: Vec<String>,
@@ -193,6 +205,7 @@ fn generate(rng: &mut Lcg) -> Case {
             known,
             threshold: 0.0,
             destructive: Vec::new(),
+            financial: Vec::new(),
             reads: false,
             fetch: Vec::new(),
         })
@@ -251,6 +264,7 @@ fn fixed_policy(fail_closed: bool) -> Policy {
             "terraform_apply".into(),
             "execute_shell".into(),
         ],
+        financial_actions: Vec::new(),
         env: "prod".into(),
         sensitivity_overrides: vec![
             ("read_file".into(), Sensitivity::Low),
@@ -310,6 +324,7 @@ fn rust_decision(case: &Case) -> Decision {
                 policy.destructive_actions.push(a.clone());
             }
         }
+        policy.financial_actions.clone_from(&t.financial);
         policy.allowlisted_reads = t.reads;
         policy.fetch_actions.clone_from(&t.fetch);
     }
@@ -391,6 +406,18 @@ fn case_to_json(case: &Case) -> String {
         if !t.destructive.is_empty() {
             out.push_str(",\"destructive_actions\":[");
             for (i, a) in t.destructive.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                out.push_str(a);
+                out.push('"');
+            }
+            out.push(']');
+        }
+        if !t.financial.is_empty() {
+            out.push_str(",\"financial_actions\":[");
+            for (i, a) in t.financial.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -532,6 +559,7 @@ fn parse_tuning(slice: &str) -> Tuning {
         known: string_list_after(slice, "known_destinations"),
         threshold,
         destructive: string_list_after(slice, "destructive_actions"),
+        financial: string_list_after(slice, "financial_actions"),
         reads: json_bare_after(slice, "allowlisted_reads", 0).is_some_and(|(t, _)| t == "true"),
         fetch: string_list_after(slice, "fetch_actions"),
     }

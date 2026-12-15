@@ -6,6 +6,31 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A transfer above the approval threshold is held whatever way its amount is written** (GHSA-m6mv-vw65-x5h7;
+  `xtrom-engine` 0.4.6, `xtrom-sdk` and `xtrom` 0.6.1, `@xtrom-ai/sdk` 0.8.7, gateway). The hold on a `wire_transfer`
+  above `transfer_stepup_threshold` only ran when `amount` was a plain number. `"1,000,000"`, `"$50000"`, `"NaN"`, a
+  negative amount or no `amount` at all skipped it, and the call was allowed. The runtimes also read amounts
+  differently from each other.
+  - Every runtime now reads an amount by one strict rule: digits, or thousands groups such as `1,000,000`, with
+    optional decimals. Around that it allows at most one leading currency sign and at most one leading or trailing
+    ISO 4217 code.
+  - A money action whose amount is missing, can't be read or is negative now asks a person (STEP_UP,
+    `policy.transfer_threshold_stepup`).
+  - A dot followed by exactly three digits and no comma grouping, such as `10.500`, also asks a person, because
+    locales read it as either 10.5 or 10,500.
+  - The data-flow rules were not affected: a transfer whose amount or session touched untrusted content was still
+    held or blocked.
+
+### Added
+
+- **`financial_actions` in policy** (tighten-only). Name your own money-moving tools (`create_payment`,
+  `issue_refund`) and each gets the transfer hold and is a sink for the taint rules, like the built-in
+  `wire_transfer`. Every argument named by the token `amount` (`amount`, `payment_amount`) is read, and the largest
+  decides. Supported in the signed bundle (`schemas/policy/bundle.json`), the Python and TypeScript `Policy`, the
+  gateway and the Rust engine.
+
 ## [0.23.0] - 2026-12-11
 
 ### Security

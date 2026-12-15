@@ -840,7 +840,12 @@ def extract_choices(result: Any, field_name: str) -> list[str]:
 
 
 def _read_only(policy: Policy, tool: str) -> bool:
-    return policy.sens(tool) is Sensitivity.LOW and tool not in SINK_ACTIONS and not policy.is_destructive(tool)
+    return (
+        policy.sens(tool) is Sensitivity.LOW
+        and tool not in SINK_ACTIONS
+        and not policy.is_destructive(tool)
+        and not policy.is_financial(tool)
+    )
 
 
 def plan_choice_ok(src: Any, value: Any, choices: dict | None, policy: Policy | None) -> bool:
@@ -986,7 +991,7 @@ def sink_class(action: str, policy: Policy | None = None) -> str:
         return "egress"
     if action in DESTRUCTIVE_ACTIONS or (policy is not None and action in policy.destructive_actions):
         return "destructive"
-    if action in FINANCIAL_ACTIONS:
+    if action in FINANCIAL_ACTIONS or (policy is not None and action in policy.financial_actions):
         return "financial"
     if action in CREDENTIAL_ACTIONS:
         return "credential"
@@ -1127,6 +1132,9 @@ class Policy:
     # to DESTRUCTIVE_ACTIONS. Neither can loosen a built-in; the helpers below clamp a value that would.
     transfer_stepup_threshold: float = TRANSFER_STEPUP_THRESHOLD
     destructive_actions: frozenset[str] = frozenset()
+    # Tools that move money, added to the built-in FINANCIAL_ACTIONS (tighten-only): each gets the transfer hold,
+    # and its calls are sinks for the taint rules. Names like create_payment, issue_refund, payout.
+    financial_actions: frozenset[str] = frozenset()
     # Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
     # from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen.
     directory_tools: frozenset[str] = frozenset()
@@ -1144,6 +1152,7 @@ class Policy:
             action in self.fetch_actions
             and action not in SINK_ACTIONS
             and not self.is_destructive(action)
+            and not self.is_financial(action)
             and not write_like_name(action)
         )
 
@@ -1155,6 +1164,9 @@ class Policy:
 
     def is_destructive(self, action: str) -> bool:
         return action in DESTRUCTIVE_ACTIONS or action in self.destructive_actions
+
+    def is_financial(self, action: str) -> bool:
+        return action in FINANCIAL_ACTIONS or action in self.financial_actions
 
     def is_known_secret(self, data: Any) -> bool:
         """Authoritative lookup: registered sha256 fingerprints, with bounded
@@ -1470,7 +1482,12 @@ class Engine:
         # non-sinks, since reading untrusted content is fine, only acting on it isn't.
         # SINK_ACTIONS is kept as an explicit floor (belt-and-braces). Kills indirect
         # injection regardless of the action's nominal sensitivity tier.
-        is_sink = (sens is not Sensitivity.LOW) or (action in SINK_ACTIONS) or action in self.policy.destructive_actions
+        is_sink = (
+            (sens is not Sensitivity.LOW)
+            or (action in SINK_ACTIONS)
+            or action in self.policy.destructive_actions
+            or action in self.policy.financial_actions
+        )
         content_stepup = None
         # A read of a site the organisation trusts (Policy.allowlisted_reads): untrusted data can steer WHICH
         # allowlisted page is read, never send anything elsewhere. Secret, scope and risk rules still apply.
@@ -1606,16 +1623,35 @@ class Engine:
                 ReasonCode.DESTRUCTIVE_STEPUP,
             )
 
-        # Rule 4 — high-value transfer threshold → step-up
-        if action == "wire_transfer":
-            amt = _amount_of(args)
+        # Rule 4 — money actions: a transfer above the threshold asks a person. FAIL-CLOSED: a money action whose
+        # amount is missing, unreadable or negative also asks a person (it used to pass: "1,000,000" did not parse,
+        # so the rule never ran). Amounts are read by parse_amount, identical in every runtime.
+        if self.policy.is_financial(action):
             limit = self.policy.transfer_threshold()
-            if amt is not None and amt > limit:
+            amounts = money_amounts(args)
+            if not amounts:
                 return emit(
                     action,
                     Verdict.STEP_UP,
                     "L4:policy",
-                    f"wire_transfer {amt} exceeds {limit:g} threshold",
+                    f"money action '{action}' has no amount argument; approval required",
+                    ReasonCode.TRANSFER_THRESHOLD_STEPUP,
+                )
+            if any(a is None for a in amounts):
+                return emit(
+                    action,
+                    Verdict.STEP_UP,
+                    "L4:policy",
+                    f"money action '{action}' has an amount that cannot be read; approval required",
+                    ReasonCode.TRANSFER_THRESHOLD_STEPUP,
+                )
+            amt = max(a for a in amounts if a is not None)
+            if amt > limit:
+                return emit(
+                    action,
+                    Verdict.STEP_UP,
+                    "L4:policy",
+                    f"{action} {amt} exceeds {limit:g} threshold",
                     ReasonCode.TRANSFER_THRESHOLD_STEPUP,
                 )
 
@@ -2036,6 +2072,72 @@ def _secret_egress_allowed(action: str, args: dict[str, Value], allowlist: set[s
         return _egress_allowed(args, allowlist)
     hosts = _egress_hosts(args)
     return bool(hosts) and all(h in allowlist for h in hosts)
+
+
+_CURRENCY_SIGNS = ("$", "\u20ac", "\u00a3", "\u00a5", "\u20b9")  # $ € £ ¥ ₹
+_AMOUNT_MAX_LEN = 64
+
+
+def _is_code(s: str) -> bool:
+    return len(s) == 3 and all("A" <= c <= "Z" for c in s)
+
+
+def _digits(s: str) -> bool:
+    return s != "" and all("0" <= c <= "9" for c in s)
+
+
+def parse_amount(raw: Any) -> float | None:
+    """A money amount, or None when it cannot be read (the caller then asks a person). One rule in every runtime:
+    a non-negative finite number; or text that, after trimming whitespace, dropping at most one leading or
+    trailing ISO 4217 code (one optional space) and at most one leading currency sign, is digits or thousands
+    groups ("1,000,000"), with optional decimals. Signs, exponents, inf/NaN, booleans, words: None. So is a dot then
+    exactly three digits without comma grouping ("10.500"), which locales read as either 10.5 or 10,500."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        f = float(raw)
+        return f if math.isfinite(f) and f >= 0 else None
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip(" \t\r\n")
+    if not s or len(s) > _AMOUNT_MAX_LEN:
+        return None
+    if len(s) >= 4 and _is_code(s[:3]):
+        s = s[3:]
+        if s.startswith(" "):
+            s = s[1:]
+    elif len(s) >= 4 and _is_code(s[-3:]):
+        s = s[:-3]
+        if s.endswith(" "):
+            s = s[:-1]
+    if s[:1] in _CURRENCY_SIGNS:
+        s = s[1:]
+    whole, dot, frac = s.partition(".")
+    if dot and not _digits(frac):
+        return None
+    # "10.500" is 10.5 in one locale and 10,500 in another: a dot then exactly three digits, with no comma
+    # grouping to settle it, is ambiguous, so it is not read (a person decides).
+    if dot and len(frac) == 3 and "," not in whole:
+        return None
+    if "," in whole:
+        groups = whole.split(",")
+        if not (1 <= len(groups[0]) <= 3 and _digits(groups[0])) or not all(
+            len(g) == 3 and _digits(g) for g in groups[1:]
+        ):
+            return None
+        whole = "".join(groups)
+    elif not _digits(whole):
+        return None
+    return float(whole + ("." + frac if dot else ""))
+
+
+def is_amount_arg(name: str) -> bool:
+    return "amount" in str(name).lower().replace("-", "_").split("_")
+
+
+def money_amounts(args: dict[str, Value]) -> list[float | None]:
+    """Every amount argument of a money action, read by parse_amount (None = unreadable), in argument order."""
+    return [parse_amount(v.data if isinstance(v, Value) else v) for k, v in args.items() if is_amount_arg(k)]
 
 
 def _amount_of(args: dict[str, Value]) -> float | None:

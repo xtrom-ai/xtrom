@@ -346,10 +346,10 @@ class Session:
                 # ONLY *args (no named parameter, no **kwargs), so no rule could ever read it by name, and a tool that
                 # moves money with no named `amount` and no **kwargs, whose transfer hold could never apply. A tool
                 # with named parameters as well warns once.
-                from xtrom.core import sink_class
+                from xtrom.core import is_amount_arg, sink_class
 
                 params = list(sig.parameters.values())
-                amount_visible = "amount" in sig.parameters or any(
+                amount_visible = any(is_amount_arg(n) for n in sig.parameters) or any(
                     p.kind is inspect.Parameter.VAR_KEYWORD for p in params
                 )
                 if sink_class(action, self.engine.policy) == "financial" and not amount_visible:

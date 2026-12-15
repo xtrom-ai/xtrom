@@ -36,6 +36,7 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 				Known         []string `json:"known_destinations"`
 				Threshold     float64  `json:"transfer_stepup_threshold"`
 				Destructive   []string `json:"destructive_actions"`
+				Financial     []string `json:"financial_actions"`
 				Reads         bool     `json:"allowlisted_reads"`
 				Fetch         []string `json:"fetch_actions"`
 			} `json:"tuning"`
@@ -74,6 +75,10 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 			tun.transferThreshold, tun.destructive = v.Tuning.Threshold, map[string]bool{}
 			for _, a := range v.Tuning.Destructive {
 				tun.destructive[a] = true
+			}
+			tun.financial = map[string]bool{}
+			for _, a := range v.Tuning.Financial {
+				tun.financial[a] = true
 			}
 			tun.allowlistedReads, tun.fetch = v.Tuning.Reads, map[string]bool{}
 			for _, a := range v.Tuning.Fetch {

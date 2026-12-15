@@ -20,6 +20,8 @@ A policy may make these holds stricter, never looser than the built-in default:
 - **Extra destructive tools:** tool names added to the built-in four. In a `prod` policy, a call to any of them asks
   a person, and each is a sink (untrusted data reaching it is gated like any other write). The built-in four
   can't be removed.
+- **Extra money tools** (`financial_actions`): tool names added to the built-in `wire_transfer`. Each gets the transfer
+  hold below and is a sink. `wire_transfer` can't be removed.
 
 Loosening the built-ins stays a code change: it would make the published guarantees depend on configuration.
 
@@ -27,16 +29,36 @@ Loosening the built-ins stays a code change: it would make the published guarant
 
 Unchanged order of checks. Where the engines test `action in DESTRUCTIVE` they test
 `action in DESTRUCTIVE ∪ policy.destructive_actions`, and where they test `amount > 10000` they test
-`amount > policy.transfer_stepup_threshold`. Sink classification includes the policy's destructive tools.
+`amount > policy.transfer_stepup_threshold`. Sink classification includes the policy's destructive and money tools.
 Reason codes and layers are unchanged, so dashboards, allowances and replays need no new vocabulary.
+
+### Reading an amount (GHSA-m6mv-vw65-x5h7)
+
+A money action is `wire_transfer` or a tool in `financial_actions`. Its amounts are the arguments named by the token
+`amount` (`amount`, `payment_amount`, `fee-amount`); the largest decides. Each is read by one rule, the same in every
+engine (`parse_amount`):
+
+1. A number (where the runtime has one) is read if it is finite and not negative. A boolean is not a number.
+2. Text is trimmed of spaces, tabs and line breaks. Empty, or longer than 64 characters: not read.
+3. At most one three-letter upper-case currency code is dropped, first from the front (with one following space),
+   else from the back (with one preceding space). Then at most one leading `$ € £ ¥ ₹`.
+4. What is left must be digits, or thousands groups (`1,000,000`: one to three digits, then groups of exactly
+   three), with an optional `.` and digits. A dot then exactly three digits without comma grouping (`10.500`) is
+   not read: locales disagree on whether it means 10.5 or 10,500.
+
+Everything else is not read: signs, exponents, `inf`, `NaN`, hex, underscores, words. **Fail-closed:** a money action
+with no amount argument, or with an amount that is not read, asks a person (`STEP_UP`,
+`policy.transfer_threshold_stepup`), exactly as one above the threshold does. Before 0.4.6 an unreadable amount was
+treated as no amount and the call was allowed.
 
 ## The policy bundle
 
-Two fields, always present, in bundle `schema_version` 2:
+Two fields, always present, in bundle `schema_version` 2, and one optional:
 
 - `transfer_stepup_threshold`: number, `0 < n ≤ 10000`, default `10000`.
 - `destructive_actions`: sorted list of unique tool names (the policy capability name shape), at most 200,
   default `[]`.
+- `financial_actions` (optional, 0.4.6): the same shape, default `[]`.
 
 No schema bump: both fields only tighten, so a gateway that predates them and ignores them stays exactly as safe
 as before; it just doesn't apply the stricter setting until it is upgraded. `schemas/policy/bundle.json` lists
@@ -45,7 +67,7 @@ them; the examples validate in CI.
 ## Fleet layers
 
 The effective setting is the strictest of the agent's exception, its profile and the workspace:
-threshold = the lowest set; destructive tools = the union, each labelled with where it came from.
+threshold = the lowest set; destructive and money tools = the union, each labelled with where it came from.
 
 ## Governance
 

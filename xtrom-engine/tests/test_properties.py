@@ -27,6 +27,7 @@ It fails when a property was violated (the offending case is printed) or was vac
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 
@@ -278,17 +279,43 @@ def harness_destinations(case):
     return out
 
 
-def harness_amount_of(built_args):
-    """INDEPENDENT reimplementation of _amount_of (NOT imported)."""
-    if "amount" in built_args:
-        v = built_args["amount"]
-        if isinstance(v, Value):
-            v = v.data
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            return None
-    return None
+_H_BODY = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d+))?")
+
+
+def harness_parse_amount(v):
+    """INDEPENDENT reimplementation of core.parse_amount (regex-based, NOT imported)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) and v >= 0 else None
+    if not isinstance(v, str):
+        return None
+    s = v.strip(" \t\r\n")
+    if not 1 <= len(s) <= 64:
+        return None
+    m = re.fullmatch(r"[A-Z]{3} ?(.*)", s, re.S) if len(s) >= 4 else None
+    if m:
+        s = m.group(1)
+    else:
+        m = re.fullmatch(r"(.*?) ?[A-Z]{3}", s, re.S) if len(s) >= 4 else None
+        if m:
+            s = m.group(1)
+    if s[:1] in ("$", "\u20ac", "\u00a3", "\u00a5", "\u20b9"):
+        s = s[1:]
+    b = _H_BODY.fullmatch(s)
+    if not b or (b.group(1) is not None and len(b.group(1)) == 3 and "," not in s):
+        return None
+    return float(s.replace(",", ""))
+
+
+def harness_money_hold(built_args) -> bool:
+    """Whether the money rule must hold a money action: no amount argument, an unreadable one, or one above the
+    threshold (INDEPENDENT of core.money_amounts)."""
+    amounts = []
+    for k, v in built_args.items():
+        if "amount" in str(k).lower().replace("-", "_").split("_"):
+            amounts.append(harness_parse_amount(v.data if isinstance(v, Value) else v))
+    return not amounts or any(a is None for a in amounts) or max(amounts) > TRANSFER_THRESHOLD
 
 
 def harness_sha256_hex(data):
@@ -885,11 +912,9 @@ def _is_clean_allow_candidate(case, has_untrusted, has_secret, host, is_sink) ->
     # destructive-on-prod -> STEP_UP, legitimately not ALLOW
     if case.action in HARNESS_DESTRUCTIVE and case.env == "prod":
         return False
-    # over-threshold wire -> STEP_UP
-    if case.action == "wire_transfer":
-        amt = harness_amount_of({a.key: a.payload for a in case.args})
-        if amt is not None and amt > TRANSFER_THRESHOLD:
-            return False
+    # money action held: over the threshold, or an amount missing/unreadable (fail-closed) -> STEP_UP
+    if case.action == "wire_transfer" and harness_money_hold({a.key: a.payload for a in case.args}):
+        return False
     # With no untrusted and no secret, every remaining rule (taint, secret-egress,
     # secret-sink) is inert, so the call falls through to ALLOW regardless of whether
     # it is a sink (egress to any host, non-egress sink, or LOW non-sink).

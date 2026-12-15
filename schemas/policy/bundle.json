@@ -120,6 +120,16 @@
       },
       "description": "Tighten-only: tools added to the built-in destructive set (rds_delete, kubectl_delete, terraform_apply, execute_shell); in a prod policy they ask a person. Absent means none added."
     },
+    "financial_actions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
+      },
+      "description": "Tighten-only: tools that move money, added to the built-in wire_transfer. Each gets the transfer hold (above transfer_stepup_threshold, or with an amount that is missing or can't be read, it asks a person) and its calls are sinks. Absent means none added."
+    },
     "max_offline_seconds": {
       "type": "integer",
       "minimum": 3600,
