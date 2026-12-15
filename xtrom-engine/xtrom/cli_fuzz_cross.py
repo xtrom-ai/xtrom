@@ -160,6 +160,8 @@ def case_to_json(case: dict) -> str:
             "transfer_stepup_threshold",
             "destructive_actions",  # design/POLICY-THRESHOLDS.md
             "financial_actions",
+            "amount_args",
+            "threshold_currency",
             "allowlisted_reads",
             "fetch_actions",
         ):  # known-site reads (GATEWAY-PLANS.md)

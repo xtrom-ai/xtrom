@@ -349,7 +349,7 @@ class Session:
                 from xtrom.core import is_amount_arg, sink_class
 
                 params = list(sig.parameters.values())
-                amount_visible = any(is_amount_arg(n) for n in sig.parameters) or any(
+                amount_visible = any(is_amount_arg(n, self.engine.policy.amount_args) for n in sig.parameters) or any(
                     p.kind is inspect.Parameter.VAR_KEYWORD for p in params
                 )
                 if sink_class(action, self.engine.policy) == "financial" and not amount_visible:

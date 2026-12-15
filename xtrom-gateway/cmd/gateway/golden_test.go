@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +38,8 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 				Threshold     float64  `json:"transfer_stepup_threshold"`
 				Destructive   []string `json:"destructive_actions"`
 				Financial     []string `json:"financial_actions"`
+				AmountArgs    []string `json:"amount_args"`
+				Currency      string   `json:"threshold_currency"`
 				Reads         bool     `json:"allowlisted_reads"`
 				Fetch         []string `json:"fetch_actions"`
 			} `json:"tuning"`
@@ -80,6 +83,11 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 			for _, a := range v.Tuning.Financial {
 				tun.financial[a] = true
 			}
+			tun.amountArgs = map[string]bool{}
+			for _, a := range v.Tuning.AmountArgs {
+				tun.amountArgs[strings.ToLower(a)] = true
+			}
+			tun.thresholdCurrency = v.Tuning.Currency
 			tun.allowlistedReads, tun.fetch = v.Tuning.Reads, map[string]bool{}
 			for _, a := range v.Tuning.Fetch {
 				tun.fetch[a] = true

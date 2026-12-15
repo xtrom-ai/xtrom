@@ -3,6 +3,8 @@ missing, unreadable or negative asks a person. The string cases are also golden 
 runtime replays; these tests add what a string vector can't express (numbers, booleans) and the policy field."""
 
 import math
+from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 from xtrom.core import Engine, Policy, Verdict, parse_amount
@@ -22,6 +24,9 @@ from xtrom.core import Engine, Policy, Verdict, parse_amount
         (12, 12.0),
         (12.5, 12.5),
         (0, 0.0),
+        (Decimal("500"), 500.0),  # Decimal is the usual Python money type; 0.4.6 first shipped without it
+        (Decimal("12.50"), 12.5),
+        (Fraction(1, 2), 0.5),
     ],
 )
 def test_readable_amounts(raw, want):
@@ -66,6 +71,12 @@ def test_readable_amounts(raw, want):
         -0.5,
         math.nan,
         math.inf,
+        Decimal("-1"),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+        Decimal("1e400"),
+        10**400,
         [5],
         {"v": 5},
     ],
@@ -106,3 +117,9 @@ def test_financial_actions_are_tighten_only_sinks():
     d = low.authorize("create_payment", {"amount": low.untrusted("50", "web:invoice")})
     assert d.verdict is Verdict.BLOCK
     assert low.authorize("read_file", {"path": low.trusted("/tmp/x", "user")}).verdict is Verdict.ALLOW
+
+
+def test_decimal_amounts_follow_the_threshold():
+    e = _engine()
+    assert e.authorize("wire_transfer", {"amount": e.trusted(Decimal("500"), "user")}).verdict is Verdict.ALLOW
+    assert e.authorize("wire_transfer", {"amount": e.trusted(Decimal("50000"), "user")}).verdict is Verdict.STEP_UP

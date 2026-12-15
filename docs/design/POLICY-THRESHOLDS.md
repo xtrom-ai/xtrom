@@ -22,6 +22,10 @@ A policy may make these holds stricter, never looser than the built-in default:
   can't be removed.
 - **Extra money tools** (`financial_actions`): tool names added to the built-in `wire_transfer`. Each gets the transfer
   hold below and is a sink. `wire_transfer` can't be removed.
+- **Amount arguments** (`amount_args`): argument names, matched exactly in any case, that carry an amount besides
+  those named by the token `amount`. This is the one setting here that can let a call through that would otherwise be
+  held: without it, a money tool whose amount is named `value` has no amount and always asks.
+- **Threshold currency** (`threshold_currency`): the ISO 4217 currency of `transfer_stepup_threshold`.
 
 Loosening the built-ins stays a code change: it would make the published guarantees depend on configuration.
 
@@ -46,7 +50,16 @@ engine (`parse_amount`):
    three), with an optional `.` and digits. A dot then exactly three digits without comma grouping (`10.500`) is
    not read: locales disagree on whether it means 10.5 or 10,500.
 
-Everything else is not read: signs, exponents, `inf`, `NaN`, hex, underscores, words. **Fail-closed:** a money action
+Everything else is not read: signs, exponents, `inf`, `NaN`, hex, underscores, words. Numbers are read in every
+numeric form the runtime has (Python `int`, `float`, `Decimal`, `Fraction`, numpy; TypeScript `number`, `bigint`).
+
+**Currency.** The code dropped in step 3, else the currency a sign names (`$` USD, `€` EUR, `£` GBP, `₹` INR; `¥` is
+the yen and the yuan, so it names none), is the amount's currency. A `currency` argument (named by that token) names
+one too, in any case. With `threshold_currency` set, an amount or currency argument in another currency, or an
+unclear one, asks a person. Unset, currencies are ignored and amounts compare as plain numbers: a limitation, so set
+it wherever agents move money in more than one currency. `$` is read as USD even though other currencies use it.
+
+**Fail-closed:** a money action
 with no amount argument, or with an amount that is not read, asks a person (`STEP_UP`,
 `policy.transfer_threshold_stepup`), exactly as one above the threshold does. Before 0.4.6 an unreadable amount was
 treated as no amount and the call was allowed.
@@ -59,6 +72,8 @@ Two fields, always present, in bundle `schema_version` 2, and one optional:
 - `destructive_actions`: sorted list of unique tool names (the policy capability name shape), at most 200,
   default `[]`.
 - `financial_actions` (optional, 0.4.6): the same shape, default `[]`.
+- `amount_args` (optional, 0.4.6): argument names, at most 50, default `[]`.
+- `threshold_currency` (optional, 0.4.6): an ISO 4217 code, default `""` (currencies ignored).
 
 No schema bump: both fields only tighten, so a gateway that predates them and ignores them stays exactly as safe
 as before; it just doesn't apply the stricter setting until it is upgraded. `schemas/policy/bundle.json` lists

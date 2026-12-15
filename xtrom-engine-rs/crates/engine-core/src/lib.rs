@@ -147,6 +147,12 @@ pub struct Policy {
     /// Tools that move money, added to the built-in `wire_transfer` (tighten-only): each gets the transfer hold, and
     /// its calls are sinks. Mirrors `xtrom.core.Policy.financial_actions` (GHSA-m6mv-vw65-x5h7).
     pub financial_actions: Vec<String>,
+    /// Extra argument names (exact, any case) carrying a money action's amount. Mirrors
+    /// `xtrom.core.Policy.amount_args`.
+    pub amount_args: Vec<String>,
+    /// The threshold's currency (ISO 4217). Set: an amount marked in another currency asks a person. Mirrors
+    /// `xtrom.core.Policy.threshold_currency`.
+    pub threshold_currency: String,
     /// Deployment environment. Rule 3 only fires when this equals "prod".
     pub env: String,
     /// Per-action sensitivity override.
@@ -597,19 +603,29 @@ impl<'p> Engine<'p> {
                 reason_code: ReasonCode::TransferThresholdStepup,
                 reason,
             };
-            match money_amounts(args) {
-                None => {
-                    return step(format!(
-                    "money action '{action}' has an amount that cannot be read; approval required"
-                ))
-                }
-                Some(amts) if amts.is_empty() => {
+            match assess_money(args, self.policy) {
+                Money::NoAmount => {
                     return step(format!(
                         "money action '{action}' has no amount argument; approval required"
                     ))
                 }
-                Some(amts) => {
-                    let amt = amts.iter().copied().fold(f64::MIN, f64::max);
+                Money::Unreadable => {
+                    return step(format!(
+                    "money action '{action}' has an amount that cannot be read; approval required"
+                ))
+                }
+                Money::Currency(cur) => {
+                    let cur = if cur == "?" {
+                        "an unclear currency".to_string()
+                    } else {
+                        cur
+                    };
+                    return step(format!(
+                        "money action '{action}' is in {cur}, not the threshold currency {}; approval required",
+                        self.policy.threshold_currency.trim().to_uppercase()
+                    ));
+                }
+                Money::Ok(amt) => {
                     if amt > limit {
                         // Python: f"{action} {amt} exceeds {limit:g} threshold" ("1000.0" style for amt).
                         return step(format!(
@@ -882,20 +898,43 @@ fn all_digits(s: &str) -> bool {
 /// unreadable (`None`), and so is a dot then exactly three digits without comma grouping ("10.500").
 #[must_use]
 pub fn parse_amount(raw: &str) -> Option<f64> {
+    read_amount(raw).map(|(f, _)| f)
+}
+
+/// The currency a sign names; the yen sign is the yen and the yuan, so `?` (`xtrom.core._SIGN_CURRENCY`).
+fn sign_currency(c: char) -> &'static str {
+    match c {
+        '$' => "USD",
+        '\u{20ac}' => "EUR",
+        '\u{a3}' => "GBP",
+        '\u{20b9}' => "INR",
+        _ => "?",
+    }
+}
+
+/// [`parse_amount`] that also returns the currency: the dropped ISO code, else the sign's, else empty.
+#[must_use]
+pub fn read_amount(raw: &str) -> Option<(f64, String)> {
     let mut s = raw.trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n');
     let n = s.chars().count();
     if n == 0 || n > 64 {
         return None;
     }
+    let mut code = String::new();
     if n >= 4 && s.get(..3).is_some_and(is_code) {
+        code.push_str(&s[..3]);
         s = &s[3..];
         s = s.strip_prefix(' ').unwrap_or(s);
     } else if n >= 4 && s.len() >= 3 && s.get(s.len() - 3..).is_some_and(is_code) {
+        code.push_str(&s[s.len() - 3..]);
         s = &s[..s.len() - 3];
         s = s.strip_suffix(' ').unwrap_or(s);
     }
     if let Some(c) = s.chars().next() {
         if CURRENCY_SIGNS.contains(&c) {
+            if code.is_empty() {
+                code.push_str(sign_currency(c));
+            }
             s = &s[c.len_utf8()..];
         }
     }
@@ -931,7 +970,10 @@ pub fn parse_amount(raw: &str) -> Option<f64> {
         num.push('.');
         num.push_str(f);
     }
-    num.parse::<f64>().ok().filter(|f| f.is_finite())
+    num.parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite())
+        .map(|f| (f, code))
 }
 
 /// An argument named by the token `amount` (`amount`, `payment_amount`, `fee-amount`).
@@ -943,12 +985,55 @@ pub fn is_amount_arg(name: &str) -> bool {
         .any(|t| t == "amount")
 }
 
-/// Every amount argument of a money action; `None` when any of them can't be read.
-fn money_amounts(args: &[(&str, &Value<'_>)]) -> Option<Vec<f64>> {
-    args.iter()
-        .filter(|(k, _)| is_amount_arg(k))
-        .map(|(_, v)| parse_amount(v.data))
-        .collect()
+fn has_token(name: &str, token: &str) -> bool {
+    name.to_lowercase()
+        .replace('-', "_")
+        .split('_')
+        .any(|t| t == token)
+}
+
+/// The money rule's reading of a call (`xtrom.core.assess_money`).
+#[derive(Debug, PartialEq)]
+enum Money {
+    Ok(f64),
+    NoAmount,
+    Unreadable,
+    Currency(String),
+}
+
+fn assess_money(args: &[(&str, &Value<'_>)], p: &Policy) -> Money {
+    let want = p
+        .threshold_currency
+        .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        .to_uppercase();
+    let mut amounts: Vec<f64> = Vec::new();
+    for (k, v) in args {
+        let extra = p
+            .amount_args
+            .iter()
+            .any(|a| a.to_lowercase() == k.to_lowercase());
+        if is_amount_arg(k) || extra {
+            let Some((amt, cur)) = read_amount(v.data) else {
+                return Money::Unreadable;
+            };
+            if !want.is_empty() && !cur.is_empty() && cur != want {
+                return Money::Currency(cur);
+            }
+            amounts.push(amt);
+        } else if !want.is_empty() && has_token(k, "currency") {
+            let cur = v
+                .data
+                .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                .to_uppercase();
+            if cur != want {
+                return Money::Currency(if is_code(&cur) { cur } else { "?".to_string() });
+            }
+        }
+    }
+    if amounts.is_empty() {
+        return Money::NoAmount;
+    }
+    Money::Ok(amounts.iter().copied().fold(f64::MIN, f64::max))
 }
 
 /// Extract a destination-host key from typical egress-argument shapes.
@@ -1199,6 +1284,8 @@ mod tests {
             allowlist_hosts: vec!["api.trusted.example".into()],
             destructive_actions: vec!["rds_delete".into()],
             financial_actions: Vec::new(),
+            amount_args: Vec::new(),
+            threshold_currency: String::new(),
             env: "prod".into(),
             sensitivity_overrides: vec![
                 ("read_file".into(), Sensitivity::Low),

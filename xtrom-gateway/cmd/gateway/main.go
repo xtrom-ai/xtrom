@@ -244,6 +244,10 @@ type tuning struct {
 	// financial: tools that move money, added to the built-in financialActions (tighten-only). Each gets the
 	// transfer hold, and its calls are sinks for the taint rules. Parity: core.Policy.financial_actions.
 	financial map[string]bool
+	// amountArgs: extra argument names (lower-cased, exact) carrying a money action's amount.
+	amountArgs map[string]bool
+	// thresholdCurrency: the threshold's ISO 4217 currency; set, an amount marked in another currency asks a person.
+	thresholdCurrency string
 	// directory: read tools that list the organisation's own users, channels or accounts; a plan may choose a
 	// destination from their results (docs/design/GATEWAY-PLANS.md).
 	directory map[string]bool
@@ -531,10 +535,19 @@ func egressAllowed(args map[string]Arg, allow map[string]bool) bool {
 // digits or thousands groups with optional decimals, after trimming whitespace and dropping at most one leading or
 // trailing ISO 4217 code (one optional space) and at most one leading currency sign. Signs, exponents, inf/NaN and
 // words are unreadable, and so is a dot then exactly three digits without comma grouping ("10.500", locale-ambiguous).
+// signCurrency: the currency a sign names; ¥ is yen or yuan, so "?" (core._SIGN_CURRENCY).
+var signCurrency = map[rune]string{'$': "USD", '\u20ac': "EUR", '\u00a3': "GBP", '\u20b9': "INR", '\u00a5': "?"}
+
 func parseAmount(raw string) (float64, bool) {
+	f, _, ok := readAmount(raw)
+	return f, ok
+}
+
+// readAmount is parseAmount that also returns the currency: the dropped ISO code, else the sign's, else "".
+func readAmount(raw string) (float64, string, bool) {
 	s := strings.Trim(raw, " \t\r\n")
 	if s == "" || utf8.RuneCountInString(s) > 64 {
-		return 0, false
+		return 0, "", false
 	}
 	isCode := func(c string) bool {
 		if len(c) != 3 {
@@ -547,13 +560,15 @@ func parseAmount(raw string) (float64, bool) {
 		}
 		return true
 	}
+	code := ""
 	if utf8.RuneCountInString(s) >= 4 && isCode(s[:3]) {
-		s = strings.TrimPrefix(s[3:], " ")
+		code, s = s[:3], strings.TrimPrefix(s[3:], " ")
 	} else if utf8.RuneCountInString(s) >= 4 && isCode(s[len(s)-3:]) {
-		s = strings.TrimSuffix(s[:len(s)-3], " ")
+		code, s = s[len(s)-3:], strings.TrimSuffix(s[:len(s)-3], " ")
 	}
+	sign := ""
 	if r, n := utf8.DecodeRuneInString(s); r == '$' || r == '\u20ac' || r == '\u00a3' || r == '\u00a5' || r == '\u20b9' {
-		s = s[n:]
+		sign, s = signCurrency[r], s[n:]
 	}
 	digits := func(x string) bool {
 		if x == "" {
@@ -568,24 +583,24 @@ func parseAmount(raw string) (float64, bool) {
 	}
 	whole, frac, hasDot := strings.Cut(s, ".")
 	if hasDot && !digits(frac) {
-		return 0, false
+		return 0, "", false
 	}
 	if hasDot && len(frac) == 3 && !strings.Contains(whole, ",") {
-		return 0, false
+		return 0, "", false
 	}
 	if strings.Contains(whole, ",") {
 		groups := strings.Split(whole, ",")
 		if len(groups[0]) < 1 || len(groups[0]) > 3 || !digits(groups[0]) {
-			return 0, false
+			return 0, "", false
 		}
 		for _, g := range groups[1:] {
 			if len(g) != 3 || !digits(g) {
-				return 0, false
+				return 0, "", false
 			}
 		}
 		whole = strings.Join(groups, "")
 	} else if !digits(whole) {
-		return 0, false
+		return 0, "", false
 	}
 	num := whole
 	if hasDot {
@@ -593,47 +608,82 @@ func parseAmount(raw string) (float64, bool) {
 	}
 	f, err := strconv.ParseFloat(num, 64)
 	if err != nil || math.IsInf(f, 0) {
-		return 0, false
+		return 0, "", false
 	}
-	return f, true
+	if code != "" {
+		return f, code, true
+	}
+	return f, sign, true
 }
 
 // isAmountArg: an argument named by the token "amount" ("amount", "payment_amount", "fee-amount").
-func isAmountArg(name string) bool {
+func hasToken(name, token string) bool {
 	for _, t := range strings.Split(strings.ReplaceAll(strings.ToLower(name), "-", "_"), "_") {
-		if t == "amount" {
+		if t == token {
 			return true
 		}
 	}
 	return false
 }
 
-// moneyAmounts returns every readable amount argument, and false when any amount argument can't be read. A JSON
-// number decoded from an MCP call is read as a number (non-negative and finite), like the SDKs.
-func moneyAmounts(args map[string]Arg) ([]float64, bool) {
-	var out []float64
+func isAmountArg(name string) bool { return hasToken(name, "amount") }
+
+func trimWs(s string) string { return strings.Trim(s, " \t\r\n") }
+
+// assessMoney is the money rule's reading of a call (core.assess_money): "ok" with the largest amount, or "none"
+// (no amount argument), "unreadable", or "currency" (another currency than thresholdCurrency, when set). A JSON number
+// decoded from an MCP call is read as a number (non-negative and finite), like the SDKs.
+func assessMoney(args map[string]Arg, t tuning) (string, float64, string) {
+	want := strings.ToUpper(trimWs(t.thresholdCurrency))
+	var amounts []float64
 	for k, a := range args {
-		if !isAmountArg(k) {
-			continue
-		}
-		var f float64
-		ok := false
-		switch v := a.Raw.(type) {
-		case float64:
-			f, ok = v, !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
-		case json.Number:
-			if x, err := v.Float64(); err == nil {
-				f, ok = x, !math.IsInf(x, 0) && x >= 0
+		if isAmountArg(k) || t.amountArgs[strings.ToLower(k)] {
+			var f float64
+			cur, ok := "", false
+			switch v := a.Raw.(type) {
+			case float64:
+				f, ok = v, !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+			case json.Number:
+				if x, err := v.Float64(); err == nil {
+					f, ok = x, !math.IsInf(x, 0) && x >= 0
+				}
+			case nil, string:
+				f, cur, ok = readAmount(a.Value)
 			}
-		case nil, string:
-			f, ok = parseAmount(a.Value)
+			if !ok {
+				return "unreadable", 0, ""
+			}
+			if want != "" && cur != "" && cur != want {
+				return "currency", 0, cur
+			}
+			amounts = append(amounts, f)
+		} else if want != "" && hasToken(k, "currency") {
+			cur := ""
+			if s, isStr := a.Raw.(string); isStr || a.Raw == nil {
+				if isStr {
+					cur = strings.ToUpper(trimWs(s))
+				} else {
+					cur = strings.ToUpper(trimWs(a.Value))
+				}
+			}
+			if cur != want {
+				if len(cur) != 3 || strings.Trim(cur, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+					cur = "?"
+				}
+				return "currency", 0, cur
+			}
 		}
-		if !ok {
-			return nil, false
-		}
-		out = append(out, f)
 	}
-	return out, true
+	if len(amounts) == 0 {
+		return "none", 0, ""
+	}
+	mx := amounts[0]
+	for _, a := range amounts[1:] {
+		if a > mx {
+			mx = a
+		}
+	}
+	return "ok", mx, ""
 }
 
 func amountOf(args map[string]Arg) (float64, bool) {
@@ -739,21 +789,26 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	}
 	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
 	if tun.isFinancial(r.Action) {
-		amts, readable := moneyAmounts(r.Args)
-		if len(amts) == 0 && readable {
-			return d("STEP_UP", "L4:policy", "money action has no amount argument; approval required", rcTransferThresholdStep)
-		}
-		if !readable {
-			return d("STEP_UP", "L4:policy", "money action has an amount that cannot be read; approval required", rcTransferThresholdStep)
-		}
-		mx := amts[0]
-		for _, a := range amts[1:] {
-			if a > mx {
-				mx = a
+		kind, amt, cur := assessMoney(r.Args, tun)
+		why := ""
+		switch kind {
+		case "none":
+			why = fmt.Sprintf("money action '%s' has no amount argument; approval required", r.Action)
+		case "unreadable":
+			why = fmt.Sprintf("money action '%s' has an amount that cannot be read; approval required", r.Action)
+		case "currency":
+			if cur == "?" {
+				cur = "an unclear currency"
+			}
+			why = fmt.Sprintf("money action '%s' is in %s, not the threshold currency %s; approval required", r.Action, cur,
+				strings.ToUpper(trimWs(tun.thresholdCurrency)))
+		default:
+			if amt > tun.threshold() {
+				why = fmt.Sprintf("%s exceeds %g threshold", r.Action, tun.threshold())
 			}
 		}
-		if mx > tun.threshold() {
-			return d("STEP_UP", "L4:policy", fmt.Sprintf("%s exceeds %g threshold", r.Action, tun.threshold()), rcTransferThresholdStep)
+		if why != "" {
+			return d("STEP_UP", "L4:policy", why, rcTransferThresholdStep)
 		}
 	}
 	if r.Risk >= 0.75 {

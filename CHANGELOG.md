@@ -23,8 +23,23 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The data-flow rules were not affected: a transfer whose amount or session touched untrusted content was still
     held or blocked.
 
+### Changed
+
+- **Upgrade note: a money action without a recognisable amount is now held on every call.** Amounts are read from
+  arguments named by the token `amount` (`amount`, `payment_amount`). A `wire_transfer` (or a tool in
+  `financial_actions`) whose amount argument is named otherwise, such as `value` or `total`, now asks a person every
+  time instead of being allowed. Rename the argument, or list it in the new `amount_args`.
+- Numbers are read as amounts in every numeric form the runtime has: Python `int`, `float`, `Decimal`, `Fraction` and
+  numpy scalars, and TypeScript `number` and `bigint`. Booleans are not amounts.
+
 ### Added
 
+- **`amount_args` and `threshold_currency` in policy.** `amount_args` names extra amount arguments (exact, any case).
+  `threshold_currency` (ISO 4217, e.g. `USD`) is the currency the threshold is in: when set, an amount marked in
+  another currency asks a person. A currency counts as marked by a code in the amount (`GBP 9,000`), a sign (`£`, or `€`;
+  `¥` is the yen or the yuan, so it marks no currency on its own) or a `currency` argument (any case).
+  **When it is unset, amounts compare as plain numbers whatever their currency:** "GBP 9,000" passes a 10,000 hold.
+  Set it if your agents move money in more than one currency.
 - **`financial_actions` in policy** (tighten-only). Name your own money-moving tools (`create_payment`,
   `issue_refund`) and each gets the transfer hold and is a sink for the taint rules, like the built-in
   `wire_transfer`. Every argument named by the token `amount` (`amount`, `payment_amount`) is read, and the largest

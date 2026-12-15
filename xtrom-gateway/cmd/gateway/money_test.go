@@ -26,8 +26,8 @@ func TestParseAmountStrict(t *testing.T) {
 
 func TestMoneyAmountsFromMCPRawValues(t *testing.T) {
 	read := func(raw any) bool {
-		_, good := moneyAmounts(map[string]Arg{"amount": {Raw: raw, Value: stringify(raw)}})
-		return good
+		kind, _, _ := assessMoney(map[string]Arg{"amount": {Raw: raw, Value: stringify(raw)}}, tuning{})
+		return kind == "ok"
 	}
 	for _, raw := range []any{float64(20000), float64(0), "1,500"} {
 		if !read(raw) {
@@ -39,9 +39,8 @@ func TestMoneyAmountsFromMCPRawValues(t *testing.T) {
 			t.Errorf("%v should be unreadable", raw)
 		}
 	}
-	amts, good := moneyAmounts(map[string]Arg{"iban": {Value: "GB00"}})
-	if !good || len(amts) != 0 {
-		t.Errorf("no amount argument: got %v,%v", amts, good)
+	if kind, _, _ := assessMoney(map[string]Arg{"iban": {Value: "GB00"}}, tuning{}); kind != "none" {
+		t.Errorf("no amount argument: got %s", kind)
 	}
 }
 

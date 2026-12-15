@@ -19,12 +19,14 @@ import functools
 import hashlib
 import json
 import math
+import numbers
 import re
 import time
 import urllib.parse
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import Enum
 from typing import Any
 
@@ -1135,6 +1137,12 @@ class Policy:
     # Tools that move money, added to the built-in FINANCIAL_ACTIONS (tighten-only): each gets the transfer hold,
     # and its calls are sinks for the taint rules. Names like create_payment, issue_refund, payout.
     financial_actions: frozenset[str] = frozenset()
+    # Extra argument names (exact, any case) that carry a money action's amount, for tools whose amount argument
+    # isn't named by the token "amount" ("value", "total"). Without it such a tool has no amount and always asks.
+    amount_args: frozenset[str] = frozenset()
+    # The currency transfer_stepup_threshold is in (ISO 4217, e.g. "USD"). When set, an amount marked in another
+    # currency (a code, a sign, or a currency argument) asks a person. Unset: amounts compare as plain numbers.
+    threshold_currency: str = ""
     # Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
     # from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen.
     directory_tools: frozenset[str] = frozenset()
@@ -1628,32 +1636,18 @@ class Engine:
         # so the rule never ran). Amounts are read by parse_amount, identical in every runtime.
         if self.policy.is_financial(action):
             limit = self.policy.transfer_threshold()
-            amounts = money_amounts(args)
-            if not amounts:
-                return emit(
-                    action,
-                    Verdict.STEP_UP,
-                    "L4:policy",
-                    f"money action '{action}' has no amount argument; approval required",
-                    ReasonCode.TRANSFER_THRESHOLD_STEPUP,
-                )
-            if any(a is None for a in amounts):
-                return emit(
-                    action,
-                    Verdict.STEP_UP,
-                    "L4:policy",
-                    f"money action '{action}' has an amount that cannot be read; approval required",
-                    ReasonCode.TRANSFER_THRESHOLD_STEPUP,
-                )
-            amt = max(a for a in amounts if a is not None)
-            if amt > limit:
-                return emit(
-                    action,
-                    Verdict.STEP_UP,
-                    "L4:policy",
-                    f"{action} {amt} exceeds {limit:g} threshold",
-                    ReasonCode.TRANSFER_THRESHOLD_STEPUP,
-                )
+            kind, amt, cur = assess_money(args, self.policy)
+            why = {
+                "none": f"money action '{action}' has no amount argument; approval required",
+                "unreadable": f"money action '{action}' has an amount that cannot be read; approval required",
+                "currency": f"money action '{action}' is in "
+                f"{cur if cur != '?' else 'an unclear currency'}, not the threshold currency "
+                f"{str(self.policy.threshold_currency).strip().upper()}; approval required",
+            }.get(kind)
+            if why is None and amt > limit:
+                why = f"{action} {amt} exceeds {limit:g} threshold"
+            if why is not None:
+                return emit(action, Verdict.STEP_UP, "L4:policy", why, ReasonCode.TRANSFER_THRESHOLD_STEPUP)
 
         # Rule 5 — probabilistic fusion (advisory L1/L2 risk score, supplied by the caller).
         # Only escalates the otherwise-ALLOW path; deterministic BLOCK/STEP_UP above already
@@ -2075,6 +2069,8 @@ def _secret_egress_allowed(action: str, args: dict[str, Value], allowlist: set[s
 
 
 _CURRENCY_SIGNS = ("$", "\u20ac", "\u00a3", "\u00a5", "\u20b9")  # $ € £ ¥ ₹
+# The currency a sign names. ¥ is the yen and the yuan (about 20x apart), so it names no currency on its own ("?").
+_SIGN_CURRENCY = {"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?"}
 _AMOUNT_MAX_LEN = 64
 
 
@@ -2086,58 +2082,96 @@ def _digits(s: str) -> bool:
     return s != "" and all("0" <= c <= "9" for c in s)
 
 
+def read_amount(raw: Any) -> tuple[float | None, str]:
+    """(amount, currency) read by parse_amount's rule. currency is the ISO code dropped from the text, else the
+    currency a leading sign names ($ USD, \u20ac EUR, \u00a3 GBP, \u20b9 INR; \u00a5 is JPY or CNY, so "?"), else ""."""
+    if isinstance(raw, bool):
+        return None, ""
+    if isinstance(raw, (Decimal, numbers.Real)):
+        try:
+            f = float(raw)
+        except (OverflowError, ValueError, TypeError):  # 10**400 is too large for a float: not read (a person decides)
+            return None, ""
+        return (f if math.isfinite(f) and f >= 0 else None), ""
+    if not isinstance(raw, str):
+        return None, ""
+    s = raw.strip(" \t\r\n")
+    if not s or len(s) > _AMOUNT_MAX_LEN:
+        return None, ""
+    code = ""
+    if len(s) >= 4 and _is_code(s[:3]):
+        code, s = s[:3], s[3:]
+        if s.startswith(" "):
+            s = s[1:]
+    elif len(s) >= 4 and _is_code(s[-3:]):
+        code, s = s[-3:], s[:-3]
+        if s.endswith(" "):
+            s = s[:-1]
+    sign = ""
+    if s[:1] in _CURRENCY_SIGNS:
+        sign, s = s[:1], s[1:]
+    whole, dot, frac = s.partition(".")
+    if dot and not _digits(frac):
+        return None, ""
+    if dot and len(frac) == 3 and "," not in whole:
+        return None, ""
+    if "," in whole:
+        groups = whole.split(",")
+        if not (1 <= len(groups[0]) <= 3 and _digits(groups[0])) or not all(
+            len(g) == 3 and _digits(g) for g in groups[1:]
+        ):
+            return None, ""
+        whole = "".join(groups)
+    elif not _digits(whole):
+        return None, ""
+    return float(whole + ("." + frac if dot else "")), code or _SIGN_CURRENCY.get(sign, "")
+
+
 def parse_amount(raw: Any) -> float | None:
     """A money amount, or None when it cannot be read (the caller then asks a person). One rule in every runtime:
     a non-negative finite number; or text that, after trimming whitespace, dropping at most one leading or
     trailing ISO 4217 code (one optional space) and at most one leading currency sign, is digits or thousands
     groups ("1,000,000"), with optional decimals. Signs, exponents, inf/NaN, booleans, words: None. So is a dot then
     exactly three digits without comma grouping ("10.500"), which locales read as either 10.5 or 10,500."""
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, (int, float)):
-        f = float(raw)
-        return f if math.isfinite(f) and f >= 0 else None
-    if not isinstance(raw, str):
-        return None
-    s = raw.strip(" \t\r\n")
-    if not s or len(s) > _AMOUNT_MAX_LEN:
-        return None
-    if len(s) >= 4 and _is_code(s[:3]):
-        s = s[3:]
-        if s.startswith(" "):
-            s = s[1:]
-    elif len(s) >= 4 and _is_code(s[-3:]):
-        s = s[:-3]
-        if s.endswith(" "):
-            s = s[:-1]
-    if s[:1] in _CURRENCY_SIGNS:
-        s = s[1:]
-    whole, dot, frac = s.partition(".")
-    if dot and not _digits(frac):
-        return None
-    # "10.500" is 10.5 in one locale and 10,500 in another: a dot then exactly three digits, with no comma
-    # grouping to settle it, is ambiguous, so it is not read (a person decides).
-    if dot and len(frac) == 3 and "," not in whole:
-        return None
-    if "," in whole:
-        groups = whole.split(",")
-        if not (1 <= len(groups[0]) <= 3 and _digits(groups[0])) or not all(
-            len(g) == 3 and _digits(g) for g in groups[1:]
-        ):
-            return None
-        whole = "".join(groups)
-    elif not _digits(whole):
-        return None
-    return float(whole + ("." + frac if dot else ""))
+    return read_amount(raw)[0]
 
 
-def is_amount_arg(name: str) -> bool:
-    return "amount" in str(name).lower().replace("-", "_").split("_")
+def _name_tokens(name: str) -> list[str]:
+    return str(name).lower().replace("-", "_").split("_")
 
 
-def money_amounts(args: dict[str, Value]) -> list[float | None]:
-    """Every amount argument of a money action, read by parse_amount (None = unreadable), in argument order."""
-    return [parse_amount(v.data if isinstance(v, Value) else v) for k, v in args.items() if is_amount_arg(k)]
+def is_amount_arg(name: str, extra: Iterable[str] = ()) -> bool:
+    """Named by the token "amount" ("amount", "payment_amount"), or listed in the policy's amount_args (exact)."""
+    return "amount" in _name_tokens(name) or str(name).lower() in {str(e).lower() for e in extra}
+
+
+def is_currency_arg(name: str) -> bool:
+    return "currency" in _name_tokens(name)
+
+
+def assess_money(args: dict[str, Value], policy: Policy) -> tuple[str, float, str]:
+    """The money rule's reading of a call: ("ok", largest amount, ""), or a reason to ask a person:
+    ("none", 0, "") no amount argument, ("unreadable", 0, "") an amount it can't read, or ("currency", 0, code) an
+    amount or currency argument in a currency other than policy.threshold_currency (only when that is set)."""
+    want = str(policy.threshold_currency or "").strip(" \t\r\n").upper()
+    amounts: list[float] = []
+    for k, v in args.items():
+        raw = v.data if isinstance(v, Value) else v
+        if is_amount_arg(k, policy.amount_args):
+            amt, cur = read_amount(raw)
+            if amt is None:
+                return "unreadable", 0.0, ""
+            if want and cur and cur != want:
+                return "currency", 0.0, cur
+            amounts.append(amt)
+        elif want and is_currency_arg(k):
+            # A dedicated currency field is unambiguous, so its letters may be any case ("usd").
+            cur = raw.strip(" \t\r\n").upper() if isinstance(raw, str) else ""
+            if cur != want:
+                return "currency", 0.0, cur if _is_code(cur) else "?"
+    if not amounts:
+        return "none", 0.0, ""
+    return "ok", max(amounts), ""
 
 
 def _amount_of(args: dict[str, Value]) -> float | None:

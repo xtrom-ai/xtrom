@@ -49,6 +49,8 @@ type wireCase struct {
 		Threshold     float64  `json:"transfer_stepup_threshold"`
 		Destructive   []string `json:"destructive_actions"`
 		Financial     []string `json:"financial_actions"`
+		AmountArgs    []string `json:"amount_args"`
+		Currency      string   `json:"threshold_currency"`
 		Reads         bool     `json:"allowlisted_reads"`
 		Fetch         []string `json:"fetch_actions"`
 	} `json:"tuning"`
@@ -306,31 +308,41 @@ var (
 	amountBody = regexp.MustCompile(`^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.([0-9]+))?$`)
 )
 
-func readAmount(raw string) (float64, bool) {
+var (
+	currencyName = regexp.MustCompile(`(?i)(^|[_-])currency([_-]|$)`)
+	signNames    = map[string]string{"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?"}
+)
+
+// readAmount returns the amount and its currency (code, else the sign's, else "").
+func readAmount(raw string) (float64, string, bool) {
 	s := strings.Trim(raw, " \t\r\n")
 	n := utf8.RuneCountInString(s)
 	if n == 0 || n > 64 {
-		return 0, false
+		return 0, "", false
 	}
+	cur := ""
 	if n >= 4 {
 		if m := leadCode.FindStringSubmatch(s); m != nil {
-			s = m[1]
+			cur, s = s[:3], m[1]
 		} else if m := trailCode.FindStringSubmatch(s); m != nil {
-			s = m[1]
+			cur, s = s[len(s)-3:], m[1]
 		}
 	}
-	for _, sign := range []string{"$", "\u20ac", "\u00a3", "\u00a5", "\u20b9"} {
+	for sign, name := range signNames {
 		if strings.HasPrefix(s, sign) {
+			if cur == "" {
+				cur = name
+			}
 			s = s[len(sign):]
 			break
 		}
 	}
 	m := amountBody.FindStringSubmatch(s)
 	if m == nil || (len(m[1]) == 3 && !strings.Contains(s, ",")) {
-		return 0, false
+		return 0, "", false
 	}
 	f, err := strconv.ParseFloat(strings.ReplaceAll(s, ",", ""), 64)
-	return f, err == nil
+	return f, cur, err == nil
 }
 
 // decide replicates the hardened gateway decide() (fail-closed labeling, structural sinks, secret control) against the fixed policy.
@@ -343,6 +355,8 @@ type caseTuning struct {
 	threshold   float64
 	destructive map[string]bool
 	financial   map[string]bool
+	amountArgs  map[string]bool // lower-cased
+	currency    string
 	// Known-site reads (docs/design/GATEWAY-PLANS.md).
 	reads bool
 	fetch map[string]bool
@@ -438,13 +452,20 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 	if action == "wire_transfer" || tun.financial[action] {
 		seen, worst := false, -1.0
 		for k, a := range args {
-			if !amountName.MatchString(k) {
+			want := strings.ToUpper(strings.Trim(tun.currency, " \t\r\n"))
+			if !amountName.MatchString(k) && !tun.amountArgs[strings.ToLower(k)] {
+				if want != "" && currencyName.MatchString(k) && strings.ToUpper(strings.Trim(a.Value, " \t\r\n")) != want {
+					return "STEP_UP" // L4:policy currency argument differs from the threshold currency
+				}
 				continue
 			}
 			seen = true
-			f, ok := readAmount(a.Value)
+			f, cur, ok := readAmount(a.Value)
 			if !ok {
 				return "STEP_UP" // L4:policy unreadable amount (fail-closed)
+			}
+			if want != "" && cur != "" && cur != want {
+				return "STEP_UP" // L4:policy amount in another currency
 			}
 			if f > worst {
 				worst = f
@@ -502,6 +523,11 @@ func main() {
 			for _, a := range c.Tuning.Financial {
 				tun.financial[a] = true
 			}
+			tun.amountArgs = map[string]bool{}
+			for _, a := range c.Tuning.AmountArgs {
+				tun.amountArgs[strings.ToLower(a)] = true
+			}
+			tun.currency = c.Tuning.Currency
 		}
 		out.WriteString(decide(c.Action, caseToArgs(c), c.Risk, tun) + "\n")
 		out.Flush()

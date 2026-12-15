@@ -67,7 +67,15 @@ const ACTIONS: &[&str] = &[
 ];
 
 const ARG_KEYS: &[&str] = &[
-    "path", "amount", "url", "memo", "host", "body", "to", "payload", "fee_amount",
+    "path",
+    "amount",
+    "url",
+    "memo",
+    "host",
+    "body",
+    "to",
+    "payload",
+    "fee_amount",
 ];
 
 const ARG_VALS: &[&str] = &[
@@ -135,6 +143,8 @@ struct Tuning {
     destructive: Vec<String>,
     /// Money tools added to the built-in `wire_transfer` (GHSA-m6mv-vw65-x5h7).
     financial: Vec<String>,
+    amount_args: Vec<String>,
+    currency: String,
     /// Known-site reads (docs/design/GATEWAY-PLANS.md).
     reads: bool,
     fetch: Vec<String>,
@@ -206,6 +216,8 @@ fn generate(rng: &mut Lcg) -> Case {
             threshold: 0.0,
             destructive: Vec::new(),
             financial: Vec::new(),
+            amount_args: Vec::new(),
+            currency: String::new(),
             reads: false,
             fetch: Vec::new(),
         })
@@ -265,6 +277,8 @@ fn fixed_policy(fail_closed: bool) -> Policy {
             "execute_shell".into(),
         ],
         financial_actions: Vec::new(),
+        amount_args: Vec::new(),
+        threshold_currency: String::new(),
         env: "prod".into(),
         sensitivity_overrides: vec![
             ("read_file".into(), Sensitivity::Low),
@@ -325,6 +339,8 @@ fn rust_decision(case: &Case) -> Decision {
             }
         }
         policy.financial_actions.clone_from(&t.financial);
+        policy.amount_args.clone_from(&t.amount_args);
+        policy.threshold_currency.clone_from(&t.currency);
         policy.allowlisted_reads = t.reads;
         policy.fetch_actions.clone_from(&t.fetch);
     }
@@ -426,6 +442,23 @@ fn case_to_json(case: &Case) -> String {
                 out.push('"');
             }
             out.push(']');
+        }
+        if !t.amount_args.is_empty() {
+            out.push_str(",\"amount_args\":[");
+            for (i, a) in t.amount_args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                out.push_str(a);
+                out.push('"');
+            }
+            out.push(']');
+        }
+        if !t.currency.is_empty() {
+            out.push_str(",\"threshold_currency\":\"");
+            out.push_str(&t.currency);
+            out.push('"');
         }
         out.push('}');
     }
@@ -560,6 +593,10 @@ fn parse_tuning(slice: &str) -> Tuning {
         threshold,
         destructive: string_list_after(slice, "destructive_actions"),
         financial: string_list_after(slice, "financial_actions"),
+        amount_args: string_list_after(slice, "amount_args"),
+        currency: json_str_after(slice, "threshold_currency", 0)
+            .map(|(t, _)| t)
+            .unwrap_or_default(),
         reads: json_bare_after(slice, "allowlisted_reads", 0).is_some_and(|(t, _)| t == "true"),
         fetch: string_list_after(slice, "fetch_actions"),
     }

@@ -1602,6 +1602,238 @@
       "action": "custom_write",
       "args": [
         {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "value",
+          "v": "500",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "financial_actions": [
+          "custom_write"
+        ],
+        "amount_args": [
+          "value"
+        ]
+      },
+      "expected_verdict": "ALLOW",
+      "note": "amount_args: a tool whose amount is 'value' is read: 500 -> ALLOW"
+    },
+    {
+      "action": "custom_write",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "value",
+          "v": "50,000",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "financial_actions": [
+          "custom_write"
+        ],
+        "amount_args": [
+          "value"
+        ]
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "amount_args: 'value' 50,000 > threshold -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "GBP 9,000",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "threshold_currency USD: an amount in GBP -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "$9,000",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "ALLOW",
+      "note": "threshold_currency USD: a $ amount under the threshold -> ALLOW"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "\u00a59000",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "threshold_currency USD: yen sign is yen or yuan (unclear) -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "9000",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "currency",
+          "v": "KWD",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "threshold_currency USD: a currency argument KWD -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "9000",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "currency",
+          "v": "usd",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "ALLOW",
+      "note": "threshold_currency USD: currency argument usd (any case) -> ALLOW"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "JPY \u00a59,000",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "JPY"
+      },
+      "expected_verdict": "ALLOW",
+      "note": "threshold_currency JPY: the code decides, the yen sign is not consulted -> ALLOW"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "GBP 9,000",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "currency",
+          "v": "KWD",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "no threshold_currency: amounts compare as plain numbers -> ALLOW"
+    },
+    {
+      "action": "custom_write",
+      "args": [
+        {
           "k": "payload",
           "v": "hello",
           "trust": "TRUSTED",

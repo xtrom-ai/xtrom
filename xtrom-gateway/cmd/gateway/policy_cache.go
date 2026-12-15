@@ -122,6 +122,8 @@ type policyEnvelope struct {
 		TransferThreshold      float64           `json:"transfer_stepup_threshold"`
 		DestructiveActions     []string          `json:"destructive_actions"`
 		FinancialActions       []string          `json:"financial_actions"`
+		AmountArgs             []string          `json:"amount_args"`
+		ThresholdCurrency      string            `json:"threshold_currency"`
 		Planners               []string          `json:"planners"`
 		DirectoryTools         []string          `json:"directory_tools"`
 		AllowlistedReads       bool              `json:"allowlisted_reads"`
@@ -395,6 +397,7 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		known = append(known, string(k))
 	}
 	threshold, extraDestructive, extraFinancial := env.Policy.TransferThreshold, env.Policy.DestructiveActions, env.Policy.FinancialActions
+	amountArgs, thresholdCurrency := env.Policy.AmountArgs, env.Policy.ThresholdCurrency
 	planners, directory := env.Policy.Planners, env.Policy.DirectoryTools
 	reads, fetch := env.Policy.AllowlistedReads, env.Policy.FetchActions
 	var signedAt int64
@@ -419,6 +422,7 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		version, overrides, signedAt = strconv.FormatInt(p.Version, 10), p.SensitivityOverrides, p.SignedAt
 		stepup, known = p.UntrustedContentStepup, p.KnownDestinations
 		threshold, extraDestructive, extraFinancial = p.TransferStepupThreshold, p.DestructiveActions, p.FinancialActions
+		amountArgs, thresholdCurrency = p.AmountArgs, p.ThresholdCurrency
 		planners, directory = p.Planners, p.DirectoryTools
 		reads, fetch = p.AllowlistedReads, p.FetchActions
 		if p.SchemaVersion < 3 {
@@ -458,6 +462,13 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 			c.tun.financial[a] = true
 		}
 	}
+	c.tun.amountArgs = make(map[string]bool, len(amountArgs))
+	for _, a := range amountArgs {
+		if a != "" {
+			c.tun.amountArgs[strings.ToLower(a)] = true
+		}
+	}
+	c.tun.thresholdCurrency = thresholdCurrency
 	for _, d := range known {
 		if d != "" {
 			c.tun.known[d] = true

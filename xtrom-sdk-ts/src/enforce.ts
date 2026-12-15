@@ -327,6 +327,11 @@ export interface Policy {
   /** Tools that move money, added to FINANCIAL_ACTIONS (tighten-only): each gets the transfer hold, and its calls
    *  are sinks for the taint rules. Parity: core.Policy.financial_actions. */
   financialActions?: Set<string>;
+  /** Extra argument names (exact, any case) carrying a money action's amount. Parity: core.Policy.amount_args. */
+  amountArgs?: Set<string>;
+  /** The threshold's currency (ISO 4217). Set: an amount marked in another currency asks a person. Parity:
+   *  core.Policy.threshold_currency. */
+  thresholdCurrency?: string;
   /** Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
    *  from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen. */
   directoryTools?: Set<string>;
@@ -587,32 +592,66 @@ export function secretEgressAllowed(action: string, args: Record<string, unknown
 const CURRENCY_SIGNS: ReadonlySet<string> = new Set(["$", "\u20ac", "\u00a3", "\u00a5", "\u20b9"]);
 const isCode = (s: string): boolean => s.length === 3 && /^[A-Z]{3}$/.test(s);
 const isDigits = (s: string): boolean => /^[0-9]+$/.test(s);
-export function parseAmount(raw: unknown): number | null {
-  if (typeof raw === "number") return Number.isFinite(raw) && raw >= 0 ? raw : null;
-  if (typeof raw !== "string") return null;
-  let s = raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
-  if (s.length === 0 || [...s].length > 64) return null;
-  if (s.length >= 4 && isCode(s.slice(0, 3))) { s = s.slice(3); if (s.startsWith(" ")) s = s.slice(1); }
-  else if (s.length >= 4 && isCode(s.slice(-3))) { s = s.slice(0, -3); if (s.endsWith(" ")) s = s.slice(0, -1); }
+// The currency a sign names; ¥ is yen or yuan, so "?" (core._SIGN_CURRENCY).
+const SIGN_CURRENCY: Readonly<Record<string, string>> = { "$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?" };
+const trimWs = (s: string): string => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+/** [amount, currency] by parseAmount's rule; currency is the dropped ISO code, else the sign's currency, else "". */
+export function readAmount(raw: unknown): [number | null, string] {
+  if (typeof raw === "number") return [Number.isFinite(raw) && raw >= 0 ? raw : null, ""];
+  if (typeof raw === "bigint") {   // like a Python int: read when not negative (too large for a number: not read)
+    const n = Number(raw);
+    return [raw >= 0n && Number.isFinite(n) ? n : null, ""];
+  }
+  if (typeof raw !== "string") return [null, ""];
+  let s = trimWs(raw);
+  if (s.length === 0 || [...s].length > 64) return [null, ""];
+  let code = "";
+  if (s.length >= 4 && isCode(s.slice(0, 3))) { code = s.slice(0, 3); s = s.slice(3); if (s.startsWith(" ")) s = s.slice(1); }
+  else if (s.length >= 4 && isCode(s.slice(-3))) { code = s.slice(-3); s = s.slice(0, -3); if (s.endsWith(" ")) s = s.slice(0, -1); }
+  let sign = "";
   const first = [...s][0];
-  if (first !== undefined && CURRENCY_SIGNS.has(first)) s = s.slice(first.length);
+  if (first !== undefined && CURRENCY_SIGNS.has(first)) { sign = first; s = s.slice(first.length); }
   const dot = s.indexOf(".");
   let whole = dot >= 0 ? s.slice(0, dot) : s;
   const frac = dot >= 0 ? s.slice(dot + 1) : "";
-  if (dot >= 0 && !isDigits(frac)) return null;
-  if (dot >= 0 && frac.length === 3 && !whole.includes(",")) return null;
+  if (dot >= 0 && !isDigits(frac)) return [null, ""];
+  if (dot >= 0 && frac.length === 3 && !whole.includes(",")) return [null, ""];
   if (whole.includes(",")) {
     const groups = whole.split(",");
     if (!(groups[0].length >= 1 && groups[0].length <= 3 && isDigits(groups[0]))
-        || !groups.slice(1).every((g) => g.length === 3 && isDigits(g))) return null;
+        || !groups.slice(1).every((g) => g.length === 3 && isDigits(g))) return [null, ""];
     whole = groups.join("");
-  } else if (!isDigits(whole)) return null;
-  return Number(dot >= 0 ? `${whole}.${frac}` : whole);
+  } else if (!isDigits(whole)) return [null, ""];
+  return [Number(dot >= 0 ? `${whole}.${frac}` : whole), code || (SIGN_CURRENCY[sign] ?? "")];
 }
-export const isAmountArg = (name: string): boolean => name.toLowerCase().replaceAll("-", "_").split("_").includes("amount");
-/** Every amount argument of a money action, read by parseAmount (null = unreadable). */
-export function moneyAmounts(args: Record<string, unknown>): (number | null)[] {
-  return Object.keys(args).filter(isAmountArg).map((k) => parseAmount(rawOf(args[k])));
+export const parseAmount = (raw: unknown): number | null => readAmount(raw)[0];
+const nameTokens = (name: string): string[] => name.toLowerCase().replaceAll("-", "_").split("_");
+export function isAmountArg(name: string, extra?: Set<string>): boolean {
+  if (nameTokens(name).includes("amount")) return true;
+  if (!extra) return false;
+  const n = name.toLowerCase();
+  for (const e of extra) if (e.toLowerCase() === n) return true;
+  return false;
+}
+export const isCurrencyArg = (name: string): boolean => nameTokens(name).includes("currency");
+/** The money rule's reading of a call (core.assess_money). */
+export function assessMoney(args: Record<string, unknown>, policy?: Policy): ["ok" | "none" | "unreadable" | "currency", number, string] {
+  const want = trimWs(String(policy?.thresholdCurrency ?? "")).toUpperCase();
+  const amounts: number[] = [];
+  for (const k of Object.keys(args)) {
+    const raw = rawOf(args[k]);
+    if (isAmountArg(k, policy?.amountArgs)) {
+      const [amt, cur] = readAmount(raw);
+      if (amt === null) return ["unreadable", 0, ""];
+      if (want && cur && cur !== want) return ["currency", 0, cur];
+      amounts.push(amt);
+    } else if (want && isCurrencyArg(k)) {
+      const cur = typeof raw === "string" ? trimWs(raw).toUpperCase() : "";
+      if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
+    }
+  }
+  if (amounts.length === 0) return ["none", 0, ""];
+  return ["ok", Math.max(...amounts), ""];
 }
 
 // Python float() semantics: "1_000_000", "inf" and " 12 " parse; "0x10", "" and objects do not.
@@ -1060,16 +1099,14 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   // Rule 4 — money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
   if (isFinancial(action, policy)) {
     const limit = transferThreshold(policy);
-    const amounts = moneyAmounts(args);
-    if (amounts.length === 0)
-      return out("STEP_UP", "L4:policy", `money action '${action}' has no amount argument; approval required`,
-        ReasonCode.TRANSFER_THRESHOLD_STEPUP);
-    if (amounts.some((a) => a === null))
-      return out("STEP_UP", "L4:policy", `money action '${action}' has an amount that cannot be read; approval required`,
-        ReasonCode.TRANSFER_THRESHOLD_STEPUP);
-    const amt = Math.max(...(amounts as number[]));
-    if (amt > limit)
-      return out("STEP_UP", "L4:policy", `${action} ${amt} exceeds ${limit} threshold`, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
+    const [kind, amt, cur] = assessMoney(args, policy);
+    const want = trimWs(String(policy.thresholdCurrency ?? "")).toUpperCase();
+    let why: string | null = kind === "none" ? `money action '${action}' has no amount argument; approval required`
+      : kind === "unreadable" ? `money action '${action}' has an amount that cannot be read; approval required`
+      : kind === "currency" ? `money action '${action}' is in ${cur !== "?" ? cur : "an unclear currency"}, not the threshold currency ${want}; approval required`
+      : null;
+    if (why === null && amt > limit) why = `${action} ${amt} exceeds ${limit} threshold`;
+    if (why !== null) return out("STEP_UP", "L4:policy", why, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
   }
 
   // Rule 5 — probabilistic fusion only escalates the otherwise-ALLOW path.
