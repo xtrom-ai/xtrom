@@ -6,6 +6,14 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gateway decisions say which kinds of personal data a call carried** (gateway). The gateway worked out the classes
+  of personal data in a call's arguments (`card`, `ssn`, `emails`; never the values) but dropped them from the
+  decision it reported, on both the authorize/proxy and MCP paths, so gateway traffic looked as if it carried none.
+  Decisions now carry `arg_data` as the SDKs' do, which the control plane uses for approval briefs, its
+  data-exfiltration detection and policy replay.
+
 ## [0.25.0] - 2026-12-16
 
 ### Added

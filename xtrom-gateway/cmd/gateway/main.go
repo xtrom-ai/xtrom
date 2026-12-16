@@ -773,7 +773,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
-			AmountBand: tg.AmountBand}
+			AmountBand: tg.AmountBand, ArgData: tg.ArgData}
 	}
 	if !caps[r.Action] {
 		return d("BLOCK", "L4:scope", "action not in capabilities", rcScopeDeny)
