@@ -12,6 +12,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { decisionSignals, type Decision, trimEnd } from "./enforce.ts";
 import { API_VERSION, SDK_VERSION } from "./version.ts";
+import { policyFingerprint } from "./fingerprint.ts";
+import type { Policy } from "./enforce.ts";
 
 export const INGEST_PATH = "/v1/ingest";
 export const HEARTBEAT_MAX_IDENTITIES = 200;
@@ -141,6 +143,8 @@ export class DecisionReporter {
   private hbLat: number[] = [];
   private hbMode: string | null = null;
   private hbPolicy: string | null = null;
+  /** Where the heartbeat reads the enforced policy for its fingerprint (Session); null → not reported. */
+  private policySource: (() => Policy) | null = null;
   private attempt = 0;
   private resumeAt = 0;
 
@@ -184,6 +188,10 @@ export class DecisionReporter {
     if (ev.policy_version) this.hbPolicy = String(ev.policy_version);
   }
 
+  /** Report a fingerprint of the policy `source()` returns in every heartbeat (read at each beat, so a policy changed at
+   *  runtime is reported as changed). */
+  attachPolicy(source: () => Policy): void { this.policySource = source; }
+
   /** Snapshot + reset the window as a signals-v2 heartbeat (sent even with zero traffic). */
   heartbeatEvent(): WireEvent {
     const lat = [...this.hbLat].sort((a, b) => a - b);
@@ -199,6 +207,11 @@ export class DecisionReporter {
     if (lat.length) ev.latency_us = { p50: pct(lat, 50), p95: pct(lat, 95), p99: pct(lat, 99) };
     if (this.hbMode) ev.mode = this.hbMode;
     if (this.hbPolicy) ev.policy_version = this.hbPolicy;
+    if (this.policySource) {
+      let fp = "";
+      try { fp = policyFingerprint(this.policySource()); } catch { fp = ""; }   // a broken source never breaks the beat
+      if (fp) ev.policy_fingerprint = fp;
+    }
     this.hbDroppedMark = this.dropped;
     this.hbCounts = { allow: 0, step_up: 0, block: 0 };
     this.hbIds = new Set();
