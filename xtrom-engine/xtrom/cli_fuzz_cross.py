@@ -108,6 +108,22 @@ ARG_VALS = [
     "1e6",
     "10.500",
     "€1,234.56",
+    # Personal data (Policy.pii_egress), same list and order as engine-fuzz::ARG_VALS: valid and invalid card numbers
+    # (Luhn), SSNs (reserved areas), and an address list at and below the bulk threshold.
+    "card 4111 1111 1111 1111 exp 12/29",
+    "4111-1111-1111-1112",
+    "SSN 123-45-6789",
+    "SSN 666-45-6789",
+    "a@x.io b@x.io c@x.io d@x.io e@x.io",
+    "a@x.io b@x.io c@x.io d@x.io",
+]
+
+# Random pii_egress settings for the tuned cases, same list and order as engine-fuzz::PII_TUNINGS.
+PII_TUNINGS = [
+    {"card": "block", "ssn": "block", "emails": "step_up"},
+    {"card": "step_up"},
+    {"ssn": "block", "emails": "allow"},
+    {"emails": "block", "card": "allow"},
 ]
 
 # Trust corpus: explicit TRUSTED/UNTRUSTED plus "" (unlabeled) to exercise fail-closed labeling.
@@ -135,7 +151,11 @@ def generate(rng: Lcg) -> dict:
         args.append({"k": k, "v": v, "trust": trust, "secret": is_secret})
     pct = rng.next_u32() % 101
     risk = pct / 100.0
-    return {"action": action, "risk": risk, "args": args}
+    case = {"action": action, "risk": risk, "args": args}
+    # A quarter of cases set personal-data handling, so the Go gateway is fuzzed against the reference on it too.
+    if rng.next_u32() % 4 == 0:
+        case["tuning"] = {"pii_egress": dict(rng.choose(PII_TUNINGS))}
+    return case
 
 
 def case_to_json(case: dict) -> str:
@@ -162,6 +182,7 @@ def case_to_json(case: dict) -> str:
             "financial_actions",
             "amount_args",
             "threshold_currency",
+            "pii_egress",
             "allowlisted_reads",
             "fetch_actions",
         ):  # known-site reads (GATEWAY-PLANS.md)
@@ -300,7 +321,10 @@ def main() -> int:
     divergences: list[tuple[int, str, str, str]] = []
     for i in range(a.runs):
         case = generate(rng)
-        py_v = python_verdict(engine, case)
+        # A tuned case gets its own reference engine (the Go adapter builds the same tuned policy from the wire).
+        tuned = case.get("tuning")
+        ref = Engine(policy=_fixed_policy(tuning=tuned), identity="fuzz-cross") if tuned else engine
+        py_v = python_verdict(ref, case)
         line = case_to_json(case)
         proc.stdin.write(line + "\n")
         proc.stdin.flush()

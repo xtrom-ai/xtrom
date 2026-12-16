@@ -145,6 +145,34 @@
       "pattern": "^([A-Z]{3})?$",
       "description": "The ISO 4217 currency transfer_stepup_threshold is in. Set: an amount marked in another currency (a code such as GBP, a sign such as \u00a3, or a currency argument) asks a person; the yen sign names no currency on its own. Absent or empty: amounts compare as plain numbers whatever their currency."
     },
+    "pii_egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "card": {
+          "enum": [
+            "allow",
+            "step_up",
+            "block"
+          ]
+        },
+        "emails": {
+          "enum": [
+            "allow",
+            "step_up",
+            "block"
+          ]
+        },
+        "ssn": {
+          "enum": [
+            "allow",
+            "step_up",
+            "block"
+          ]
+        }
+      },
+      "description": "Tighten-only: what happens when a call that sends data out, to a destination not on the allowlist, carries personal data in its arguments, per class: card (a Luhn-valid card number), ssn (a valid US SSN), emails (5 or more distinct addresses). Absent class: allow. Same calls and allowlist exemption as secret egress."
+    },
     "max_offline_seconds": {
       "type": "integer",
       "minimum": 3600,
