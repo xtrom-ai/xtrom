@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-16
+
 ### Security
 
 - **A transfer above the approval threshold is held whatever way its amount is written** (GHSA-m6mv-vw65-x5h7;
