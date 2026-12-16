@@ -55,6 +55,7 @@ is the same or cleaner (`clean` < `context` < `untrusted`), never dirtier.
 - `policy.destructive_prod_stepup`
 - `policy.transfer_threshold_stepup` (only `call` scope)
 - `egress.secret_to_durable_sink` (only `call` scope)
+- `egress.pii_stepup` (only `call` scope: each call carries different personal data)
 
 `risk.elevated_stepup` is not covered: a probabilistic score has no stable "same call" identity.
 

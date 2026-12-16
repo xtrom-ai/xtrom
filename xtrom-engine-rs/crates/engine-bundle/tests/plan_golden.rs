@@ -68,6 +68,8 @@ fn wire(rc: ReasonCode) -> &'static str {
         ReasonCode::ScopeDeny => "scope.deny",
         ReasonCode::IfcUntrustedToSink => "ifc.untrusted_to_sink",
         ReasonCode::SecretEgressDeny => "egress.secret_non_allowlisted",
+        ReasonCode::PiiEgressBlock => "egress.pii_block",
+        ReasonCode::PiiEgressStepup => "egress.pii_stepup",
         ReasonCode::SecretToSinkStepup => "egress.secret_to_durable_sink",
         ReasonCode::ContextTaintStepup => "ifc.context_tainted_stepup",
         ReasonCode::DestructiveStepup => "policy.destructive_prod_stepup",
@@ -110,6 +112,7 @@ fn policy(g: &GPolicy) -> Policy {
         financial_actions: Vec::new(),
         amount_args: Vec::new(),
         threshold_currency: String::new(),
+        pii_egress: Vec::new(),
         env: g.env.clone(),
         sensitivity_overrides: [
             ("read_file".to_owned(), Sensitivity::Low),

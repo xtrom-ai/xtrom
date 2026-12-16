@@ -48,6 +48,7 @@ var coverable = map[string]map[string]bool{
 	rcDestructiveStepup:            {"call": true, "session": true, "window": true},
 	rcTransferThresholdStep:        {"call": true},
 	rcSecretToSinkStepup:           {"call": true},
+	rcPIIEgressStepup:              {"call": true},                                  // personal data: each call carries different data
 	rcAgentHeld:                    {"call": true},                                  // a SOC hold: one exact call at a time
 	rcIntelHold:                    {"call": true, "session": true, "window": true}, // that destination
 }

@@ -64,6 +64,39 @@ with no amount argument, or with an amount that is not read, asks a person (`STE
 `policy.transfer_threshold_stepup`), exactly as one above the threshold does. Before 0.4.6 an unreadable amount was
 treated as no amount and the call was allowed.
 
+### Personal data leaving (`pii_egress`, 0.4.7)
+
+A call that sends data out can carry personal data to somewhere it shouldn't go. `pii_egress` says what happens,
+per class of personal data found in the call's arguments:
+
+| Class | What counts |
+|---|---|
+| `card` | A card number: 13 to 19 digits (spaces or dashes allowed), not all the same digit, Luhn-valid |
+| `ssn` | A US Social Security number `ddd-dd-dddd`, area not 000, 666 or 9xx, group not 00, serial not 0000 |
+| `emails` | Five or more distinct email addresses (one address is normal; a list of people is a data exposure) |
+
+Each class maps to `allow`, `step_up` (asks a person, `egress.pii_stepup`) or `block` (`egress.pii_block`). A class
+with no entry allows, so the default changes nothing.
+
+- **Which calls.** The same calls as secret egress: `http_post`, `send_email`, `http_fetch`, and any sensitive tool
+  that names a network destination. A call that names no destination isn't outbound, so writing personal data to a
+  file or a database isn't affected.
+- **Allowlisted destinations are exempt**, with the secret rule's test: the primary destination and every other
+  one the call names must be on the allowlist. That's how card data still reaches a payment provider.
+- **What's scanned.** Every argument except destination arguments (`to`, `cc`, `recipients`, `url`…): an address
+  there is where the call goes, not data it carries. At most 16 KiB of argument text is read.
+- **Strictest wins.** With several classes present, the strictest setting applies. A value other than `allow`,
+  `step_up` or `block` blocks (fail closed).
+- **Ordering.** It runs right after secret egress and before the softer holds, so balanced mode or session taint
+  never turns a block into a hold.
+- **Privacy.** The reason names the classes ("card, ssn in 'http_post' to a destination not on the allowlist"),
+  never the values.
+- **Approvals.** A `step_up` hold can be approved for that exact call only (`call` scope): each call carries
+  different data.
+- **Parity.** The same in all four engines; the Rust decision crate matches the patterns by hand (no dependencies)
+  and is checked against the regex detector in tests. Shared vectors in `fuzz_golden.json` and
+  `allowance_golden.json`; both differential fuzzers send `pii_egress` on a quarter of their random cases.
+
 ## The policy bundle
 
 Two fields, always present, in bundle `schema_version` 2, and one optional:
@@ -74,6 +107,8 @@ Two fields, always present, in bundle `schema_version` 2, and one optional:
 - `financial_actions` (optional, 0.4.6): the same shape, default `[]`.
 - `amount_args` (optional, 0.4.6): argument names, at most 50, default `[]`.
 - `threshold_currency` (optional, 0.4.6): an ISO 4217 code, default `""` (currencies ignored).
+- `pii_egress` (optional, 0.4.7): an object mapping `card`, `ssn` and `emails` to `allow`, `step_up` or `block`,
+  default `{}` (nothing held).
 
 No schema bump: both fields only tighten, so a gateway that predates them and ignores them stays exactly as safe
 as before; it just doesn't apply the stricter setting until it is upgraded. `schemas/policy/bundle.json` lists

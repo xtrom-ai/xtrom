@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "tenant": "demo",
+  "agent": "svc-support",
+  "version": 1,
+  "env": "prod",
+  "capabilities": [
+    "http_post",
+    "send_email"
+  ],
+  "allowlist_hosts": [
+    "api.stripe.com"
+  ],
+  "sensitivity_overrides": {},
+  "signed_at": 1700000000,
+  "untrusted_content_stepup": false,
+  "known_destinations": [],
+  "pii_egress": {
+    "card": "block",
+    "emails": "step_up",
+    "ssn": "block"
+  }
+}

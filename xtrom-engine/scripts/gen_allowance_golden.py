@@ -160,6 +160,21 @@ VECTORS = [
         "want": None,
     },
     {
+        "note": "personal data leaving: an approval of this exact call releases it",
+        "hold": H(reason="egress.pii_stepup", action="http_post", call_fp=CALL),
+        "allowances": [A("c", "call", data="clean", action="http_post", call_fp=CALL, uses_left=1)],
+        "want": "c",
+    },
+    {
+        "note": "personal data leaving: a session or window approval never covers it",
+        "hold": H(reason="egress.pii_stepup", action="http_post", call_fp=CALL),
+        "allowances": [
+            A("s", "session", data="clean", action="http_post"),
+            A("w", "window", data="clean", action="http_post"),
+        ],
+        "want": None,
+    },
+    {
         "note": "destructive prod with window",
         "hold": H(reason="policy.destructive_prod_stepup", action="rds_delete"),
         "allowances": [A("w", "window", data="clean", action="rds_delete")],

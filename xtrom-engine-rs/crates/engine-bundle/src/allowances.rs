@@ -61,7 +61,9 @@ pub fn coverable_scopes(reason_code: &str) -> &'static [&'static str] {
         "ifc.untrusted_content_stepup"
         | "ifc.context_tainted_stepup"
         | "policy.destructive_prod_stepup" => &["call", "session", "window"],
-        "policy.transfer_threshold_stepup" | "egress.secret_to_durable_sink" => &["call"],
+        "policy.transfer_threshold_stepup"
+        | "egress.secret_to_durable_sink"
+        | "egress.pii_stepup" => &["call"],
         _ => &[],
     }
 }

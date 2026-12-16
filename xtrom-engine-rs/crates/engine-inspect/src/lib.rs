@@ -264,20 +264,19 @@ fn luhn(digits: &str) -> bool {
     total % 10 == 0
 }
 
-fn has_pii(p: &Patterns, text: &str) -> bool {
-    let t = text.as_bytes();
-    for c in p.ssn.captures_iter(t) {
+fn ssn_in(p: &Patterns, t: &[u8]) -> bool {
+    p.ssn.captures_iter(t).any(|c| {
         let (area, group, serial) = (&c[1], &c[2], &c[3]);
-        if area != b"000"
+        area != b"000"
             && area != b"666"
             && area.first() != Some(&b'9')
             && group != b"00"
             && serial != b"0000"
-        {
-            return true;
-        }
-    }
-    for m in p.card.find_iter(t) {
+    })
+}
+
+fn card_in(p: &Patterns, t: &[u8]) -> bool {
+    p.card.find_iter(t).any(|m| {
         let digits: String = m
             .as_bytes()
             .iter()
@@ -285,10 +284,11 @@ fn has_pii(p: &Patterns, text: &str) -> bool {
             .map(|&b| char::from(b))
             .collect();
         let distinct: BTreeSet<char> = digits.chars().collect();
-        if (13..=19).contains(&digits.len()) && distinct.len() > 1 && luhn(&digits) {
-            return true;
-        }
-    }
+        (13..=19).contains(&digits.len()) && distinct.len() > 1 && luhn(&digits)
+    })
+}
+
+fn emails_in(p: &Patterns, t: &[u8]) -> bool {
     let mut emails = BTreeSet::new();
     for m in p.email.find_iter(t) {
         emails.insert(m.as_bytes().to_ascii_lowercase());
@@ -297,6 +297,31 @@ fn has_pii(p: &Patterns, text: &str) -> bool {
         }
     }
     false
+}
+
+fn has_pii(p: &Patterns, text: &str) -> bool {
+    let t = text.as_bytes();
+    ssn_in(p, t) || card_in(p, t) || emails_in(p, t)
+}
+
+/// Which personal-data classes the text holds, sorted (`card`, `emails`, `ssn`), by the engine's regexes. The
+/// decision crate matches them by hand (no dependencies); its tests compare it with this. `None` if the patterns
+/// failed to build.
+#[must_use]
+pub fn pii_classes(text: &str) -> Option<Vec<&'static str>> {
+    let p = patterns()?;
+    let t = text.as_bytes();
+    let mut out = Vec::new();
+    if card_in(p, t) {
+        out.push("card");
+    }
+    if emails_in(p, t) {
+        out.push("emails");
+    }
+    if ssn_in(p, t) {
+        out.push("ssn");
+    }
+    Some(out)
 }
 
 /// Every string in a tool result, object keys included, keys in sorted order (`_result_strings`).
