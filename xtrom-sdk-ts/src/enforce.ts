@@ -594,7 +594,16 @@ const isCode = (s: string): boolean => s.length === 3 && /^[A-Z]{3}$/.test(s);
 const isDigits = (s: string): boolean => /^[0-9]+$/.test(s);
 // The currency a sign names; ¥ is yen or yuan, so "?" (core._SIGN_CURRENCY).
 const SIGN_CURRENCY: Readonly<Record<string, string>> = { "$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?" };
-const trimWs = (s: string): string => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+// A linear scan, not a regex: /[ \t\r\n]+$/ backtracks quadratically on a long run of inner whitespace, and the amount
+// is untrusted and trimmed before the length cap (CodeQL js/polynomial-redos).
+const isWs = (c: string): boolean => c === " " || c === "\t" || c === "\r" || c === "\n";
+const trimWs = (s: string): string => {
+  let a = 0;
+  let b = s.length;
+  while (a < b && isWs(s[a])) a++;
+  while (b > a && isWs(s[b - 1])) b--;
+  return s.slice(a, b);
+};
 /** [amount, currency] by parseAmount's rule; currency is the dropped ISO code, else the sign's currency, else "". */
 export function readAmount(raw: unknown): [number | null, string] {
   if (typeof raw === "number") return [Number.isFinite(raw) && raw >= 0 ? raw : null, ""];

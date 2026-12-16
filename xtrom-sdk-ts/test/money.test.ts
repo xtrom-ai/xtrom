@@ -21,3 +21,14 @@ test("amount arguments are named by the token 'amount'", () => {
   for (const n of ["amount", "payment_amount", "amount_usd", "Fee-Amount"]) assert.ok(isAmountArg(n), n);
   for (const n of ["amounts", "totalamount", "iban", "value"]) assert.ok(!isAmountArg(n), n);
 });
+
+test("a long untrusted amount is rejected in linear time (CodeQL js/polynomial-redos)", () => {
+  // Inner whitespace made the old regex trim quadratic: 80k characters took seconds. The amount is attacker-shaped.
+  for (const s of ["1" + "\t".repeat(1_000_000) + "x", " ".repeat(1_000_000) + "5" + " ".repeat(1_000_000)]) {
+    const t = performance.now();
+    parseAmount(s);
+    assert.ok(performance.now() - t < 250, `took ${performance.now() - t} ms`);
+  }
+  assert.equal(parseAmount(" \t\r\n 7 \n"), 7);
+  assert.equal(parseAmount("1 \t 2"), null);
+});
