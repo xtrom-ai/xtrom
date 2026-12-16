@@ -6,6 +6,23 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Personal data leaving can be held or blocked by policy** (`xtrom-engine` 0.4.7, `xtrom-sdk` and `xtrom` 0.6.2,
+  `@xtrom-ai/sdk` 0.8.8, gateway). A new tighten-only policy setting, `pii_egress`, says what happens when a call
+  that sends data out carries personal data in its arguments to a destination that isn't on the allowlist:
+  `{"card": "block", "ssn": "block", "emails": "step_up"}`.
+  - `card` is a Luhn-valid card number, `ssn` a valid US Social Security number, and `emails` five or more distinct
+    email addresses. Addresses in destination arguments (`to`, `cc`, `recipients`…) are where the call goes, so
+    they don't count.
+  - It covers the same calls as secret egress: `http_post`, `send_email`, `http_fetch`, and any sensitive tool that
+    names a network destination. A destination on the allowlist, such as your payment provider, is exempt.
+  - New reason codes: `egress.pii_block` (BLOCK) and `egress.pii_stepup` (STEP_UP). The reason names the classes,
+    never the values.
+  - When several classes are present the strictest setting wins, and a value other than `allow`, `step_up` or
+    `block` blocks. It runs before the softer holds, so balanced mode never turns a block into a hold.
+  - Without the setting, nothing changes. It's in the signed bundle schema; older gateways ignore it.
+
 ## [0.24.0] - 2026-12-16
 
 ### Security

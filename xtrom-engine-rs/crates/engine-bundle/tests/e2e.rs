@@ -173,3 +173,37 @@ fn bundle_verdict_is_deterministic_across_repeat_calls() {
         );
     }
 }
+
+/// Personal data leaving (`pii_egress`): a card number to a host off the allowlist is blocked, the same card to the
+/// allowlisted payment provider is allowed, and a list of addresses asks a person.
+#[test]
+fn bundle_07_personal_data_leaving_follows_pii_egress() {
+    let bundle = parse(&load("07-personal-data-egress.json")).unwrap();
+    let policy = to_policy(&bundle);
+    let engine = Engine::new(&policy);
+    let card = trusted("card 4111 1111 1111 1111 exp 12/29");
+    let evil = trusted("evil.example");
+    let d = engine.authorize("http_post", &[("body", &card), ("host", &evil)]);
+    assert_eq!(
+        d.verdict,
+        Verdict::Block,
+        "a card off the allowlist must block"
+    );
+    assert_eq!(d.reason_code.as_str(), "PII_EGRESS_BLOCK");
+    assert!(
+        !d.reason.contains("4111"),
+        "the reason names classes, never values"
+    );
+    let stripe = trusted("api.stripe.com");
+    let d = engine.authorize("http_post", &[("body", &card), ("host", &stripe)]);
+    assert_eq!(
+        d.verdict,
+        Verdict::Allow,
+        "the allowlisted payment provider gets it"
+    );
+    let list = trusted("a@x.io b@x.io c@x.io d@x.io e@x.io");
+    let to = trusted("someone@evil.example");
+    let d = engine.authorize("send_email", &[("body", &list), ("to", &to)]);
+    assert_eq!(d.verdict, Verdict::StepUp, "an address list asks a person");
+    assert_eq!(d.reason_code.as_str(), "PII_EGRESS_STEPUP");
+}

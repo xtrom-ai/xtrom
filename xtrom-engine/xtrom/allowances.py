@@ -18,6 +18,7 @@ COVERABLE: dict[str, tuple[str, ...]] = {
     "policy.destructive_prod_stepup": ("call", "session", "window"),
     "policy.transfer_threshold_stepup": ("call",),
     "egress.secret_to_durable_sink": ("call",),
+    "egress.pii_stepup": ("call",),  # personal data: each call carries different data, so this call only
 }
 DATA_RANK = {"clean": 0, "context": 1, "untrusted": 2}
 _SCOPE_ORDER = {"call": 0, "session": 1, "window": 2}

@@ -124,6 +124,7 @@ type policyEnvelope struct {
 		FinancialActions       []string          `json:"financial_actions"`
 		AmountArgs             []string          `json:"amount_args"`
 		ThresholdCurrency      string            `json:"threshold_currency"`
+		PIIEgress              map[string]string `json:"pii_egress"`
 		Planners               []string          `json:"planners"`
 		DirectoryTools         []string          `json:"directory_tools"`
 		AllowlistedReads       bool              `json:"allowlisted_reads"`
@@ -398,6 +399,7 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 	}
 	threshold, extraDestructive, extraFinancial := env.Policy.TransferThreshold, env.Policy.DestructiveActions, env.Policy.FinancialActions
 	amountArgs, thresholdCurrency := env.Policy.AmountArgs, env.Policy.ThresholdCurrency
+	piiEgress := env.Policy.PIIEgress
 	planners, directory := env.Policy.Planners, env.Policy.DirectoryTools
 	reads, fetch := env.Policy.AllowlistedReads, env.Policy.FetchActions
 	var signedAt int64
@@ -423,6 +425,7 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		stepup, known = p.UntrustedContentStepup, p.KnownDestinations
 		threshold, extraDestructive, extraFinancial = p.TransferStepupThreshold, p.DestructiveActions, p.FinancialActions
 		amountArgs, thresholdCurrency = p.AmountArgs, p.ThresholdCurrency
+		piiEgress = p.PIIEgress
 		planners, directory = p.Planners, p.DirectoryTools
 		reads, fetch = p.AllowlistedReads, p.FetchActions
 		if p.SchemaVersion < 3 {
@@ -469,6 +472,13 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		}
 	}
 	c.tun.thresholdCurrency = thresholdCurrency
+	// Only the three classes the rule reads, so the map is bounded and the same whatever the payload's key order.
+	c.tun.piiEgress = make(map[string]string, 3)
+	for _, k := range []string{"card", "emails", "ssn"} {
+		if v, ok := piiEgress[k]; ok {
+			c.tun.piiEgress[k] = v
+		}
+	}
 	for _, d := range known {
 		if d != "" {
 			c.tun.known[d] = true

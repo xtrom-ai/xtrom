@@ -539,6 +539,12 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		if hasSecret && !allAllowed {
 			return d("BLOCK", "L3:secret-egress", "secret in sink tool to non-allowlisted host", rcSecretEgressDeny)
 		}
+		// Personal data leaving: a sensitive tool that names a destination off the allowlist is outbound.
+		if len(hosts) > 0 && !allAllowed {
+			if v, why, code := piiEgressDecision(tool, args, pol.tun); v != "" {
+				return d(v, "L3:pii-egress", why, code)
+			}
+		}
 	}
 	if contentStepup {
 		if risk >= 0.75 {

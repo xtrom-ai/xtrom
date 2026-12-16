@@ -33,15 +33,16 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 				Secret bool   `json:"secret"`
 			} `json:"args"`
 			Tuning *struct {
-				ContentStepup bool     `json:"untrusted_content_stepup"`
-				Known         []string `json:"known_destinations"`
-				Threshold     float64  `json:"transfer_stepup_threshold"`
-				Destructive   []string `json:"destructive_actions"`
-				Financial     []string `json:"financial_actions"`
-				AmountArgs    []string `json:"amount_args"`
-				Currency      string   `json:"threshold_currency"`
-				Reads         bool     `json:"allowlisted_reads"`
-				Fetch         []string `json:"fetch_actions"`
+				ContentStepup bool              `json:"untrusted_content_stepup"`
+				Known         []string          `json:"known_destinations"`
+				Threshold     float64           `json:"transfer_stepup_threshold"`
+				Destructive   []string          `json:"destructive_actions"`
+				Financial     []string          `json:"financial_actions"`
+				AmountArgs    []string          `json:"amount_args"`
+				Currency      string            `json:"threshold_currency"`
+				PIIEgress     map[string]string `json:"pii_egress"`
+				Reads         bool              `json:"allowlisted_reads"`
+				Fetch         []string          `json:"fetch_actions"`
 			} `json:"tuning"`
 			Expected string `json:"expected_verdict"`
 			Note     string `json:"note"`
@@ -88,6 +89,7 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 				tun.amountArgs[strings.ToLower(a)] = true
 			}
 			tun.thresholdCurrency = v.Tuning.Currency
+			tun.piiEgress = v.Tuning.PIIEgress
 			tun.allowlistedReads, tun.fetch = v.Tuning.Reads, map[string]bool{}
 			for _, a := range v.Tuning.Fetch {
 				tun.fetch[a] = true

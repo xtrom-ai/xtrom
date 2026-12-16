@@ -14,3 +14,6 @@ workspace = true
 engine-taint = { path = "../engine-taint" }
 
 [dev-dependencies]
+# Tests only: the regex detector the hand-written personal-data matchers are checked against. Never a runtime
+# dependency of the decision crate.
+engine-inspect = { path = "../engine-inspect" }
