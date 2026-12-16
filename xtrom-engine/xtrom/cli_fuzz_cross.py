@@ -118,6 +118,9 @@ ARG_VALS = [
     "a@x.io b@x.io c@x.io d@x.io",
 ]
 
+# The personal-data values above, for the trusted body a tuned case carries.
+PII_VALS = ARG_VALS[-6:]
+
 # Random pii_egress settings for the tuned cases, same list and order as engine-fuzz::PII_TUNINGS.
 PII_TUNINGS = [
     {"card": "block", "ssn": "block", "emails": "step_up"},
@@ -155,6 +158,10 @@ def generate(rng: Lcg) -> dict:
     # A quarter of cases set personal-data handling, so the Go gateway is fuzzed against the reference on it too.
     if rng.next_u32() % 4 == 0:
         case["tuning"] = {"pii_egress": dict(rng.choose(PII_TUNINGS))}
+        # A trusted body carrying one of the personal-data values, so the rule is reached (untrusted args are usually
+        # stopped earlier by the taint rule).
+        if "body" not in used:
+            case["args"].append({"k": "body", "v": rng.choose(PII_VALS), "trust": "TRUSTED", "secret": False})
     return case
 
 

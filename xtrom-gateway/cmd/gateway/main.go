@@ -218,6 +218,8 @@ const (
 	rcIFCUntrustedToSink    = "ifc.untrusted_to_sink"
 	rcSecretEgressDeny      = "egress.secret_non_allowlisted"
 	rcSecretToSinkStepup    = "egress.secret_to_durable_sink"
+	rcPIIEgressBlock        = "egress.pii_block"
+	rcPIIEgressStepup       = "egress.pii_stepup"
 	rcDestructiveStepup     = "policy.destructive_prod_stepup"
 	rcTransferThresholdStep = "policy.transfer_threshold_stepup"
 	rcRiskHighBlock         = "risk.high_block"
@@ -248,6 +250,10 @@ type tuning struct {
 	amountArgs map[string]bool
 	// thresholdCurrency: the threshold's ISO 4217 currency; set, an amount marked in another currency asks a person.
 	thresholdCurrency string
+	// piiEgress: what an outbound call to a destination off the allowlist does when its arguments carry a class of
+	// personal data, {card|ssn|emails: allow|step_up|block}. Absent → allow; any other value blocks (fail closed).
+	// Parity: core.Policy.pii_egress.
+	piiEgress map[string]string
 	// directory: read tools that list the organisation's own users, channels or accounts; a plan may choose a
 	// destination from their results (docs/design/GATEWAY-PLANS.md).
 	directory map[string]bool
@@ -499,6 +505,54 @@ func egressHosts(args map[string]Arg) []string {
 // secretEgressAllowed: may a secret leave on this call? Canonical egress actions use egressAllowed; any
 // other sink is egress only because it names destinations, so each of those must be allowlisted.
 // Mirrors core._secret_egress_allowed.
+// piiEgressActions in increasing strictness (core.PII_EGRESS_ACTIONS).
+var piiEgressActions = []string{"allow", "step_up", "block"}
+
+// piiEgressVerdict: the strictest action the policy sets for the classes present (core.pii_egress_verdict). A class
+// with no entry allows; an entry that isn't a known action blocks.
+func piiEgressVerdict(m map[string]string, classes []string) string {
+	worst := 0
+	for _, c := range classes {
+		raw, ok := m[c]
+		if !ok {
+			continue
+		}
+		i := 2
+		for j, a := range piiEgressActions {
+			if a == raw {
+				i = j
+			}
+		}
+		if i > worst {
+			worst = i
+		}
+	}
+	return piiEgressActions[worst]
+}
+
+// piiEgressDecision: the pii_egress verdict for an outbound call already known to leave the allowlist, or "" to go on.
+func piiEgressDecision(action string, args map[string]Arg, tun tuning) (verdict, why, code string) {
+	if len(tun.piiEgress) == 0 {
+		return "", "", ""
+	}
+	classes := argDataClasses(args)
+	v := piiEgressVerdict(tun.piiEgress, classes)
+	if v == "allow" {
+		return "", "", ""
+	}
+	var held []string
+	for _, c := range classes {
+		if piiEgressVerdict(tun.piiEgress, []string{c}) != "allow" {
+			held = append(held, c)
+		}
+	}
+	why = strings.Join(held, ", ") + " in '" + action + "' to a destination not on the allowlist"
+	if v == "block" {
+		return "BLOCK", why, rcPIIEgressBlock
+	}
+	return "STEP_UP", why, rcPIIEgressStepup
+}
+
 func secretEgressAllowed(action string, args map[string]Arg, allow map[string]bool) bool {
 	if egress[action] {
 		return egressAllowed(args, allow)
@@ -767,6 +821,12 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	if egress[r.Action] || (isSink && !sinks[r.Action] && len(egressHosts(r.Args)) > 0) {
 		if hasSecret && !secretEgressAllowed(r.Action, r.Args, allow) {
 			return d("BLOCK", "L3:secret-egress", "secret egress to non-allowlisted host", rcSecretEgressDeny)
+		}
+		// Personal data leaving (core: same calls and allowlist exemption as a secret; before the softer holds).
+		if len(tun.piiEgress) > 0 && !secretEgressAllowed(r.Action, r.Args, allow) {
+			if v, why, code := piiEgressDecision(r.Action, r.Args, tun); v != "" {
+				return d(v, "L3:pii-egress", why, code)
+			}
 		}
 	}
 	// A durable sink still needs approval for a secret even when every destination it names is allowlisted.

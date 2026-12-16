@@ -58,6 +58,8 @@ type bundlePayload struct {
 	// Money-rule reading (GHSA-m6mv-vw65-x5h7): extra amount argument names, and the threshold's currency.
 	AmountArgs        []string `json:"amount_args"`
 	ThresholdCurrency string   `json:"threshold_currency"`
+	// Personal data leaving to a destination off the allowlist, per class (tighten-only).
+	PIIEgress map[string]string `json:"pii_egress"`
 	// How long this bundle may be enforced after the last successful refresh while the control plane is
 	// unreachable (design/OUTAGE-RESILIENCE.md). Absent (0) → only maxStale, as before.
 	MaxOfflineSeconds int64 `json:"max_offline_seconds"`
