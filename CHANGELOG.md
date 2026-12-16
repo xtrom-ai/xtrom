@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-16
+
 ### Added
 
 - **Personal data leaving can be held or blocked by policy** (`xtrom-engine` 0.4.7, `xtrom-sdk` and `xtrom` 0.6.2,
