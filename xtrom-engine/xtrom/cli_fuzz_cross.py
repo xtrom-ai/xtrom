@@ -81,7 +81,7 @@ ACTIONS = [
     "remember",  # memory-write tool, LOW: a secret written to memory still needs approval
 ]
 
-ARG_KEYS = ["path", "amount", "url", "memo", "host", "body", "to", "payload"]
+ARG_KEYS = ["path", "amount", "url", "memo", "host", "body", "to", "payload", "fee_amount"]
 
 ARG_VALS = [
     "./README.md",
@@ -98,6 +98,16 @@ ARG_VALS = [
     "ftp://api.trusted.example/x",  # non-http scheme → raw → NOT allowlisted → secret egress BLOCK (was FAIL-OPEN)
     "a@b@api.trusted.example",  # multi-@: last-@ host resolves to allowlisted (http:// prefix absent → raw, see note)
     "user@api.trusted.example",  # userinfo host (no scheme → raw)
+    # Money amounts (GHSA-m6mv-vw65-x5h7), same list and order as engine-fuzz::ARG_VALS:
+    "1,000,000",
+    "$50,000",
+    "USD 9,999.50",
+    "9999 EUR",
+    "NaN",
+    "-50000",
+    "1e6",
+    "10.500",
+    "€1,234.56",
 ]
 
 # Trust corpus: explicit TRUSTED/UNTRUSTED plus "" (unlabeled) to exercise fail-closed labeling.
@@ -149,6 +159,9 @@ def case_to_json(case: dict) -> str:
         for k in (
             "transfer_stepup_threshold",
             "destructive_actions",  # design/POLICY-THRESHOLDS.md
+            "financial_actions",
+            "amount_args",
+            "threshold_currency",
             "allowlisted_reads",
             "fetch_actions",
         ):  # known-site reads (GATEWAY-PLANS.md)

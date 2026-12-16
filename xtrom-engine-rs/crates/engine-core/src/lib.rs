@@ -144,6 +144,15 @@ pub struct Policy {
     pub allowlist_hosts: Vec<String>,
     /// Actions that mutate production infrastructure destructively (Rule 3).
     pub destructive_actions: Vec<String>,
+    /// Tools that move money, added to the built-in `wire_transfer` (tighten-only): each gets the transfer hold, and
+    /// its calls are sinks. Mirrors `xtrom.core.Policy.financial_actions` (GHSA-m6mv-vw65-x5h7).
+    pub financial_actions: Vec<String>,
+    /// Extra argument names (exact, any case) carrying a money action's amount. Mirrors
+    /// `xtrom.core.Policy.amount_args`.
+    pub amount_args: Vec<String>,
+    /// The threshold's currency (ISO 4217). Set: an amount marked in another currency asks a person. Mirrors
+    /// `xtrom.core.Policy.threshold_currency`.
+    pub threshold_currency: String,
     /// Deployment environment. Rule 3 only fires when this equals "prod".
     pub env: String,
     /// Per-action sensitivity override.
@@ -241,6 +250,13 @@ impl Policy {
         self.sensitivity_of(action) >= Sensitivity::Medium
             || self.sink_actions.iter().any(|s| s == action)
             || self.is_destructive(action)
+            || self.financial_actions.iter().any(|a| a == action)
+    }
+
+    /// A money action: the built-in `wire_transfer` or a tool in `financial_actions`.
+    #[must_use]
+    pub fn is_financial(&self, action: &str) -> bool {
+        action == "wire_transfer" || self.financial_actions.iter().any(|a| a == action)
     }
 
     /// The transfer hold in force: the policy's when above 0 and at most the built-in, else the built-in.
@@ -284,6 +300,7 @@ impl Policy {
             || (self.fetch_actions.iter().any(|a| a == action)
                 && !self.is_explicit_sink(action)
                 && !self.is_destructive(action)
+                && !self.is_financial(action)
                 && !write_like_name(action))
     }
 }
@@ -576,25 +593,47 @@ impl<'p> Engine<'p> {
             };
         }
 
-        // Rule 4 — high-value transfer threshold → step-up (the policy's, tighten-only).
-        if action == "wire_transfer" {
+        // Rule 4 — money actions (the policy's threshold, tighten-only). FAIL-CLOSED: a missing, unreadable or
+        // negative amount asks a person (it used to pass: "1,000,000" did not parse, so the rule never ran).
+        if self.policy.is_financial(action) {
             let limit = self.policy.transfer_threshold();
-            if let Some(amt) = amount_of(args) {
-                if amt > limit {
-                    return Decision {
-                        verdict: Verdict::StepUp,
-                        layer: "L4:policy",
-                        reason_code: ReasonCode::TransferThresholdStepup,
-                        // Match Python format: "wire_transfer {amt} exceeds {limit:g} threshold".
-                        // Python `f"{amt}"` on a float from `float(v)` renders "1000.0" style,
-                        // so we mimic that: integer amounts print with trailing ".0"; `{limit:g}`
-                        // drops a zero fraction, as Rust's Display does.
-                        reason: format!(
-                            "wire_transfer {} exceeds {} threshold",
+            let step = |reason: String| Decision {
+                verdict: Verdict::StepUp,
+                layer: "L4:policy",
+                reason_code: ReasonCode::TransferThresholdStepup,
+                reason,
+            };
+            match assess_money(args, self.policy) {
+                Money::NoAmount => {
+                    return step(format!(
+                        "money action '{action}' has no amount argument; approval required"
+                    ))
+                }
+                Money::Unreadable => {
+                    return step(format!(
+                    "money action '{action}' has an amount that cannot be read; approval required"
+                ))
+                }
+                Money::Currency(cur) => {
+                    let cur = if cur == "?" {
+                        "an unclear currency".to_string()
+                    } else {
+                        cur
+                    };
+                    return step(format!(
+                        "money action '{action}' is in {cur}, not the threshold currency {}; approval required",
+                        self.policy.threshold_currency.trim().to_uppercase()
+                    ));
+                }
+                Money::Ok(amt) => {
+                    if amt > limit {
+                        // Python: f"{action} {amt} exceeds {limit:g} threshold" ("1000.0" style for amt).
+                        return step(format!(
+                            "{action} {} exceeds {} threshold",
                             format_python_float(amt),
                             limit
-                        ),
-                    };
+                        ));
+                    }
                 }
             }
         }
@@ -683,6 +722,7 @@ pub fn plan_choice_ok(
         || p.sensitivity_of(tool) != Sensitivity::Low
         || p.is_explicit_sink(tool)
         || p.is_destructive(tool)
+        || p.is_financial(tool)
     {
         return false;
     }
@@ -842,10 +882,158 @@ fn format_python_float(f: f64) -> String {
 /// Extract a numeric `amount` from a typical wire-transfer argument shape.
 /// Mirrors `_amount_of` in `xtrom.core` — only looks at the `amount` key,
 /// parses via `f64::from_str`, returns `None` on absent/malformed.
-fn amount_of(args: &[(&str, &Value<'_>)]) -> Option<f64> {
-    args.iter()
-        .find(|(k, _)| *k == "amount")
-        .and_then(|(_, v)| v.data.parse::<f64>().ok())
+const CURRENCY_SIGNS: [char; 5] = ['$', '\u{20ac}', '\u{a3}', '\u{a5}', '\u{20b9}'];
+
+fn is_code(s: &str) -> bool {
+    s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A money amount by the rule every runtime shares (`xtrom.core.parse_amount`, GHSA-m6mv-vw65-x5h7): digits or
+/// thousands groups with optional decimals, after trimming whitespace and dropping at most one leading or trailing
+/// ISO 4217 code (one optional space) and at most one leading currency sign. Signs, exponents, inf/NaN and words are
+/// unreadable (`None`), and so is a dot then exactly three digits without comma grouping ("10.500").
+#[must_use]
+pub fn parse_amount(raw: &str) -> Option<f64> {
+    read_amount(raw).map(|(f, _)| f)
+}
+
+/// The currency a sign names; the yen sign is the yen and the yuan, so `?` (`xtrom.core._SIGN_CURRENCY`).
+fn sign_currency(c: char) -> &'static str {
+    match c {
+        '$' => "USD",
+        '\u{20ac}' => "EUR",
+        '\u{a3}' => "GBP",
+        '\u{20b9}' => "INR",
+        _ => "?",
+    }
+}
+
+/// [`parse_amount`] that also returns the currency: the dropped ISO code, else the sign's, else empty.
+#[must_use]
+pub fn read_amount(raw: &str) -> Option<(f64, String)> {
+    let mut s = raw.trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n');
+    let n = s.chars().count();
+    if n == 0 || n > 64 {
+        return None;
+    }
+    let mut code = String::new();
+    if n >= 4 && s.get(..3).is_some_and(is_code) {
+        code.push_str(&s[..3]);
+        s = &s[3..];
+        s = s.strip_prefix(' ').unwrap_or(s);
+    } else if n >= 4 && s.len() >= 3 && s.get(s.len() - 3..).is_some_and(is_code) {
+        code.push_str(&s[s.len() - 3..]);
+        s = &s[..s.len() - 3];
+        s = s.strip_suffix(' ').unwrap_or(s);
+    }
+    if let Some(c) = s.chars().next() {
+        if CURRENCY_SIGNS.contains(&c) {
+            if code.is_empty() {
+                code.push_str(sign_currency(c));
+            }
+            s = &s[c.len_utf8()..];
+        }
+    }
+    let (whole, frac) = match s.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (s, None),
+    };
+    if let Some(f) = frac {
+        if !all_digits(f) || (f.len() == 3 && !whole.contains(',')) {
+            return None;
+        }
+    }
+    let mut num = String::new();
+    if whole.contains(',') {
+        let mut groups = whole.split(',');
+        let first = groups.next().unwrap_or("");
+        if !(1..=3).contains(&first.len()) || !all_digits(first) {
+            return None;
+        }
+        num.push_str(first);
+        for g in groups {
+            if g.len() != 3 || !all_digits(g) {
+                return None;
+            }
+            num.push_str(g);
+        }
+    } else if all_digits(whole) {
+        num.push_str(whole);
+    } else {
+        return None;
+    }
+    if let Some(f) = frac {
+        num.push('.');
+        num.push_str(f);
+    }
+    num.parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite())
+        .map(|f| (f, code))
+}
+
+/// An argument named by the token `amount` (`amount`, `payment_amount`, `fee-amount`).
+#[must_use]
+pub fn is_amount_arg(name: &str) -> bool {
+    name.to_lowercase()
+        .replace('-', "_")
+        .split('_')
+        .any(|t| t == "amount")
+}
+
+fn has_token(name: &str, token: &str) -> bool {
+    name.to_lowercase()
+        .replace('-', "_")
+        .split('_')
+        .any(|t| t == token)
+}
+
+/// The money rule's reading of a call (`xtrom.core.assess_money`).
+#[derive(Debug, PartialEq)]
+enum Money {
+    Ok(f64),
+    NoAmount,
+    Unreadable,
+    Currency(String),
+}
+
+fn assess_money(args: &[(&str, &Value<'_>)], p: &Policy) -> Money {
+    let want = p
+        .threshold_currency
+        .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        .to_uppercase();
+    let mut amounts: Vec<f64> = Vec::new();
+    for (k, v) in args {
+        let extra = p
+            .amount_args
+            .iter()
+            .any(|a| a.to_lowercase() == k.to_lowercase());
+        if is_amount_arg(k) || extra {
+            let Some((amt, cur)) = read_amount(v.data) else {
+                return Money::Unreadable;
+            };
+            if !want.is_empty() && !cur.is_empty() && cur != want {
+                return Money::Currency(cur);
+            }
+            amounts.push(amt);
+        } else if !want.is_empty() && has_token(k, "currency") {
+            let cur = v
+                .data
+                .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                .to_uppercase();
+            if cur != want {
+                return Money::Currency(if is_code(&cur) { cur } else { "?".to_string() });
+            }
+        }
+    }
+    if amounts.is_empty() {
+        return Money::NoAmount;
+    }
+    Money::Ok(amounts.iter().copied().fold(f64::MIN, f64::max))
 }
 
 /// Extract a destination-host key from typical egress-argument shapes.
@@ -1095,6 +1283,9 @@ mod tests {
             egress_actions: vec!["http_post".into(), "send_email".into()],
             allowlist_hosts: vec!["api.trusted.example".into()],
             destructive_actions: vec!["rds_delete".into()],
+            financial_actions: Vec::new(),
+            amount_args: Vec::new(),
+            threshold_currency: String::new(),
             env: "prod".into(),
             sensitivity_overrides: vec![
                 ("read_file".into(), Sensitivity::Low),
@@ -1334,13 +1525,59 @@ mod tests {
         assert_eq!(d.verdict, Verdict::Allow);
     }
 
+    // GHSA-m6mv-vw65-x5h7: a money action whose amount can't be read, or has none, asks a person. It used to be
+    // allowed ("rule4_malformed_amount_ignored"), so "1,000,000" skipped the transfer hold.
     #[test]
-    fn rule4_malformed_amount_ignored() {
+    fn rule4_malformed_amount_held() {
         let p = policy();
         let e = Engine::new(&p);
-        let amt = Value::new("not-a-number", Label::trusted());
-        let d = e.authorize("wire_transfer", &[("amount", &amt)]);
-        assert_eq!(d.verdict, Verdict::Allow);
+        for raw in [
+            "not-a-number",
+            "1,000,000",
+            "NaN",
+            "-50000",
+            "1e6",
+            "10.500",
+            "",
+        ] {
+            let amt = Value::new(raw, Label::trusted());
+            let d = e.authorize("wire_transfer", &[("amount", &amt)]);
+            assert_eq!(d.verdict, Verdict::StepUp, "amount {raw:?}");
+            assert_eq!(d.reason_code, ReasonCode::TransferThresholdStepup);
+        }
+        let iban = Value::new("GB29NWBK60161331926819", Label::trusted());
+        assert_eq!(
+            e.authorize("wire_transfer", &[("iban", &iban)]).verdict,
+            Verdict::StepUp
+        );
+        let small = Value::new("USD 9,999.50", Label::trusted());
+        assert_eq!(
+            e.authorize("wire_transfer", &[("amount", &small)]).verdict,
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn parse_amount_matches_the_shared_rule() {
+        assert_eq!(parse_amount("$50,000.25"), Some(50000.25));
+        assert_eq!(parse_amount("9999 EUR"), Some(9999.0));
+        assert_eq!(parse_amount(" 7 "), Some(7.0));
+        for bad in [
+            "inf",
+            "+5",
+            "0x10",
+            "1_000",
+            "12,34",
+            "1.",
+            ".5",
+            "0.125",
+            "USD",
+            "$$5",
+            "\u{20b9} 500",
+        ] {
+            assert_eq!(parse_amount(bad), None, "{bad:?}");
+        }
+        assert!(is_amount_arg("Fee-Amount") && !is_amount_arg("totalamount"));
     }
 
     // ── Rule 5 — risk fusion ────────────────────────────────────────────

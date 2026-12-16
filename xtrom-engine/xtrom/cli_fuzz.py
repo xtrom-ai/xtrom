@@ -19,7 +19,8 @@ Wire format (in):
 
     `tuning` is OPTIONAL: {"untrusted_content_stepup": bool, "known_destinations": [str]} turns on
     balanced mode and known destinations for that case (design/CUSTOMER-TUNING.md), and
-    {"transfer_stepup_threshold": number, "destructive_actions": [str]} sets the tighten-only holds
+    {"transfer_stepup_threshold": number, "destructive_actions": [str], "financial_actions": [str],
+    "amount_args": [str], "threshold_currency": str} sets the money and destructive holds
     (design/POLICY-THRESHOLDS.md). Absent → strict and the built-in holds.
 
 Wire format (out):
@@ -89,6 +90,9 @@ def _fixed_policy(fail_closed: bool = True, tuning: dict | None = None) -> Polic
         known_destinations={str(d) for d in (tuning or {}).get("known_destinations") or []},
         transfer_stepup_threshold=(tuning or {}).get("transfer_stepup_threshold", TRANSFER_STEPUP_THRESHOLD),
         destructive_actions=frozenset(str(a) for a in (tuning or {}).get("destructive_actions") or []),
+        financial_actions=frozenset(str(a) for a in (tuning or {}).get("financial_actions") or []),
+        amount_args=frozenset(str(a) for a in (tuning or {}).get("amount_args") or []),
+        threshold_currency=str((tuning or {}).get("threshold_currency") or ""),
         allowlisted_reads=bool((tuning or {}).get("allowlisted_reads", False)),
         fetch_actions=frozenset(str(a) for a in (tuning or {}).get("fetch_actions") or []),
     )
@@ -101,6 +105,9 @@ def _tuning_key(case: dict) -> tuple:
         tuple(sorted(str(d) for d in t.get("known_destinations") or [])),
         t.get("transfer_stepup_threshold", TRANSFER_STEPUP_THRESHOLD),
         tuple(sorted(str(a) for a in t.get("destructive_actions") or [])),
+        tuple(sorted(str(a) for a in t.get("financial_actions") or [])),
+        tuple(sorted(str(a) for a in t.get("amount_args") or [])),
+        str(t.get("threshold_currency") or ""),
         bool(t.get("allowlisted_reads", False)),
         tuple(sorted(str(a) for a in t.get("fetch_actions") or [])),
     )

@@ -324,6 +324,14 @@ export interface Policy {
    *  to DESTRUCTIVE_ACTIONS. Neither can loosen a built-in. */
   transferStepupThreshold?: number;
   destructiveActions?: Set<string>;
+  /** Tools that move money, added to FINANCIAL_ACTIONS (tighten-only): each gets the transfer hold, and its calls
+   *  are sinks for the taint rules. Parity: core.Policy.financial_actions. */
+  financialActions?: Set<string>;
+  /** Extra argument names (exact, any case) carrying a money action's amount. Parity: core.Policy.amount_args. */
+  amountArgs?: Set<string>;
+  /** The threshold's currency (ISO 4217). Set: an amount marked in another currency asks a person. Parity:
+   *  core.Policy.threshold_currency. */
+  thresholdCurrency?: string;
   /** Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
    *  from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen. */
   directoryTools?: Set<string>;
@@ -337,7 +345,7 @@ export interface Policy {
 export function isFetch(action: string, policy?: Policy): boolean {
   if (action === "http_fetch") return true;
   return (policy?.fetchActions?.has(action) ?? false) && !SINK_ACTIONS.has(action) && !isDestructive(action, policy)
-    && !writeLikeName(action);
+    && !isFinancial(action, policy) && !writeLikeName(action);
 }
 
 /** Name tokens that make a tool a write, never a fetch. Parity: core.WRITE_VERBS. */
@@ -363,6 +371,10 @@ export function transferThreshold(policy?: Policy): number {
 
 export function isDestructive(action: string, policy?: Policy): boolean {
   return DESTRUCTIVE_ACTIONS.has(action) || (policy?.destructiveActions?.has(action) ?? false);
+}
+
+export function isFinancial(action: string, policy?: Policy): boolean {
+  return FINANCIAL_ACTIONS.has(action) || (policy?.financialActions?.has(action) ?? false);
 }
 
 export function defaultPolicy(): Policy {
@@ -407,7 +419,7 @@ export const OFF_MACHINE_ACTIONS: ReadonlySet<string> = new Set(["git_push"]);
 export function sinkClass(action: string, policy?: Policy): SinkClass {
   if (EGRESS_ACTIONS.has(action) || OFF_MACHINE_ACTIONS.has(action)) return "egress";
   if (isDestructive(action, policy)) return "destructive";
-  if (FINANCIAL_ACTIONS.has(action)) return "financial";
+  if (isFinancial(action, policy)) return "financial";
   if (CREDENTIAL_ACTIONS.has(action)) return "credential";
   if (sensitivity(action, policy) === Sensitivity.LOW && !SINK_ACTIONS.has(action)) return "read";
   return "write";
@@ -573,6 +585,84 @@ export function secretEgressAllowed(action: string, args: Record<string, unknown
   return hosts.length > 0 && hosts.every((h) => allow.has(h));
 }
 
+// Money amounts (GHSA-m6mv-vw65-x5h7): one strict rule in every runtime (core.parse_amount). A non-negative finite
+// number; or text that, after trimming whitespace, dropping at most one leading or trailing ISO 4217 code (one
+// optional space) and at most one leading currency sign, is digits or thousands groups with optional decimals.
+// A dot then exactly three digits without comma grouping ("10.500") is locale-ambiguous: not read.
+const CURRENCY_SIGNS: ReadonlySet<string> = new Set(["$", "\u20ac", "\u00a3", "\u00a5", "\u20b9"]);
+const isCode = (s: string): boolean => s.length === 3 && /^[A-Z]{3}$/.test(s);
+const isDigits = (s: string): boolean => /^[0-9]+$/.test(s);
+// The currency a sign names; ¥ is yen or yuan, so "?" (core._SIGN_CURRENCY).
+const SIGN_CURRENCY: Readonly<Record<string, string>> = { "$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?" };
+// A linear scan, not a regex: /[ \t\r\n]+$/ backtracks quadratically on a long run of inner whitespace, and the amount
+// is untrusted and trimmed before the length cap (CodeQL js/polynomial-redos).
+const isWs = (c: string): boolean => c === " " || c === "\t" || c === "\r" || c === "\n";
+const trimWs = (s: string): string => {
+  let a = 0;
+  let b = s.length;
+  while (a < b && isWs(s[a])) a++;
+  while (b > a && isWs(s[b - 1])) b--;
+  return s.slice(a, b);
+};
+/** [amount, currency] by parseAmount's rule; currency is the dropped ISO code, else the sign's currency, else "". */
+export function readAmount(raw: unknown): [number | null, string] {
+  if (typeof raw === "number") return [Number.isFinite(raw) && raw >= 0 ? raw : null, ""];
+  if (typeof raw === "bigint") {   // like a Python int: read when not negative (too large for a number: not read)
+    const n = Number(raw);
+    return [raw >= 0n && Number.isFinite(n) ? n : null, ""];
+  }
+  if (typeof raw !== "string") return [null, ""];
+  let s = trimWs(raw);
+  if (s.length === 0 || [...s].length > 64) return [null, ""];
+  let code = "";
+  if (s.length >= 4 && isCode(s.slice(0, 3))) { code = s.slice(0, 3); s = s.slice(3); if (s.startsWith(" ")) s = s.slice(1); }
+  else if (s.length >= 4 && isCode(s.slice(-3))) { code = s.slice(-3); s = s.slice(0, -3); if (s.endsWith(" ")) s = s.slice(0, -1); }
+  let sign = "";
+  const first = [...s][0];
+  if (first !== undefined && CURRENCY_SIGNS.has(first)) { sign = first; s = s.slice(first.length); }
+  const dot = s.indexOf(".");
+  let whole = dot >= 0 ? s.slice(0, dot) : s;
+  const frac = dot >= 0 ? s.slice(dot + 1) : "";
+  if (dot >= 0 && !isDigits(frac)) return [null, ""];
+  if (dot >= 0 && frac.length === 3 && !whole.includes(",")) return [null, ""];
+  if (whole.includes(",")) {
+    const groups = whole.split(",");
+    if (!(groups[0].length >= 1 && groups[0].length <= 3 && isDigits(groups[0]))
+        || !groups.slice(1).every((g) => g.length === 3 && isDigits(g))) return [null, ""];
+    whole = groups.join("");
+  } else if (!isDigits(whole)) return [null, ""];
+  return [Number(dot >= 0 ? `${whole}.${frac}` : whole), code || (SIGN_CURRENCY[sign] ?? "")];
+}
+export const parseAmount = (raw: unknown): number | null => readAmount(raw)[0];
+const nameTokens = (name: string): string[] => name.toLowerCase().replaceAll("-", "_").split("_");
+export function isAmountArg(name: string, extra?: Set<string>): boolean {
+  if (nameTokens(name).includes("amount")) return true;
+  if (!extra) return false;
+  const n = name.toLowerCase();
+  for (const e of extra) if (e.toLowerCase() === n) return true;
+  return false;
+}
+export const isCurrencyArg = (name: string): boolean => nameTokens(name).includes("currency");
+/** The money rule's reading of a call (core.assess_money). */
+export function assessMoney(args: Record<string, unknown>, policy?: Policy): ["ok" | "none" | "unreadable" | "currency", number, string] {
+  const want = trimWs(String(policy?.thresholdCurrency ?? "")).toUpperCase();
+  const amounts: number[] = [];
+  for (const k of Object.keys(args)) {
+    const raw = rawOf(args[k]);
+    if (isAmountArg(k, policy?.amountArgs)) {
+      const [amt, cur] = readAmount(raw);
+      if (amt === null) return ["unreadable", 0, ""];
+      if (want && cur && cur !== want) return ["currency", 0, cur];
+      amounts.push(amt);
+    } else if (want && isCurrencyArg(k)) {
+      const cur = typeof raw === "string" ? trimWs(raw).toUpperCase() : "";
+      if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
+    }
+  }
+  if (amounts.length === 0) return ["none", 0, ""];
+  return ["ok", Math.max(...amounts), ""];
+}
+
 // Python float() semantics: "1_000_000", "inf" and " 12 " parse; "0x10", "" and objects do not.
 const PY_FLOAT_RX = /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
 export function amountOf(args: Record<string, unknown>): number | null {
@@ -641,7 +731,8 @@ export function extractChoices(result: unknown, field: string): string[] {
 }
 
 function readOnly(policy: Policy, tool: string): boolean {
-  return sensitivity(tool, policy) === Sensitivity.LOW && !SINK_ACTIONS.has(tool) && !isDestructive(tool, policy);
+  return sensitivity(tool, policy) === Sensitivity.LOW && !SINK_ACTIONS.has(tool) && !isDestructive(tool, policy)
+    && !isFinancial(tool, policy);
 }
 
 /** A list-chosen value: from a read-only source tool's list in this session, and known or from a directory. */
@@ -957,7 +1048,8 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   ctx.planned = planned;
 
   // Rule 1 — taint/IFC: untrusted data may not parameterize a sink (anything not LOW, plus SINK_ACTIONS).
-  const isSink = sens !== Sensitivity.LOW || SINK_ACTIONS.has(action) || (policy.destructiveActions?.has(action) ?? false);
+  const isSink = sens !== Sensitivity.LOW || SINK_ACTIONS.has(action) || (policy.destructiveActions?.has(action) ?? false)
+    || (policy.financialActions?.has(action) ?? false);
   let contentStepup: string | null = null;
   // A read of a site the organisation trusts: untrusted data can only choose which allowlisted page is read.
   const knownRead = !!policy.allowlistedReads && isFetch(action, policy) && egressAllowed(args, policy.allowlistHosts);
@@ -1013,12 +1105,17 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   if (isDestructive(action, policy) && policy.env === "prod")
     return out("STEP_UP", "L4:policy", `destructive action '${action}' on prod requires approval`, ReasonCode.DESTRUCTIVE_STEPUP);
 
-  // Rule 4 — high-value transfer threshold.
-  if (action === "wire_transfer") {
-    const amt = amountOf(args);
+  // Rule 4 — money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
+  if (isFinancial(action, policy)) {
     const limit = transferThreshold(policy);
-    if (amt !== null && amt > limit)
-      return out("STEP_UP", "L4:policy", `wire_transfer ${amt} exceeds ${limit} threshold`, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
+    const [kind, amt, cur] = assessMoney(args, policy);
+    const want = trimWs(String(policy.thresholdCurrency ?? "")).toUpperCase();
+    let why: string | null = kind === "none" ? `money action '${action}' has no amount argument; approval required`
+      : kind === "unreadable" ? `money action '${action}' has an amount that cannot be read; approval required`
+      : kind === "currency" ? `money action '${action}' is in ${cur !== "?" ? cur : "an unclear currency"}, not the threshold currency ${want}; approval required`
+      : null;
+    if (why === null && amt > limit) why = `${action} ${amt} exceeds ${limit} threshold`;
+    if (why !== null) return out("STEP_UP", "L4:policy", why, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
   }
 
   // Rule 5 — probabilistic fusion only escalates the otherwise-ALLOW path.

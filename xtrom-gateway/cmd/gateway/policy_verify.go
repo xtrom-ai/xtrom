@@ -53,6 +53,11 @@ type bundlePayload struct {
 	// Tighten-only approval thresholds (design/POLICY-THRESHOLDS.md). Absent → the built-in holds.
 	TransferStepupThreshold float64  `json:"transfer_stepup_threshold"`
 	DestructiveActions      []string `json:"destructive_actions"`
+	// Tools that move money, added to the built-in set (tighten-only; GHSA-m6mv-vw65-x5h7).
+	FinancialActions []string `json:"financial_actions"`
+	// Money-rule reading (GHSA-m6mv-vw65-x5h7): extra amount argument names, and the threshold's currency.
+	AmountArgs        []string `json:"amount_args"`
+	ThresholdCurrency string   `json:"threshold_currency"`
 	// How long this bundle may be enforced after the last successful refresh while the control plane is
 	// unreachable (design/OUTAGE-RESILIENCE.md). Absent (0) → only maxStale, as before.
 	MaxOfflineSeconds int64 `json:"max_offline_seconds"`

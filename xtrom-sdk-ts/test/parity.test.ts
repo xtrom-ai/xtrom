@@ -26,7 +26,7 @@ function toArgs(args: WireArg[]): Record<string, unknown> {
 }
 
 type Tuning = { untrusted_content_stepup?: boolean; known_destinations?: string[];
-  transfer_stepup_threshold?: number; destructive_actions?: string[];
+  transfer_stepup_threshold?: number; destructive_actions?: string[]; financial_actions?: string[]; amount_args?: string[]; threshold_currency?: string;
   allowlisted_reads?: boolean; fetch_actions?: string[] };
 
 function fixedPolicy(failClosed: boolean, tuning?: Tuning): Policy {
@@ -38,6 +38,9 @@ function fixedPolicy(failClosed: boolean, tuning?: Tuning): Policy {
     knownDestinations: new Set(tuning?.known_destinations ?? []),
     transferStepupThreshold: tuning?.transfer_stepup_threshold,
     destructiveActions: new Set(tuning?.destructive_actions ?? []),
+    financialActions: new Set(tuning?.financial_actions ?? []),
+    amountArgs: new Set(tuning?.amount_args ?? []),
+    thresholdCurrency: tuning?.threshold_currency,
     allowlistedReads: !!tuning?.allowlisted_reads,
     fetchActions: new Set(tuning?.fetch_actions ?? []),
   };

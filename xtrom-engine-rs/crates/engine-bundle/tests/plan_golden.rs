@@ -107,6 +107,9 @@ fn policy(g: &GPolicy) -> Policy {
             "rds_delete",
             "terraform_apply",
         ]),
+        financial_actions: Vec::new(),
+        amount_args: Vec::new(),
+        threshold_currency: String::new(),
         env: g.env.clone(),
         sensitivity_overrides: [
             ("read_file".to_owned(), Sensitivity::Low),

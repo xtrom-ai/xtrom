@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // Wire-level DoS caps for the data-plane. All overridable via env, never
@@ -239,6 +241,13 @@ type tuning struct {
 	// tools added to the built-in destructive set.
 	transferThreshold float64
 	destructive       map[string]bool
+	// financial: tools that move money, added to the built-in financialActions (tighten-only). Each gets the
+	// transfer hold, and its calls are sinks for the taint rules. Parity: core.Policy.financial_actions.
+	financial map[string]bool
+	// amountArgs: extra argument names (lower-cased, exact) carrying a money action's amount.
+	amountArgs map[string]bool
+	// thresholdCurrency: the threshold's ISO 4217 currency; set, an amount marked in another currency asks a person.
+	thresholdCurrency string
 	// directory: read tools that list the organisation's own users, channels or accounts; a plan may choose a
 	// destination from their results (docs/design/GATEWAY-PLANS.md).
 	directory map[string]bool
@@ -254,7 +263,15 @@ func (t tuning) isFetch(action string) bool {
 	if action == "http_fetch" {
 		return true
 	}
-	return t.fetch[action] && !sinks[action] && !destructive[action] && !t.destructive[action] && !writeLikeName(action)
+	return t.fetch[action] && !sinks[action] && !destructive[action] && !t.destructive[action] && !t.isFinancial(action) &&
+		!writeLikeName(action)
+}
+
+// financialActions: built-in money tools (core.FINANCIAL_ACTIONS).
+var financialActions = map[string]bool{"wire_transfer": true}
+
+func (t tuning) isFinancial(action string) bool {
+	return financialActions[action] || t.financial[action]
 }
 
 // writeVerbs: name tokens that make a tool a write, never a fetch. Keep in sync with the control plane's
@@ -514,6 +531,161 @@ func egressAllowed(args map[string]Arg, allow map[string]bool) bool {
 	return true
 }
 
+// parseAmount reads a money amount by the one rule every runtime shares (core.parse_amount, GHSA-m6mv-vw65-x5h7):
+// digits or thousands groups with optional decimals, after trimming whitespace and dropping at most one leading or
+// trailing ISO 4217 code (one optional space) and at most one leading currency sign. Signs, exponents, inf/NaN and
+// words are unreadable, and so is a dot then exactly three digits without comma grouping ("10.500", locale-ambiguous).
+// signCurrency: the currency a sign names; ¥ is yen or yuan, so "?" (core._SIGN_CURRENCY).
+var signCurrency = map[rune]string{'$': "USD", '\u20ac': "EUR", '\u00a3': "GBP", '\u20b9': "INR", '\u00a5': "?"}
+
+func parseAmount(raw string) (float64, bool) {
+	f, _, ok := readAmount(raw)
+	return f, ok
+}
+
+// readAmount is parseAmount that also returns the currency: the dropped ISO code, else the sign's, else "".
+func readAmount(raw string) (float64, string, bool) {
+	s := strings.Trim(raw, " \t\r\n")
+	if s == "" || utf8.RuneCountInString(s) > 64 {
+		return 0, "", false
+	}
+	isCode := func(c string) bool {
+		if len(c) != 3 {
+			return false
+		}
+		for i := 0; i < 3; i++ {
+			if c[i] < 'A' || c[i] > 'Z' {
+				return false
+			}
+		}
+		return true
+	}
+	code := ""
+	if utf8.RuneCountInString(s) >= 4 && isCode(s[:3]) {
+		code, s = s[:3], strings.TrimPrefix(s[3:], " ")
+	} else if utf8.RuneCountInString(s) >= 4 && isCode(s[len(s)-3:]) {
+		code, s = s[len(s)-3:], strings.TrimSuffix(s[:len(s)-3], " ")
+	}
+	sign := ""
+	if r, n := utf8.DecodeRuneInString(s); r == '$' || r == '\u20ac' || r == '\u00a3' || r == '\u00a5' || r == '\u20b9' {
+		sign, s = signCurrency[r], s[n:]
+	}
+	digits := func(x string) bool {
+		if x == "" {
+			return false
+		}
+		for i := 0; i < len(x); i++ {
+			if x[i] < '0' || x[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	whole, frac, hasDot := strings.Cut(s, ".")
+	if hasDot && !digits(frac) {
+		return 0, "", false
+	}
+	if hasDot && len(frac) == 3 && !strings.Contains(whole, ",") {
+		return 0, "", false
+	}
+	if strings.Contains(whole, ",") {
+		groups := strings.Split(whole, ",")
+		if len(groups[0]) < 1 || len(groups[0]) > 3 || !digits(groups[0]) {
+			return 0, "", false
+		}
+		for _, g := range groups[1:] {
+			if len(g) != 3 || !digits(g) {
+				return 0, "", false
+			}
+		}
+		whole = strings.Join(groups, "")
+	} else if !digits(whole) {
+		return 0, "", false
+	}
+	num := whole
+	if hasDot {
+		num += "." + frac
+	}
+	f, err := strconv.ParseFloat(num, 64)
+	if err != nil || math.IsInf(f, 0) {
+		return 0, "", false
+	}
+	if code != "" {
+		return f, code, true
+	}
+	return f, sign, true
+}
+
+// isAmountArg: an argument named by the token "amount" ("amount", "payment_amount", "fee-amount").
+func hasToken(name, token string) bool {
+	for _, t := range strings.Split(strings.ReplaceAll(strings.ToLower(name), "-", "_"), "_") {
+		if t == token {
+			return true
+		}
+	}
+	return false
+}
+
+func isAmountArg(name string) bool { return hasToken(name, "amount") }
+
+func trimWs(s string) string { return strings.Trim(s, " \t\r\n") }
+
+// assessMoney is the money rule's reading of a call (core.assess_money): "ok" with the largest amount, or "none"
+// (no amount argument), "unreadable", or "currency" (another currency than thresholdCurrency, when set). A JSON number
+// decoded from an MCP call is read as a number (non-negative and finite), like the SDKs.
+func assessMoney(args map[string]Arg, t tuning) (string, float64, string) {
+	want := strings.ToUpper(trimWs(t.thresholdCurrency))
+	var amounts []float64
+	for k, a := range args {
+		if isAmountArg(k) || t.amountArgs[strings.ToLower(k)] {
+			var f float64
+			cur, ok := "", false
+			switch v := a.Raw.(type) {
+			case float64:
+				f, ok = v, !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+			case json.Number:
+				if x, err := v.Float64(); err == nil {
+					f, ok = x, !math.IsInf(x, 0) && x >= 0
+				}
+			case nil, string:
+				f, cur, ok = readAmount(a.Value)
+			}
+			if !ok {
+				return "unreadable", 0, ""
+			}
+			if want != "" && cur != "" && cur != want {
+				return "currency", 0, cur
+			}
+			amounts = append(amounts, f)
+		} else if want != "" && hasToken(k, "currency") {
+			cur := ""
+			if s, isStr := a.Raw.(string); isStr || a.Raw == nil {
+				if isStr {
+					cur = strings.ToUpper(trimWs(s))
+				} else {
+					cur = strings.ToUpper(trimWs(a.Value))
+				}
+			}
+			if cur != want {
+				if len(cur) != 3 || strings.Trim(cur, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+					cur = "?"
+				}
+				return "currency", 0, cur
+			}
+		}
+	}
+	if len(amounts) == 0 {
+		return "none", 0, ""
+	}
+	mx := amounts[0]
+	for _, a := range amounts[1:] {
+		if a > mx {
+			mx = a
+		}
+	}
+	return "ok", mx, ""
+}
+
 func amountOf(args map[string]Arg) (float64, bool) {
 	if a, ok := args["amount"]; ok {
 		if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil {
@@ -555,7 +727,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// Structural sink default: an action is a sink UNLESS it is explicitly LOW /
 	// read-only. sens>=MEDIUM(1) OR explicit sink set gates on untrusted data. Mirrors
 	// the Python `is_sink = (sens is not LOW) or (action in SINK_ACTIONS)`.
-	isSink := sensWith(r.Action, sensOv) >= 1 || sinks[r.Action] || tun.destructive[r.Action]
+	isSink := sensWith(r.Action, sensOv) >= 1 || sinks[r.Action] || tun.destructive[r.Action] || tun.financial[r.Action]
 	contentStepup := false
 	// A planned call's arguments are the planner's values, typed slots or list choices: untrusted labels there
 	// can't steer the tool or the destination. Secret, destructive, transfer and risk rules below still apply.
@@ -615,9 +787,28 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	if (destructive[r.Action] || tun.destructive[r.Action]) && env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
-	if r.Action == "wire_transfer" {
-		if amt, ok := amountOf(r.Args); ok && amt > tun.threshold() {
-			return d("STEP_UP", "L4:policy", fmt.Sprintf("wire_transfer exceeds %g threshold", tun.threshold()), rcTransferThresholdStep)
+	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
+	if tun.isFinancial(r.Action) {
+		kind, amt, cur := assessMoney(r.Args, tun)
+		why := ""
+		switch kind {
+		case "none":
+			why = fmt.Sprintf("money action '%s' has no amount argument; approval required", r.Action)
+		case "unreadable":
+			why = fmt.Sprintf("money action '%s' has an amount that cannot be read; approval required", r.Action)
+		case "currency":
+			if cur == "?" {
+				cur = "an unclear currency"
+			}
+			why = fmt.Sprintf("money action '%s' is in %s, not the threshold currency %s; approval required", r.Action, cur,
+				strings.ToUpper(trimWs(tun.thresholdCurrency)))
+		default:
+			if amt > tun.threshold() {
+				why = fmt.Sprintf("%s exceeds %g threshold", r.Action, tun.threshold())
+			}
+		}
+		if why != "" {
+			return d("STEP_UP", "L4:policy", why, rcTransferThresholdStep)
 		}
 	}
 	if r.Risk >= 0.75 {
@@ -640,7 +831,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 // readOnlyAction: a /v1/authorize action that may list choices for a plan (LOW, not a sink, not destructive).
 func readOnlyAction(sensOv map[string]int, tun tuning) func(string) bool {
 	return func(a string) bool {
-		return sensWith(a, sensOv) == 0 && !sinks[a] && !destructive[a] && !tun.destructive[a]
+		return sensWith(a, sensOv) == 0 && !sinks[a] && !destructive[a] && !tun.destructive[a] && !tun.isFinancial(a)
 	}
 }
 
