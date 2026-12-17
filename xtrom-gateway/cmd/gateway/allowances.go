@@ -194,13 +194,15 @@ func verifyAllowanceBundle(v policyVerifier, sb *signedBundle, tenant, agent str
 // stale (maxStale), after which no allowance applies.
 func (c *AllowanceCache) Refresh() error {
 	u := strings.TrimRight(c.cpURL, "/") + "/v1/allowance-bundle?agent=" + url.QueryEscape(c.agent)
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	// The host is the configured control plane; the agent is a validated name, query-escaped (from the LLM guard,
+	// one the operator listed). Never a caller-chosen destination.
+	req, err := http.NewRequest(http.MethodGet, u, nil) // #nosec G704 -- fixed control-plane URL; agent query-escaped
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("x-xtrom-api-version", apiVersion)
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.httpClient.Do(req) // #nosec G704 -- fixed control-plane URL; agent query-escaped
 	if err != nil {
 		return err
 	}

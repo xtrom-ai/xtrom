@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 dc() { docker compose -f compose.yaml "$@"; }
 trap 'dc logs gateway --no-color | grep -E "AUDIT|LLM guard" | tail -40 || true; dc down -v >/dev/null 2>&1 || true' EXIT
 dc up -d --build --quiet-pull
-for i in $(seq 1 90); do
+for _ in $(seq 1 90); do
   if curl -fsS http://127.0.0.1:4000/health/liveliness >/dev/null 2>&1 && curl -fsS http://127.0.0.1:8787/ >/dev/null 2>&1; then break; fi
   sleep 2
 done

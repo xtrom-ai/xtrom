@@ -432,7 +432,7 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 			// Portkey runs the after hook on a stream only once it has been delivered (status 246, the answer already
 			// sent; measured in e2e/llm-gateways), so a stream is refused here, before the model runs.
 			if in.Request.IsStreaming || in.Request.JSON.Stream {
-				log.Printf("LLM guard: refused a streamed Portkey call for %s (streaming can't be checked before delivery)", logSafe(agent))
+				log.Printf("LLM guard: refused a streamed Portkey call for %s (streaming can't be checked before delivery)", logSafe(agent)) // #nosec G706 -- agent matched guardAgentRx and the paths allowlist; logSafe escapes newlines
 				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: guardNoStreaming})
 				return
 			}

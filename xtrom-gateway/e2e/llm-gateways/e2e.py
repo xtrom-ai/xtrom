@@ -62,11 +62,14 @@ def conversation(scenario, poisoned):
 
 
 def post(url, body, headers):
+    if url not in (LITELLM, PORTKEY):  # only the two local test gateways, never a caller-chosen URL or scheme
+        raise ValueError(url)
     req = urllib.request.Request(  # noqa: S310 - fixed local test URLs
         url, data=json.dumps(body).encode(), method="POST", headers={"content-type": "application/json", **headers}
     )
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - fixed local test URLs
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - fixed local test URLs (checked above)
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
