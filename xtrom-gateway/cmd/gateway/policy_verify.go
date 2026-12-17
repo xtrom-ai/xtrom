@@ -60,6 +60,11 @@ type bundlePayload struct {
 	ThresholdCurrency string   `json:"threshold_currency"`
 	// Personal data leaving to a destination off the allowlist, per class (tighten-only).
 	PIIEgress map[string]string `json:"pii_egress"`
+	// Data protection on the way to the model (docs/design/PROMPT-DLP.md): an action per class of what a prompt
+	// carries, the customer's dictionaries, and whether user messages after the first are untrusted (RAG).
+	PromptDLP            map[string]string  `json:"prompt_dlp"`
+	DLPDictionaries      []policyDictionary `json:"dlp_dictionaries"`
+	UntrustedUserContent string             `json:"untrusted_user_content"`
 	// How long this bundle may be enforced after the last successful refresh while the control plane is
 	// unreachable (design/OUTAGE-RESILIENCE.md). Absent (0) → only maxStale, as before.
 	MaxOfflineSeconds int64 `json:"max_offline_seconds"`

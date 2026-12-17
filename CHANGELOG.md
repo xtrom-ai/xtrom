@@ -6,6 +6,22 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Data protection on the way to the model** (gateway). Before LiteLLM or Portkey sends a prompt to the model
+  provider, the LLM guard scans it for secrets, card numbers, SSNs, email addresses, phone numbers, IBANs and the
+  customer's own dictionary terms, and per class the agent's policy chooses allow, mask (a stable placeholder such as
+  `[CARD-1]` replaces each value) or block. **Secrets are blocked by default.** Values never leave the gateway:
+  decisions (`llm:prompt`, `prompt.dlp_masked` / `prompt.dlp_block`) record classes and counts. Dictionaries are
+  literal terms (any case, whole words), never patterns, bounded in size. New policy fields `prompt_dlp`,
+  `dlp_dictionaries` (schema and example `08-prompt-dlp.json`; a bundle with an invalid dictionary is refused), and
+  for a gateway without a control plane `XTROM_PROMPT_DLP`, `XTROM_DLP_DICTIONARIES`. Proven against the real LiteLLM
+  (rewritten texts) and Portkey (replacement body) in CI. Design: `docs/design/PROMPT-DLP.md`.
+- **Retrieved content as untrusted** (gateway). `untrusted_user_content` per agent: `after_first` treats every user
+  message after the first (where retrieval apps put context) as untrusted, `marked` only a message named `retrieval`
+  or text inside `<untrusted>…</untrusted>`; such content taints tool calls exactly like a tool result. Off by
+  default (`XTROM_UNTRUSTED_USER_CONTENT` without a control plane).
+
 ## [0.28.0] - 2026-12-17
 
 ### Added

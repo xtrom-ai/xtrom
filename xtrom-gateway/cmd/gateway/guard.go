@@ -154,6 +154,7 @@ type llmMessage struct {
 // liteLLMGuardInput is the Generic Guardrail API request body (the fields this guard reads).
 type liteLLMGuardInput struct {
 	InputType          string         `json:"input_type"`
+	Texts              []string       `json:"texts"`
 	CallID             string         `json:"litellm_call_id"`
 	ToolCalls          []llmToolCall  `json:"tool_calls"`
 	StructuredMessages []llmMessage   `json:"structured_messages"`
@@ -192,10 +193,39 @@ func messageTexts(raw json.RawMessage) ([]string, any) {
 	return out, v
 }
 
-// conversationEntries are the conversation's tool results, one untrusted entry each, with the flags their
-// inspection raised (steering instructions, hidden text, secrets).
-func conversationEntries(msgs []llmMessage) []logEntry {
+// untrustedMarkRx finds what an app marked as untrusted inside a user message.
+var untrustedMarkRx = regexp.MustCompile(`(?s)<untrusted>(.*?)</untrusted>`)
+
+// conversationEntries are the conversation's untrusted content, one entry each, with the flags their inspection
+// raised (steering instructions, hidden text, secrets): every tool result, and, per the agent's
+// untrusted_user_content, retrieved content in user messages (every user message after the first, or what the app
+// marked: a user message named "retrieval", or text inside <untrusted>…</untrusted>).
+func conversationEntries(msgs []llmMessage, untrustedUser string) []logEntry {
 	var out []logEntry
+	users := 0
+	for _, m := range msgs {
+		if m.Role != "user" || untrustedUser == "" {
+			continue
+		}
+		users++
+		texts, whole := messageTexts(m.Content)
+		switch {
+		case untrustedUser == "after_first" && users > 1, untrustedUser == "marked" && m.Name == "retrieval":
+		case untrustedUser == "marked":
+			var marked []string
+			for _, t := range texts {
+				for _, mm := range untrustedMarkRx.FindAllStringSubmatch(t, -1) {
+					marked = append(marked, mm[1])
+				}
+			}
+			texts, whole = marked, marked
+		default:
+			continue
+		}
+		if len(texts) > 0 {
+			out = append(out, logEntry{Origin: "llm:user-content", Texts: texts, Flags: inspectResult(whole).Flags})
+		}
+	}
 	names := map[string]string{} // tool_call id → the function the model called
 	for _, m := range msgs {
 		for _, tc := range m.ToolCalls {
@@ -224,8 +254,8 @@ func conversationEntries(msgs []llmMessage) []logEntry {
 }
 
 // recordConversation records the conversation under sess and marks the request half as seen (LiteLLM).
-func (g *llmGuard) recordConversation(sess string, msgs []llmMessage) {
-	for _, e := range conversationEntries(msgs) {
+func (g *llmGuard) recordConversation(sess string, msgs []llmMessage, untrustedUser string) {
+	for _, e := range conversationEntries(msgs, untrustedUser) {
 		g.p.recordEntry(sess, e)
 	}
 	g.p.recordEntry(sess, logEntry{Mark: guardRequestMark})
@@ -381,8 +411,23 @@ func liteLLMGuard(g *llmGuard) http.HandlerFunc {
 		}
 		sess := agent + mcpSessSep + "llm:" + in.CallID
 		if in.InputType == "request" {
-			g.recordConversation(sess, in.StructuredMessages)
-			writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "NONE"})
+			d, ok := g.d.forAgent(agent)
+			if !ok {
+				dec := g.promptDecision(agent, guardViaLiteLLM, "BLOCK", rcFailClosed, "no verified policy for this agent yet", nil, false)
+				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: guardBlockLine("(the prompt)", dec)})
+				return
+			}
+			tun := depsTuning(d)
+			g.recordConversation(sess, in.StructuredMessages, tun.untrustedUser)
+			masked, res, out := g.judgePrompt(d, agent, guardViaLiteLLM, in.Texts, tun)
+			switch out {
+			case "block":
+				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: promptBlockLine(res)})
+			case "mask":
+				writeJSON(w, http.StatusOK, liteLLMGuardIntervened{Action: "GUARDRAIL_INTERVENED", Texts: masked})
+			default:
+				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "NONE"})
+			}
 			return
 		}
 		if why := g.decideToolCalls(agent, sessionTag(sess), guardViaLiteLLM, in.ToolCalls, g.sessionTracker(sess), start); why != "" {
@@ -430,6 +475,14 @@ var portkeyRequestTypes = map[string]string{"chatComplete": "decide", "complete"
 type portkeyGuardOutput struct {
 	Verdict     bool   `json:"verdict"`
 	Explanation string `json:"explanation,omitempty"`
+	// TransformedData replaces the request Portkey sends to the model (the masked prompt).
+	TransformedData *portkeyTransformed `json:"transformedData,omitempty"`
+}
+
+type portkeyTransformed struct {
+	Request struct {
+		JSON map[string]any `json:"json"`
+	} `json:"request"`
 }
 
 // portkeyGuard serves Portkey's webhook guardrail at /v1/guard/portkey/<agent>.
@@ -475,7 +528,38 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: guardNoStreaming})
 				return
 			}
-			writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
+			// What the prompt may carry to the model (dlp.go): masked in a replacement body, or refused.
+			d, ok := g.d.forAgent(agent)
+			if !ok {
+				dec := g.promptDecision(agent, guardViaPortkey, "BLOCK", rcFailClosed, "no verified policy for this agent yet", nil, false)
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: guardBlockLine("(the prompt)", dec)})
+				return
+			}
+			if d.enforcementEnabled != nil && !d.enforcementEnabled() {
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
+				return
+			}
+			var rawReq struct {
+				Request struct {
+					JSON json.RawMessage `json:"json"`
+				} `json:"request"`
+			}
+			_ = json.Unmarshal(raw, &rawReq)
+			body, res, readable := portkeyMaskRequest(rawReq.Request.JSON, depsTuning(d).dlp)
+			if !readable {
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: "Xtrom refused the call: the request body can't be read"})
+				return
+			}
+			switch g.recordPrompt(d, agent, guardViaPortkey, res) {
+			case "block":
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: promptBlockLine(res)})
+			case "mask":
+				t := &portkeyTransformed{}
+				t.Request.JSON = body
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true, TransformedData: t})
+			default:
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
+			}
 			return
 		case "afterRequestHook":
 		default:
@@ -497,7 +581,7 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 			return
 		}
 		tr := &Tracker{allow: g.p.allow} // the whole conversation is in this one body: no state between calls
-		for _, e := range conversationEntries(in.Request.JSON.Messages) {
+		for _, e := range conversationEntries(in.Request.JSON.Messages, g.tuningFor(agent).untrustedUser) {
 			e.applyTo(tr)
 		}
 		if why := g.decideToolCalls(agent, "", guardViaPortkey, calls, tr, start); why != "" {
@@ -506,4 +590,121 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
 	})
+}
+
+// liteLLMGuardIntervened is LiteLLM's answer for a rewritten prompt: the texts, one per text received, in order.
+type liteLLMGuardIntervened struct {
+	Action string   `json:"action"` // GUARDRAIL_INTERVENED
+	Texts  []string `json:"texts"`
+}
+
+// depsTuning is the deciding agent's tuning (the strict default without a policy cache).
+func depsTuning(d authzDeps) tuning {
+	if d.tuneGet != nil {
+		return d.tuneGet()
+	}
+	return tuning{}
+}
+
+// tuningFor is agent's tuning, or the strict default when its policy isn't verified yet.
+func (g *llmGuard) tuningFor(agent string) tuning {
+	if d, ok := g.d.forAgent(agent); ok {
+		return depsTuning(d)
+	}
+	return tuning{}
+}
+
+const (
+	rcPromptDLPBlock  = "prompt.dlp_block"
+	rcPromptDLPMasked = "prompt.dlp_masked"
+)
+
+// judgePrompt scans a prompt's texts under the agent's policy and records what it found. It returns the texts to
+// send (masked when the policy masks) and what to do: "allow", "mask" or "block". The kill switch lets everything
+// through unscanned; monitor mode records the real outcome and sends the prompt unchanged.
+func (g *llmGuard) judgePrompt(d authzDeps, agent, via string, texts []string, tun tuning) ([]string, dlpResult, string) {
+	if d.enforcementEnabled != nil && !d.enforcementEnabled() {
+		return texts, dlpResult{}, "allow"
+	}
+	masked, res := dlpScan(texts, tun.dlp)
+	return masked, res, g.recordPrompt(d, agent, via, res)
+}
+
+// recordPrompt records what a scan found and returns what to do with the prompt (monitor: always "allow").
+func (g *llmGuard) recordPrompt(d authzDeps, agent, via string, res dlpResult) string {
+	if res.verdict == "allow" {
+		return "allow"
+	}
+	monitor := d.monitor != nil && d.monitor()
+	if res.verdict == "block" {
+		g.promptDecision(agent, via, "BLOCK", rcPromptDLPBlock, "the prompt carries "+strings.Join(res.blockBy, ", ")+
+			" the policy keeps from the model", res.found, monitor)
+	} else {
+		g.promptDecision(agent, via, "ALLOW", rcPromptDLPMasked, "masked before the model: "+dlpCounts(res.masked), res.found, monitor)
+	}
+	if monitor {
+		return "allow"
+	}
+	return res.verdict
+}
+
+// promptDecision records a decision about a prompt (action "llm:prompt"): classes and counts, never values.
+func (g *llmGuard) promptDecision(agent, via, verdict, code, reason string, found map[string]int, monitor bool) Decision {
+	dec := stampDecision(Decision{Tenant: g.d.tenant, Identity: agent, Action: "llm:prompt", Verdict: verdict,
+		Layer: "L3:prompt-dlp", ReasonCode: code, Reason: reason, Integration: via, PromptData: found})
+	if code == rcFailClosed {
+		dec.Layer = "L0:fail-closed"
+		failClosedTotal.Inc()
+	}
+	if monitor {
+		dec.Mode = "monitor"
+	}
+	audit(dec)
+	return dec
+}
+
+// promptBlockLine says why a prompt can't go to the model, naming classes and counts only.
+func promptBlockLine(res dlpResult) string {
+	return "Xtrom refused the prompt: it carries " + strings.Join(res.blockBy, ", ") +
+		" that the policy keeps from the model provider (" + dlpCounts(res.found) + "). Remove it, or ask an admin to mask it instead"
+}
+
+// portkeyMaskRequest scans the Portkey request's message texts (content strings and text parts) under p and returns
+// the body with them masked. ok=false when the body can't be read (the prompt is then refused, never sent unscanned).
+func portkeyMaskRequest(raw json.RawMessage, p dlpPolicy) (map[string]any, dlpResult, bool) {
+	var body map[string]any
+	if json.Unmarshal(raw, &body) != nil || body == nil {
+		return nil, dlpResult{}, false
+	}
+	msgs, _ := body["messages"].([]any)
+	type ref struct{ msg, part map[string]any }
+	var refs []ref
+	var texts []string
+	for _, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch c := mm["content"].(type) {
+		case string:
+			refs, texts = append(refs, ref{msg: mm}), append(texts, c)
+		case []any:
+			for _, part := range c {
+				if pm, ok := part.(map[string]any); ok {
+					if t, ok := pm["text"].(string); ok {
+						refs, texts = append(refs, ref{part: pm}), append(texts, t)
+					}
+				}
+			}
+		}
+	}
+	masked, res := dlpScan(texts, p)
+	for i, r := range refs {
+		if r.msg != nil {
+			r.msg["content"] = masked[i]
+		} else {
+			r.part["text"] = masked[i]
+		}
+	}
+	return body, res, true
 }

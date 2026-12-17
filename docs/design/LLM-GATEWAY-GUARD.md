@@ -35,8 +35,8 @@ holds and evidence as every other path, and no plugin code to maintain per gatew
 - **An answer runs only if every call in it may.** The guard decides the answer's calls dry first (nothing recorded,
   no approval spent). If any would still be refused, every call is recorded without spending an approval, so a
   one-time approval is never used up on a call that didn't run because its neighbour was blocked.
-- **Not here:** scanning prompts for secrets and personal data on their way to the model provider (that is the DLP
-  work, next sprint), and rewriting answers (the guard allows or blocks; it never edits a tool call).
+- **Prompts** are scanned for secrets, personal data and the customer's dictionary terms before the model runs, and
+  masked or refused per the policy (`PROMPT-DLP.md`). Answers are never edited: the guard allows or blocks a tool call.
 
 ## LiteLLM
 
@@ -152,10 +152,9 @@ they do.
 
 ## Known limits
 
-- **Content an application pastes into user or system messages** (retrieved documents, a web page, an email body)
-  is read as the user's own words: only tool results are untrusted. Retrieval sent as a tool result is covered. The
-  follow-up is a per-agent setting that treats every user message after the first, or marked parts of it, as
-  untrusted.
+- **Content an application pastes into user messages** (retrieved documents, a web page, an email body) is read as
+  the user's own words unless the agent's `untrusted_user_content` says otherwise (`after_first` or `marked`; see
+  `PROMPT-DLP.md`). System messages are always the operator's.
 - **Answers are allowed or blocked, never edited**: one blocked call blocks the whole answer. The other calls in it
   are recorded with their own verdicts (an allowed one as allowed) though none of them ran.
 - **Session-scoped approvals don't apply**: each model call is its own session here, so approve the exact call or
