@@ -695,6 +695,16 @@ func (p *MCPProxy) mcpDecision(d Decision, sess string) Decision {
 
 // tracker returns the session's taint index for adjudication WITHOUT creating one; an unknown
 // session gets a transient empty tracker (it has ingested nothing through this gateway).
+// recordEntry adds one entry to a session: the shared log when replicas share sessions, this task's tracker
+// otherwise (created on first use).
+func (p *MCPProxy) recordEntry(sess string, e logEntry) {
+	if p.shared != nil {
+		p.shared.record(sess, e)
+		return
+	}
+	e.applyTo(p.sessions.get(sess))
+}
+
 func (p *MCPProxy) tracker(id string) *Tracker {
 	if p.shared != nil { // several replicas: the session's log, every task's results included
 		return p.shared.tracker(id)
