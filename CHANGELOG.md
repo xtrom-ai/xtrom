@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-17
+
 ### Added
 
 - **Data protection on the way to the model** (gateway). Before LiteLLM or Portkey sends a prompt to the model
