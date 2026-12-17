@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-17
+
 ### Added
 
 - **Decisions record the names of a call's arguments** (`xtrom-engine` 0.4.8, `xtrom-sdk` and `xtrom` 0.6.4,
