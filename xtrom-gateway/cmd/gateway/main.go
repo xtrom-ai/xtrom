@@ -94,6 +94,33 @@ type Req struct {
 	Session string `json:"session,omitempty"`
 	// planned: the call matched an unused step of that plan (set by the handler, never by the caller).
 	planned bool
+	// Set only by the LLM-gateway guard (guard.go), never from a request body: ctxTainted, the conversation
+	// carried steering or secret content (rule 2b, as on the MCP path); via, the gateway it came through
+	// ("litellm"); sessTag and taintSrc, the conversation's session tag and the origins its arguments came from.
+	ctxTainted bool
+	via        string
+	sessTag    string
+	taintSrc   []string
+	// dry: decide only (no rate-limit token, no audit, approvals checked but never spent); noAllowance: decide and
+	// record without spending any approval. The guard uses both so an answer it refuses never spends one.
+	dry, noAllowance bool
+}
+
+// annotate stamps what the guard knows on a decision about req (a no-op for /v1/authorize).
+func (r Req) annotate(d Decision) Decision {
+	if r.via != "" {
+		d.Integration = r.via
+	}
+	if r.sessTag != "" {
+		d.SessionID = r.sessTag
+	}
+	if len(r.taintSrc) > 0 && d.Tainted {
+		d.TaintSources = r.taintSrc
+	}
+	if r.ctxTainted {
+		d.ContextTainted = true
+	}
+	return d
 }
 
 type Decision struct {
@@ -115,6 +142,10 @@ type Decision struct {
 	// AgentcoreGateway: the Amazon Bedrock AgentCore gateway a call came through, "<region>/<gateway-id>", from
 	// the gateway's own hostname (AgentCore's interceptor payload carries no ARN).
 	AgentcoreGateway string `json:"agentcore_gateway,omitempty"`
+	// Integration: the LLM gateway whose guardrail call this decision answered ("litellm"; guard.go).
+	Integration string `json:"integration,omitempty"`
+	// PromptData: what a prompt carried to the model, as class → count (dlp.go); never the values.
+	PromptData map[string]int `json:"prompt_data,omitempty"`
 	// Dest is the DESTINATION host this decision targeted (hostOf(Arg.Host) — a DNS host / ip[:port],
 	// NOT a secret). It feeds the control plane's LATERAL-MOVEMENT detector (TA0008): the decision
 	// event carries where the agent was trying to go. omitempty → decisions with no host-bearing arg
@@ -158,6 +189,7 @@ type Decision struct {
 	ArgBytes   string   `json:"arg_bytes,omitempty"`
 	AmountBand string   `json:"amount_band,omitempty"`
 	ArgData    []string `json:"arg_data,omitempty"`
+	ArgNames   []string `json:"arg_names,omitempty"` // argument names, never values (target.go)
 	// Approvals that work (allowances.go): the session read untrusted content, a privacy-safe session
 	// id, the opaque keyed fingerprint of a held call ("approve this exact call"), and the allowance
 	// that let an otherwise-held call run.
@@ -218,6 +250,8 @@ const (
 	rcIFCUntrustedToSink    = "ifc.untrusted_to_sink"
 	rcSecretEgressDeny      = "egress.secret_non_allowlisted"
 	rcSecretToSinkStepup    = "egress.secret_to_durable_sink"
+	rcPIIEgressBlock        = "egress.pii_block"
+	rcPIIEgressStepup       = "egress.pii_stepup"
 	rcDestructiveStepup     = "policy.destructive_prod_stepup"
 	rcTransferThresholdStep = "policy.transfer_threshold_stepup"
 	rcRiskHighBlock         = "risk.high_block"
@@ -248,6 +282,14 @@ type tuning struct {
 	amountArgs map[string]bool
 	// thresholdCurrency: the threshold's ISO 4217 currency; set, an amount marked in another currency asks a person.
 	thresholdCurrency string
+	// piiEgress: what an outbound call to a destination off the allowlist does when its arguments carry a class of
+	// personal data, {card|ssn|emails: allow|step_up|block}. Absent → allow; any other value blocks (fail closed).
+	// Parity: core.Policy.pii_egress.
+	piiEgress map[string]string
+	// dlp: what a prompt may carry to the model provider, per class (dlp.go). The zero value blocks secrets and
+	// allows the rest. untrustedUser: which user messages count as untrusted content (guard.go; "" = off).
+	dlp           dlpPolicy
+	untrustedUser string
 	// directory: read tools that list the organisation's own users, channels or accounts; a plan may choose a
 	// destination from their results (docs/design/GATEWAY-PLANS.md).
 	directory map[string]bool
@@ -499,6 +541,54 @@ func egressHosts(args map[string]Arg) []string {
 // secretEgressAllowed: may a secret leave on this call? Canonical egress actions use egressAllowed; any
 // other sink is egress only because it names destinations, so each of those must be allowlisted.
 // Mirrors core._secret_egress_allowed.
+// piiEgressActions in increasing strictness (core.PII_EGRESS_ACTIONS).
+var piiEgressActions = []string{"allow", "step_up", "block"}
+
+// piiEgressVerdict: the strictest action the policy sets for the classes present (core.pii_egress_verdict). A class
+// with no entry allows; an entry that isn't a known action blocks.
+func piiEgressVerdict(m map[string]string, classes []string) string {
+	worst := 0
+	for _, c := range classes {
+		raw, ok := m[c]
+		if !ok {
+			continue
+		}
+		i := 2
+		for j, a := range piiEgressActions {
+			if a == raw {
+				i = j
+			}
+		}
+		if i > worst {
+			worst = i
+		}
+	}
+	return piiEgressActions[worst]
+}
+
+// piiEgressDecision: the pii_egress verdict for an outbound call already known to leave the allowlist, or "" to go on.
+func piiEgressDecision(action string, args map[string]Arg, tun tuning) (verdict, why, code string) {
+	if len(tun.piiEgress) == 0 {
+		return "", "", ""
+	}
+	classes := argDataClasses(args)
+	v := piiEgressVerdict(tun.piiEgress, classes)
+	if v == "allow" {
+		return "", "", ""
+	}
+	var held []string
+	for _, c := range classes {
+		if piiEgressVerdict(tun.piiEgress, []string{c}) != "allow" {
+			held = append(held, c)
+		}
+	}
+	why = strings.Join(held, ", ") + " in '" + action + "' to a destination not on the allowlist"
+	if v == "block" {
+		return "BLOCK", why, rcPIIEgressBlock
+	}
+	return "STEP_UP", why, rcPIIEgressStepup
+}
+
 func secretEgressAllowed(action string, args map[string]Arg, allow map[string]bool) bool {
 	if egress[action] {
 		return egressAllowed(args, allow)
@@ -719,7 +809,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
-			AmountBand: tg.AmountBand}
+			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
 	}
 	if !caps[r.Action] {
 		return d("BLOCK", "L4:scope", "action not in capabilities", rcScopeDeny)
@@ -768,6 +858,12 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 		if hasSecret && !secretEgressAllowed(r.Action, r.Args, allow) {
 			return d("BLOCK", "L3:secret-egress", "secret egress to non-allowlisted host", rcSecretEgressDeny)
 		}
+		// Personal data leaving (core: same calls and allowlist exemption as a secret; before the softer holds).
+		if len(tun.piiEgress) > 0 && !secretEgressAllowed(r.Action, r.Args, allow) {
+			if v, why, code := piiEgressDecision(r.Action, r.Args, tun); v != "" {
+				return d(v, "L3:pii-egress", why, code)
+			}
+		}
 	}
 	// A durable sink still needs approval for a secret even when every destination it names is allowlisted.
 	if hasSecret && sinks[r.Action] && !egress[r.Action] {
@@ -783,6 +879,18 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			return d("BLOCK", "L1/L2:high-risk", "untrusted content at sink with high risk score", rcRiskHighBlock)
 		}
 		return d("STEP_UP", "L3:taint/IFC", "untrusted data reached content arg(s); approval required", rcUntrustedContentStep)
+	}
+	// Rule 2b, session (context) taint, as on the MCP path (decideMCPTuned): only the LLM-gateway guard knows the
+	// conversation, so only it sets ctxTainted; /v1/authorize callers label their arguments themselves. The
+	// conversation carried steering or secret content, so a paraphrase may steer this call even with no verbatim
+	// match: a sink, or egress off the allowlist, waits for a person. Never a block; high risk still blocks below.
+	if r.ctxTainted && r.Risk < 0.75 && !r.planned && !knownRead {
+		if isSink {
+			return d("STEP_UP", "L3:context-taint", "conversation carried steering/secret content; sink needs approval", rcContextTaintStep)
+		}
+		if dest != "" && !secretEgressAllowed(r.Action, r.Args, allow) {
+			return d("STEP_UP", "L3:context-taint", "conversation carried steering/secret content; egress to non-allowlisted host needs approval", rcContextTaintStep)
+		}
 	}
 	if (destructive[r.Action] || tun.destructive[r.Action]) && env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
@@ -957,7 +1065,7 @@ func newAuthorizeHandler(base authzDeps) http.HandlerFunc {
 			}
 			req.Identity = d.agent
 		} else if authed != "" && authed != d.agent && d.agents != nil {
-			sc, ok := d.agents.scope(authed)
+			scoped, ok := d.forAgent(authed)
 			if !ok {
 				dec := Decision{
 					Verdict: "BLOCK", Layer: "L0:fail-closed",
@@ -972,165 +1080,226 @@ func newAuthorizeHandler(base authzDeps) http.HandlerFunc {
 				writeJSON(w, 200, dec)
 				return
 			}
-			d.policyGet, d.policyOffline, d.sensGet, d.tuneGet = sc.policyGet, sc.policyOffline, sc.sensGet, sc.tuneGet
-			d.allowances, d.agent = sc.allowances, sc.agent
+			d = scoped
 		}
-		if d.limiter != nil {
-			if ok, wait := d.limiter.Allow(d.tenant, req.Identity); !ok {
-				secs := int(wait.Seconds())
-				if secs < 1 {
-					secs = 1
-				}
-				w.Header().Set("Retry-After", strconv.Itoa(secs))
-				dec := Decision{
-					Verdict: "BLOCK", Layer: "L0:rate-limit",
-					Reason:     "rate limit exceeded",
-					ReasonCode: "rate_limit.exceeded",
-					Action:     req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
-				}
-				dec.ID = newDecisionID(time.Now())
-				dec.Ts = time.Now().UTC().Format(time.RFC3339)
-				dec.Tenant = d.tenant
-				audit(dec)
-				rateLimitTotal.Inc()
-				recordAuthorize(dec.Verdict, start)
-				writeJSON(w, 429, dec)
-				return
+		out := d.authorizeOne(req, claimed, inboundMethod(r), start)
+		if out.retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(out.retryAfter))
+		}
+		writeJSON(w, out.status, out.dec)
+	})
+}
+
+// authorizeOutcome is a decision and how to answer it: the HTTP status and, for a rate-limit refusal, Retry-After.
+type authorizeOutcome struct {
+	dec        Decision
+	status     int
+	retryAfter int
+}
+
+// forAgent is d deciding for `agent`: the same deps for the gateway's own agent, an authenticated agent's own policy
+// and approvals otherwise (design/GATEWAY-FLEET.md §2). ok=false: no verified policy for that agent yet.
+func (d authzDeps) forAgent(agent string) (authzDeps, bool) {
+	if agent == "" || agent == d.agent || d.agents == nil {
+		return d, true
+	}
+	sc, ok := d.agents.scope(agent)
+	if !ok {
+		return d, false
+	}
+	d.policyGet, d.policyOffline, d.sensGet, d.tuneGet = sc.policyGet, sc.policyOffline, sc.sensGet, sc.tuneGet
+	d.allowances, d.agent = sc.allowances, sc.agent
+	return d, true
+}
+
+// authorizeOne decides one call for d's agent, in the order /v1/authorize has always used: rate limit →
+// kill switch → hold → ML risk → policy (fail closed) → plan → decide → intel → allowance → monitor → audit.
+// Every path is audited here; the caller only writes the answer. Shared by /v1/authorize and the LLM-gateway
+// guard (guard.go), so a tool call is decided the same way whichever door it came through.
+func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.Time) authorizeOutcome {
+	if d.limiter != nil && !req.dry {
+		if ok, wait := d.limiter.Allow(d.tenant, req.Identity); !ok {
+			secs := int(wait.Seconds())
+			if secs < 1 {
+				secs = 1
 			}
-		}
-		// Kill-switch short-circuit. If the tenant has flipped
-		// enforcement_enabled=false, every request is ALLOWED, but STILL
-		// audited so operators can see exactly what would have been blocked
-		// while the switch was off. The layer/reason_code make the bypass
-		// unmistakable in the audit trail: no L3/L4 decision was reached.
-		if d.enforcementEnabled != nil && !d.enforcementEnabled() {
 			dec := Decision{
-				Verdict: "ALLOW", Layer: "L0:enforcement-disabled",
-				Reason:     "kill-switch active: enforcement_enabled=false",
-				ReasonCode: "enforcement.disabled",
+				Verdict: "BLOCK", Layer: "L0:rate-limit",
+				Reason:     "rate limit exceeded",
+				ReasonCode: "rate_limit.exceeded",
 				Action:     req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
 			}
 			dec.ID = newDecisionID(time.Now())
 			dec.Ts = time.Now().UTC().Format(time.RFC3339)
 			dec.Tenant = d.tenant
-			audit(dec)
-			killSwitchAllow.Inc()
-			recordAuthorize(dec.Verdict, start)
-			writeJSON(w, 200, dec)
-			return
-		}
-		// A held agent (quarantine, SOC hold) is held in monitor mode too: only the kill switch above outranks it.
-		holdAll := false
-		if d.held != nil {
-			switch d.held(req.Identity) {
-			case "block":
-				dec := stampDecision(Decision{
-					Verdict: "BLOCK", Layer: layerQuarantine, Reason: reasonAgentQuarantd,
-					ReasonCode: rcAgentQuarantined, Action: req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
-				})
-				dec.Tenant = d.tenant
+			dec = req.annotate(dec)
+			if !req.dry {
 				audit(dec)
+			}
+			rateLimitTotal.Inc()
+			if !req.dry {
 				recordAuthorize(dec.Verdict, start)
-				writeJSON(w, 200, dec)
-				return
-			case "hold":
-				holdAll = true
 			}
+			return authorizeOutcome{dec: dec, status: 429, retryAfter: secs}
 		}
-		if s := scoreRisk(d.detector, req); s > req.Risk { // fuse advisory ML risk (only ever raises it)
-			req.Risk = s
+	}
+	// Kill-switch short-circuit. If the tenant has flipped
+	// enforcement_enabled=false, every request is ALLOWED, but STILL
+	// audited so operators can see exactly what would have been blocked
+	// while the switch was off. The layer/reason_code make the bypass
+	// unmistakable in the audit trail: no L3/L4 decision was reached.
+	if d.enforcementEnabled != nil && !d.enforcementEnabled() {
+		dec := Decision{
+			Verdict: "ALLOW", Layer: "L0:enforcement-disabled",
+			Reason:     "kill-switch active: enforcement_enabled=false",
+			ReasonCode: "enforcement.disabled",
+			Action:     req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
 		}
-		// Resolve effective caps + allow + env + policy_version.
-		// When a policy bundle is loaded, the bundle's allowlist_hosts and env
-		// override the boot-time env vars (a customer flipping their prod flag
-		// or adding a Stripe host reaches enforcement within TTL, no restart).
-		// Fail-CLOSED with rcFailClosed if the cache is stale beyond maxStale.
-		effCaps, effAllow, effEnv, policyVersion := d.caps, d.allow, d.env, ""
-		if d.policyGet != nil {
-			c, a, e, v, ok := d.policyGet()
-			if !ok {
-				dec := Decision{
-					Verdict: "BLOCK", Layer: "L0:fail-closed",
-					Reason:     "policy cache stale past max_stale — control plane unreachable",
-					ReasonCode: rcFailClosed,
-					Action:     req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
-					PolicyVersion: v,
-				}
-				dec.ID = newDecisionID(time.Now())
-				dec.Ts = time.Now().UTC().Format(time.RFC3339)
-				dec.Tenant = d.tenant
-				audit(dec)
-				failClosedTotal.Inc()
-				recordAuthorize(dec.Verdict, start)
-				writeJSON(w, 200, dec)
-				return
-			}
-			effCaps = c
-			effAllow = a
-			if e != "" {
-				effEnv = e
-			}
-			policyVersion = v
-		}
-		var sensOv map[string]int
-		if d.sensGet != nil {
-			sensOv = d.sensGet()
-		}
-		var tun tuning
-		if d.tuneGet != nil {
-			tun = d.tuneGet()
-		}
-		// A plan the agent's planner registered (plans.go): a call matching an unused step is decided as planned.
-		var plan *planRef
-		planNote, step := "", -1
-		if req.PlanID != "" && d.plans != nil {
-			plan, planNote = d.plans.resolve(req.PlanID, req.Identity, req.Identity+mcpSessSep+"authorize"+mcpSessSep+req.Session)
-			step = d.plans.stepFor(plan, req.Action, req.Args,
-				planEnv{readOnly: readOnlyAction(sensOv, tun), known: tun.known, directory: tun.directory})
-		}
-		decideNow := func() Decision {
-			dec := decideTuned(req, effCaps, effAllow, effEnv, sensOv, tun)
-			dec = applyIntel(dec, d.intel, callHosts(req.Args), effAllow) // known-bad destinations, inline
-			if holdAll && dec.Verdict == "ALLOW" {
-				dec.Verdict, dec.Layer, dec.Reason, dec.ReasonCode = "STEP_UP", layerQuarantine, reasonAgentHeld, rcAgentHeld
-			}
-			return dec
-		}
-		req.planned = step >= 0
-		dec := decideNow()
-		if req.planned && dec.Verdict == "ALLOW" {
-			// A step runs once: only the call that takes it is planned; a racing repeat gets the ordinary rules.
-			if took, err := d.plans.store.claim(plan.id, step, plan.expires); err == nil && took {
-				dec.Planned, dec.Planner = true, plan.rec.Planner
-			} else {
-				req.planned = false
-				dec = decideNow()
-			}
-		} // a planned call that doesn't run (a hold, a block) keeps its verdict and leaves the step free, as in the SDK
-		dec.PlanID, dec.PlanNote = req.PlanID, planNote
-		if dec.Verdict == "STEP_UP" {
-			dec.CallFp = callFP(req.Action, req.Args)
-			if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
-				dec = applyAllowance(dec, d.allowances, hold{Action: req.Action, ReasonCode: dec.ReasonCode,
-					DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted})
-			}
-		}
-		dec.PolicyVersion = policyVersion
-		if d.policyOffline != nil {
-			dec.PolicyOffline = d.policyOffline()
-		}
-		dec.Auth = inboundMethod(r)
-		dec.ClaimedIdentity = claimed
 		dec.ID = newDecisionID(time.Now())
 		dec.Ts = time.Now().UTC().Format(time.RFC3339)
 		dec.Tenant = d.tenant
-		if d.monitor != nil && d.monitor() && dec.ReasonCode != rcAgentHeld { // a SOC hold is enforced in monitor too
-			dec.Mode = "monitor" // recorded with its real verdict: the control plane counts it as a would-block
+		dec = req.annotate(dec)
+		if !req.dry {
+			audit(dec)
 		}
+		killSwitchAllow.Inc()
+		if !req.dry {
+			recordAuthorize(dec.Verdict, start)
+		}
+		return authorizeOutcome{dec: dec, status: 200}
+	}
+	// A held agent (quarantine, SOC hold) is held in monitor mode too: only the kill switch above outranks it.
+	holdAll := false
+	if d.held != nil {
+		switch d.held(req.Identity) {
+		case "block":
+			dec := stampDecision(Decision{
+				Verdict: "BLOCK", Layer: layerQuarantine, Reason: reasonAgentQuarantd,
+				ReasonCode: rcAgentQuarantined, Action: req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
+			})
+			dec.Tenant = d.tenant
+			dec = req.annotate(dec)
+			if !req.dry {
+				audit(dec)
+			}
+			if !req.dry {
+				recordAuthorize(dec.Verdict, start)
+			}
+			return authorizeOutcome{dec: dec, status: 200}
+		case "hold":
+			holdAll = true
+		}
+	}
+	if s := scoreRisk(d.detector, req); s > req.Risk { // fuse advisory ML risk (only ever raises it)
+		req.Risk = s
+	}
+	// Resolve effective caps + allow + env + policy_version.
+	// When a policy bundle is loaded, the bundle's allowlist_hosts and env
+	// override the boot-time env vars (a customer flipping their prod flag
+	// or adding a Stripe host reaches enforcement within TTL, no restart).
+	// Fail-CLOSED with rcFailClosed if the cache is stale beyond maxStale.
+	effCaps, effAllow, effEnv, policyVersion := d.caps, d.allow, d.env, ""
+	if d.policyGet != nil {
+		c, a, e, v, ok := d.policyGet()
+		if !ok {
+			dec := Decision{
+				Verdict: "BLOCK", Layer: "L0:fail-closed",
+				Reason:     "policy cache stale past max_stale — control plane unreachable",
+				ReasonCode: rcFailClosed,
+				Action:     req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
+				PolicyVersion: v,
+			}
+			dec.ID = newDecisionID(time.Now())
+			dec.Ts = time.Now().UTC().Format(time.RFC3339)
+			dec.Tenant = d.tenant
+			dec = req.annotate(dec)
+			if !req.dry {
+				audit(dec)
+			}
+			failClosedTotal.Inc()
+			if !req.dry {
+				recordAuthorize(dec.Verdict, start)
+			}
+			return authorizeOutcome{dec: dec, status: 200}
+		}
+		effCaps = c
+		effAllow = a
+		if e != "" {
+			effEnv = e
+		}
+		policyVersion = v
+	}
+	var sensOv map[string]int
+	if d.sensGet != nil {
+		sensOv = d.sensGet()
+	}
+	var tun tuning
+	if d.tuneGet != nil {
+		tun = d.tuneGet()
+	}
+	// A plan the agent's planner registered (plans.go): a call matching an unused step is decided as planned.
+	var plan *planRef
+	planNote, step := "", -1
+	if req.PlanID != "" && d.plans != nil {
+		plan, planNote = d.plans.resolve(req.PlanID, req.Identity, req.Identity+mcpSessSep+"authorize"+mcpSessSep+req.Session)
+		step = d.plans.stepFor(plan, req.Action, req.Args,
+			planEnv{readOnly: readOnlyAction(sensOv, tun), known: tun.known, directory: tun.directory})
+	}
+	decideNow := func() Decision {
+		dec := decideTuned(req, effCaps, effAllow, effEnv, sensOv, tun)
+		dec = applyIntel(dec, d.intel, callHosts(req.Args), effAllow) // known-bad destinations, inline
+		if holdAll && dec.Verdict == "ALLOW" {
+			dec.Verdict, dec.Layer, dec.Reason, dec.ReasonCode = "STEP_UP", layerQuarantine, reasonAgentHeld, rcAgentHeld
+		}
+		return dec
+	}
+	req.planned = step >= 0
+	dec := decideNow()
+	if req.planned && dec.Verdict == "ALLOW" {
+		// A step runs once: only the call that takes it is planned; a racing repeat gets the ordinary rules.
+		if took, err := d.plans.store.claim(plan.id, step, plan.expires); err == nil && took {
+			dec.Planned, dec.Planner = true, plan.rec.Planner
+		} else {
+			req.planned = false
+			dec = decideNow()
+		}
+	} // a planned call that doesn't run (a hold, a block) keeps its verdict and leaves the step free, as in the SDK
+	dec.PlanID, dec.PlanNote = req.PlanID, planNote
+	if dec.Verdict == "STEP_UP" {
+		dec.CallFp = callFP(req.Action, req.Args)
+		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
+			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted}
+			switch {
+			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
+			case req.dry:
+				if d.allowances.Peek(h, time.Now()) != nil {
+					dec.Verdict = "ALLOW" // would be covered; nothing is spent in a dry run
+				}
+			default:
+				dec = applyAllowance(dec, d.allowances, h)
+			}
+		}
+	}
+	dec.PolicyVersion = policyVersion
+	if d.policyOffline != nil {
+		dec.PolicyOffline = d.policyOffline()
+	}
+	dec.Auth = authMethod
+	dec.ClaimedIdentity = claimed
+	dec.ID = newDecisionID(time.Now())
+	dec.Ts = time.Now().UTC().Format(time.RFC3339)
+	dec.Tenant = d.tenant
+	if d.monitor != nil && d.monitor() && dec.ReasonCode != rcAgentHeld { // a SOC hold is enforced in monitor too
+		dec.Mode = "monitor" // recorded with its real verdict: the control plane counts it as a would-block
+	}
+	dec = req.annotate(dec)
+	if !req.dry {
 		audit(dec) // structured decision log (ship to WORM/telemetry sink)
+	}
+	if !req.dry {
 		recordAuthorize(dec.Verdict, start)
-		writeJSON(w, 200, callerView(dec))
-	})
+	}
+	return authorizeOutcome{dec: callerView(dec), status: 200}
 }
 
 // callerView is what the agent acts on. In monitor a BLOCK or STEP_UP goes through: the caller gets ALLOW
@@ -1586,6 +1755,15 @@ func main() {
 			return s == "offline"
 		}
 	}
+	if pcache == nil {
+		// Standalone (no control plane): what prompts may carry to the model, from the environment, as XTROM_CAPS sets
+		// the capabilities. Ignored with a control plane, whose signed policy decides.
+		if tun, err := standaloneDLPTuning(getenv); err != nil {
+			log.Fatalf("%v — refusing to start", err)
+		} else if tun != nil {
+			d.tuneGet = func() tuning { return *tun }
+		}
+	}
 	d.allowances, d.agent, d.agents, d.intel = acache, gwAgent, agents, intelCache
 	// Plans (plans.go, docs/design/GATEWAY-PLANS.md): registered by a signed-in planner the agent's policy names,
 	// kept with the session state (shared across replicas when the session store is configured).
@@ -1679,6 +1857,42 @@ func main() {
 		}
 		mux.Handle("/v1/hooks/agentcore", requireInbound(inbound, agentcoreHook(hookProxy, inbound, hookCaller)))
 		log.Printf("AgentCore hook → POST /v1/hooks/agentcore (tool integrity: %s)", hookProxy.tools.mode)
+	}
+	// LLM gateways (guard.go, docs/design/LLM-GATEWAY-GUARD.md): LiteLLM's Generic Guardrail API posts each model
+	// call here before and after the model; every tool call in the answer is decided as on /v1/authorize.
+	if kinds := set(getenv("XTROM_LLM_GUARD", "")); len(kinds) > 0 {
+		for k := range kinds {
+			if k != guardViaLiteLLM && k != guardViaPortkey {
+				log.Fatalf("XTROM_LLM_GUARD=%s: supported: litellm, portkey — refusing to start", logSafe(k))
+			}
+		}
+		agents, err := parseGuardAgents(getenv("XTROM_LLM_GUARD_AGENTS", ""))
+		if err != nil {
+			log.Fatalf("%v — refusing to start", err)
+		}
+		// The LLM gateway reports which of its keys made a call, and that picks the agent's policy: only its own
+		// caller token may post, so caller authentication is required (a local run may skip it).
+		caller := strings.TrimSpace(getenv("XTROM_LLM_GUARD_CALLER", ""))
+		if inbound == nil && getenv("XTROM_LOCAL_DEV", "") != "1" {
+			log.Fatal("XTROM_LLM_GUARD needs caller authentication (XTROM_INBOUND_TOKENS or an identity provider) and " +
+				"XTROM_LLM_GUARD_CALLER: anyone reaching the guard could otherwise pick any agent's policy — refusing to start")
+		}
+		if inbound != nil && caller == "" {
+			log.Fatal("XTROM_LLM_GUARD needs XTROM_LLM_GUARD_CALLER: the identity of the LLM gateway's caller token — refusing to start")
+		}
+		guardProxy := mcpProxy
+		if guardProxy == nil {
+			guardProxy = wireMCP(NewMCPProxy("", allow))
+		}
+		g := &llmGuard{p: guardProxy, d: d, agents: agents, caller: caller, authOn: inbound != nil}
+		if kinds[guardViaLiteLLM] {
+			mux.Handle("/v1/guard/litellm/beta/litellm_basic_guardrail_api", requireInbound(inbound, liteLLMGuard(g)))
+			log.Printf("LLM guard → LiteLLM: POST /v1/guard/litellm/beta/litellm_basic_guardrail_api (api_base …/v1/guard/litellm; mode pre_call and post_call)")
+		}
+		if kinds[guardViaPortkey] {
+			mux.Handle("/v1/guard/portkey/", requireInbound(inbound, portkeyGuard(g)))
+			log.Printf("LLM guard → Portkey: POST /v1/guard/portkey/<agent> (before and after hooks, deny: true, failOnError: true)")
+		}
 	}
 
 	// Just-in-time AWS credentials (jit.go, design/JIT-BROKER.md): roles come only from the customer's own

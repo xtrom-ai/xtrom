@@ -6,6 +6,99 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Data protection on the way to the model** (gateway). Before LiteLLM or Portkey sends a prompt to the model
+  provider, the LLM guard scans it for secrets, card numbers, SSNs, email addresses, phone numbers, IBANs and the
+  customer's own dictionary terms, and per class the agent's policy chooses allow, mask (a stable placeholder such as
+  `[CARD-1]` replaces each value) or block. **Secrets are blocked by default.** Values never leave the gateway:
+  decisions (`llm:prompt`, `prompt.dlp_masked` / `prompt.dlp_block`) record classes and counts. Dictionaries are
+  literal terms (any case, whole words), never patterns, bounded in size. New policy fields `prompt_dlp`,
+  `dlp_dictionaries` (schema and example `08-prompt-dlp.json`; a bundle with an invalid dictionary is refused), and
+  for a gateway without a control plane `XTROM_PROMPT_DLP`, `XTROM_DLP_DICTIONARIES`. Proven against the real LiteLLM
+  (rewritten texts) and Portkey (replacement body) in CI. Design: `docs/design/PROMPT-DLP.md`.
+  Reason wording for `prompt.dlp_block` and `prompt.dlp_masked` in the one source (`xtrom-engine` 0.4.9,
+  `@xtrom-ai/sdk` 0.8.11), so the local CLI and consoles read the same words.
+- **Retrieved content as untrusted** (gateway). `untrusted_user_content` per agent: `after_first` treats every user
+  message after the first (single-turn retrieval apps) as untrusted, `marked` only a message named `retrieval` or text
+  from the first `<untrusted>` to the last `</untrusted>` (so retrieved text can't close the region early; an unclosed
+  tag runs to the end); such content taints tool calls exactly like a tool result. Off by default
+  (`XTROM_UNTRUSTED_USER_CONTENT` without a control plane). Multi-turn chat apps should use `marked`: with
+  `after_first` the user's own follow-ups would count as untrusted.
+
+## [0.28.0] - 2026-12-17
+
+### Added
+
+- **Xtrom as the guardrail inside LiteLLM and Portkey** (gateway). With `XTROM_LLM_GUARD=litellm,portkey` the
+  gateway serves LiteLLM's Generic Guardrail API (`api_base` `https://<gateway>/v1/guard/litellm`, `mode: [pre_call,
+  post_call]`) and Portkey's webhook guardrail (`/v1/guard/portkey/<agent>`, before and after hooks with `deny: true`
+  and `failOnError: true`). Every tool call in a model's answer is decided exactly as `/v1/authorize` decides it,
+  under the caller's Xtrom agent and its signed policy, with the conversation as provenance: tool results the agent
+  read are untrusted, an argument that carries their content is blocked at a sink, and a conversation that read
+  steering or secret content asks a person before a sink or off-allowlist egress. A blocked or held call blocks the
+  answer; a hold is approvable once and the retry passes. Neither gateway can stop a streamed answer once the model
+  has produced it (measured), so guarded routes refuse streamed calls before the model runs. Only the LLM gateway's
+  own caller token may call the guard, caller authentication is required, an unmapped key or unlisted agent is
+  refused, and a response whose conversation was never seen is decided as untrusted. Decisions carry
+  `integration`. Proven against the real LiteLLM and Portkey in CI (`xtrom-gateway/e2e/llm-gateways`). Helm:
+  `llmGuard.*`. Design: `docs/design/LLM-GATEWAY-GUARD.md`.
+
+## [0.27.0] - 2026-12-17
+
+### Added
+
+- **Decisions record the names of a call's arguments** (`xtrom-engine` 0.4.8, `xtrom-sdk` and `xtrom` 0.6.4,
+  `@xtrom-ai/sdk` 0.8.10, gateway). Each decision carries `arg_names`: the sorted names of the arguments the call
+  passed, never their values. All or nothing: the list is sent only when the call has at most 32 arguments and every
+  name is identifier-shaped (a letter or underscore, then letters, digits, `_`, `.` or `-`, up to 64 characters) and
+  not data-shaped (six digits or sixteen hex characters in a row, as in a dictionary keyed by account number or
+  token). So a key that holds data is never sent, and a list that is sent is complete. A control plane can check that an amount argument it is about to name in a policy is one the tool's calls actually
+  pass, and replay can tell a call with no amount argument from one whose amount it can't see. The same in the Python
+  engine, the TypeScript SDK and both gateway decision paths, pinned by `target_golden.json`; the egress proxy, which
+  sees no arguments, records none.
+
+## [0.26.0] - 2026-12-17
+
+### Added
+
+- **SDK heartbeats say which policy the instance enforces** (`xtrom-sdk` and `xtrom` 0.6.3, `@xtrom-ai/sdk` 0.8.9).
+  An SDK's policy lives in code and usually has no version, so a control plane couldn't tell which policy an
+  instance ran, or that two instances of one agent ran different ones. Each heartbeat now carries
+  `policy_fingerprint`: `pf_` and 16 hex digits of a SHA-256 over the policy's decision settings, canonicalised so
+  the same policy always gives the same value. It's read at every beat, so a policy changed at runtime shows up.
+  Secret material (`secret_fingerprints`) and the `version` label are never part of it. Fingerprints compare between
+  instances of the same SDK.
+
+### Fixed
+
+- **Gateway decisions say which kinds of personal data a call carried** (gateway). The gateway worked out the classes
+  of personal data in a call's arguments (`card`, `ssn`, `emails`; never the values) but dropped them from the
+  decision it reported, on both the authorize/proxy and MCP paths, so gateway traffic looked as if it carried none.
+  Decisions now carry `arg_data` as the SDKs' do, which the control plane uses for approval briefs, its
+  data-exfiltration detection and policy replay.
+
+## [0.25.0] - 2026-12-16
+
+### Added
+
+- **Personal data leaving can be held or blocked by policy** (`xtrom-engine` 0.4.7, `xtrom-sdk` and `xtrom` 0.6.2,
+  `@xtrom-ai/sdk` 0.8.8, gateway). A new tighten-only policy setting, `pii_egress`, says what happens when a call
+  that sends data out carries personal data in its arguments to a destination that isn't on the allowlist:
+  `{"card": "block", "ssn": "block", "emails": "step_up"}`.
+  - `card` is a Luhn-valid card number, `ssn` a valid US Social Security number, and `emails` five or more distinct
+    email addresses. Addresses in destination arguments (`to`, `cc`, `recipients`…) are where the call goes, so
+    they don't count.
+  - It covers the same calls as secret egress: `http_post`, `send_email`, `http_fetch`, and any sensitive tool that
+    names a network destination. A destination on the allowlist, such as your payment provider, is exempt.
+  - New reason codes: `egress.pii_block` (BLOCK) and `egress.pii_stepup` (STEP_UP). The reason names the classes,
+    never the values.
+  - When several classes are present the strictest setting wins, and a value other than `allow`, `step_up` or
+    `block` blocks. It runs before the softer holds, so balanced mode never turns a block into a hold.
+  - Without the setting, nothing changes. It's in the signed bundle schema; older gateways ignore it.
+
+## [0.24.0] - 2026-12-16
+
 ### Security
 
 - **A transfer above the approval threshold is held whatever way its amount is written** (GHSA-m6mv-vw65-x5h7;

@@ -102,6 +102,9 @@ pub struct Bundle {
     pub amount_args: Vec<String>,
     #[serde(default)]
     pub threshold_currency: String,
+    // Personal data leaving to a destination off the allowlist, per class (tighten-only).
+    #[serde(default)]
+    pub pii_egress: BTreeMap<String, String>,
     // Plans (schema 3, docs/design/GATEWAY-PLANS.md): who may register plans (the gateway's concern) and the
     // read tools a plan may choose destinations from. Absent in schema 2.
     #[serde(default)]
@@ -213,6 +216,16 @@ pub fn to_policy(bundle: &Bundle) -> Policy {
     policy
         .threshold_currency
         .clone_from(&bundle.threshold_currency);
+    // Only the three classes the rule reads, in a fixed order.
+    policy.pii_egress = ["card", "emails", "ssn"]
+        .iter()
+        .filter_map(|c| {
+            bundle
+                .pii_egress
+                .get(*c)
+                .map(|v| ((*c).to_owned(), v.clone()))
+        })
+        .collect();
     policy
 }
 
@@ -255,6 +268,7 @@ fn build_policy(
         financial_actions: Vec::new(),
         amount_args: Vec::new(),
         threshold_currency: String::new(),
+        pii_egress: Vec::new(),
         env: if env.is_empty() {
             "dev".to_string()
         } else {
@@ -511,7 +525,7 @@ mod tests {
             assert_ne!(policy.env, "");
             count += 1;
         }
-        assert_eq!(count, 6, "expected 6 shipped example bundles");
+        assert_eq!(count, 8, "expected 8 shipped example bundles");
     }
 
     // ── Signed-bundle (ES256) verification ──────────────────────────────────────────────────────

@@ -70,6 +70,8 @@ export const ReasonCode = Object.freeze({
   IFC_UNTRUSTED_TO_SINK: "ifc.untrusted_to_sink",
   SECRET_EGRESS_DENY: "egress.secret_non_allowlisted",
   SECRET_TO_SINK_STEPUP: "egress.secret_to_durable_sink",
+  PII_EGRESS_BLOCK: "egress.pii_block",
+  PII_EGRESS_STEPUP: "egress.pii_stepup",
   DESTRUCTIVE_STEPUP: "policy.destructive_prod_stepup",
   TRANSFER_THRESHOLD_STEPUP: "policy.transfer_threshold_stepup",
   CONTEXT_TAINT_STEPUP: "ifc.context_tainted_stepup",
@@ -332,6 +334,10 @@ export interface Policy {
   /** The threshold's currency (ISO 4217). Set: an amount marked in another currency asks a person. Parity:
    *  core.Policy.threshold_currency. */
   thresholdCurrency?: string;
+  /** Personal data leaving (tighten-only): what an outbound call to a destination off the allowlist does when its
+   *  arguments carry a class of personal data: {card|ssn|emails: "allow"|"step_up"|"block"}. Absent → allow; any
+   *  other value blocks (fail closed). Parity: core.Policy.pii_egress. */
+  piiEgress?: Record<string, string>;
   /** Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
    *  from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen. */
   directoryTools?: Set<string>;
@@ -446,6 +452,21 @@ function taintTags(labels: Label[], limit = 8): string[] {
     }
   }
   return [...tags];
+}
+
+export const PII_EGRESS_ACTIONS = ["allow", "step_up", "block"] as const;
+/** The strictest action the policy sets for the personal-data classes present (core.pii_egress_verdict): a class
+ *  with no entry allows, an entry that isn't a known action blocks. */
+export function piiEgressVerdict(policyMap: Record<string, string> | undefined, classes: readonly string[]): string {
+  let worst = 0;
+  for (const c of classes) {
+    if (!policyMap || !Object.hasOwn(policyMap, c)) continue;
+    const raw = policyMap[c];
+    if (raw === undefined || raw === null) continue;
+    const i = (PII_EGRESS_ACTIONS as readonly string[]).indexOf(raw);
+    worst = Math.max(worst, i >= 0 ? i : 2);
+  }
+  return PII_EGRESS_ACTIONS[worst];
 }
 
 export function isDestinationArg(name: string, tokens: ReadonlySet<string> = DEFAULT_DESTINATION_ARGS): boolean {
@@ -812,6 +833,19 @@ export interface TargetSignals {
   amount_band?: string;
   /** Personal data IN the non-destination arguments, as sorted classes (card, emails, ssn); never the values. */
   arg_data?: string[];
+  /** Sorted names of the call's arguments, never their values. All or nothing: only when there are at most 32 and
+   *  every name is identifier-shaped and not data-shaped (6 digits or 16 hex characters in a row). */
+  arg_names?: string[];
+}
+const ARG_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const ARG_NAME_DATA_RE = /[0-9]{6}|[0-9A-Fa-f]{16}/;
+const MAX_ARG_NAMES = 32;
+/** The call's argument names, sorted (code-point order, as Python's sorted(); the names are ASCII), or null. */
+export function argNamesOf(args: Record<string, unknown>): string[] | null {
+  const names = Object.keys(args);
+  if (names.length === 0 || names.length > MAX_ARG_NAMES) return null;
+  if (!names.every((k) => ARG_NAME_RE.test(k) && !ARG_NAME_DATA_RE.test(k))) return null;
+  return names.sort();
 }
 const INTERNAL_SUFFIXES = [".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet"];
 const PATH_TOKENS = new Set(["path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source",
@@ -970,6 +1004,8 @@ export function targetSignals(args: Record<string, unknown>, allow: Set<string> 
     for (const k of Object.keys(args)) raw[k] = rawOf(args[k]);
     const data = argDataClasses(raw, (k) => isDestinationArg(k));
     if (data.length) out.arg_data = data;
+    const names = argNamesOf(args);
+    if (names) out.arg_names = names;
     return out;
   } catch { return {}; }
 }
@@ -1076,6 +1112,20 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
       const bad = primary !== null && !policy.allowlistHosts.has(primary)
         ? primary : egressHosts(args).find((h) => !policy.allowlistHosts.has(h)) ?? primary;
       return out("BLOCK", "L3:secret-egress", `secret in egress to non-allowlisted host '${bad || "?"}'`, ReasonCode.SECRET_EGRESS_DENY);
+    }
+    // Personal data leaving (core: same calls, same allowlist exemption as a secret; before the softer holds).
+    const pii = policy.piiEgress;
+    if (pii && Object.keys(pii).length > 0 && !secretEgressAllowed(action, args, policy.allowlistHosts)) {
+      const raw: Record<string, unknown> = {};
+      for (const k of Object.keys(args)) raw[k] = rawOf(args[k]);
+      const classes = argDataClasses(raw, (k) => isDestinationArg(k));
+      const verdict = piiEgressVerdict(pii, classes);
+      if (verdict !== "allow") {
+        const held = classes.filter((c) => piiEgressVerdict(pii, [c]) !== "allow");
+        const why = `${held.join(", ")} in '${action}' to a destination not on the allowlist`;
+        return verdict === "block" ? out("BLOCK", "L3:pii-egress", why, ReasonCode.PII_EGRESS_BLOCK)
+          : out("STEP_UP", "L3:pii-egress", why, ReasonCode.PII_EGRESS_STEPUP);
+      }
     }
   }
   // A durable sink still needs approval for a secret even when every destination it names is allowlisted.

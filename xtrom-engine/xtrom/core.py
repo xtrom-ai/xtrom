@@ -1039,6 +1039,8 @@ class ReasonCode:
     IFC_UNTRUSTED_TO_SINK = "ifc.untrusted_to_sink"
     SECRET_EGRESS_DENY = "egress.secret_non_allowlisted"  # noqa: S105 — a reason code, not a secret
     SECRET_TO_SINK_STEPUP = "egress.secret_to_durable_sink"  # noqa: S105 — a reason code, not a secret
+    PII_EGRESS_BLOCK = "egress.pii_block"  # personal data in a call sent to a destination off the allowlist
+    PII_EGRESS_STEPUP = "egress.pii_stepup"
     DESTRUCTIVE_STEPUP = "policy.destructive_prod_stepup"
     TRANSFER_THRESHOLD_STEPUP = "policy.transfer_threshold_stepup"
     CONTEXT_TAINT_STEPUP = "ifc.context_tainted_stepup"
@@ -1143,6 +1145,10 @@ class Policy:
     # The currency transfer_stepup_threshold is in (ISO 4217, e.g. "USD"). When set, an amount marked in another
     # currency (a code, a sign, or a currency argument) asks a person. Unset: amounts compare as plain numbers.
     threshold_currency: str = ""
+    # Personal data leaving (tighten-only): what happens when a call that sends data out, to a destination not on the
+    # allowlist, carries a class of personal data in its arguments: {"card"|"ssn"|"emails": "allow"|"step_up"|"block"}.
+    # Absent → allow (unchanged). Any other value blocks (fail closed). Same scope as secret egress.
+    pii_egress: dict[str, str] = field(default_factory=dict)
     # Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
     # from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen.
     directory_tools: frozenset[str] = frozenset()
@@ -1564,6 +1570,18 @@ class Engine:
                     f"secret in egress to non-allowlisted host '{bad or '?'}'",
                     ReasonCode.SECRET_EGRESS_DENY,
                 )
+            # Personal data leaving (Policy.pii_egress): the same calls and the same allowlist exemption as a secret.
+            # Only the classes are named, never the values. Placed before the softer holds so a block can't be
+            # downgraded to a hold by balanced mode or session taint.
+            if self.policy.pii_egress and not _secret_egress_allowed(action, args, self.policy.allowlist_hosts):
+                classes = arg_data_classes(args)
+                verdict = pii_egress_verdict(self.policy.pii_egress, classes)
+                if verdict != "allow":
+                    held = [c for c in classes if pii_egress_verdict(self.policy.pii_egress, [c]) != "allow"]
+                    pii_why = f"{', '.join(held)} in '{action}' to a destination not on the allowlist"
+                    if verdict == "block":
+                        return emit(action, Verdict.BLOCK, "L3:pii-egress", pii_why, ReasonCode.PII_EGRESS_BLOCK)
+                    return emit(action, Verdict.STEP_UP, "L3:pii-egress", pii_why, ReasonCode.PII_EGRESS_STEPUP)
         # A durable sink (git commit, transfer, destructive...) still needs approval for a secret even when
         # every destination it names is allowlisted: the secret is written somewhere that keeps it.
         if has_secret and action in SINK_ACTIONS and action not in EGRESS_ACTIONS:
@@ -1769,6 +1787,27 @@ def decision_signals(d: Decision) -> dict:
 #                (docs/design/POLICY-THRESHOLDS.md) without sending the amount itself.
 #   arg_data     sorted classes of personal data in the call's non-destination arguments: card (Luhn-valid number),
 #                emails (≥5 distinct addresses), ssn (valid SSN) — the result `pii` rules. Only the class is sent.
+#   arg_names    sorted names of the call's arguments (never their values), so a control plane can check a policy's
+#                amount_args against what calls actually pass, and replay knows which named arguments a call had.
+#                All or nothing: sent only when the call has at most MAX_ARG_NAMES arguments and every name is
+#                identifier-shaped (ARG_NAME_RE) and not data-shaped (ARG_NAME_DATA_RE: a run of 6 digits or 16 hex
+#                characters, as in a dict keyed by account number or token). So a list, when present, is complete.
+ARG_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+ARG_NAME_DATA_RE = re.compile(r"[0-9]{6}|[0-9A-Fa-f]{16}")
+MAX_ARG_NAMES = 32
+
+
+def arg_names_of(args: dict) -> list[str] | None:
+    """The call's argument names, sorted, or None when any name could carry data or there are too many."""
+    names = list(args)
+    if not 0 < len(names) <= MAX_ARG_NAMES:
+        return None
+    for k in names:
+        if not isinstance(k, str) or not ARG_NAME_RE.fullmatch(k) or ARG_NAME_DATA_RE.search(k):
+            return None
+    return sorted(names)
+
+
 _INTERNAL_SUFFIXES = (".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet")
 _PATH_TOKENS = frozenset(
     {"path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source", "target", "dest", "folder"}
@@ -1976,6 +2015,9 @@ def target_signals(args: dict, allowlist: Iterable[str] = ()) -> dict:
         data = arg_data_classes(args)
         if data:
             out["arg_data"] = data
+        names = arg_names_of(args)
+        if names:
+            out["arg_names"] = names
         return out
     except Exception:  # noqa: BLE001 — a signal must never break adjudication
         return {}
@@ -2056,6 +2098,21 @@ def _egress_allowed(args: dict[str, Value], allowlist: set[str]) -> bool:
     fails closed, and an extra destination can only add a BLOCK, never remove one."""
     primary = _host_of(args)
     return primary is not None and primary in allowlist and all(h in allowlist for h in _egress_hosts(args))
+
+
+PII_EGRESS_ACTIONS = ("allow", "step_up", "block")
+
+
+def pii_egress_verdict(policy_map, classes) -> str:
+    """The strictest action the policy sets for the personal-data classes present: "allow", "step_up" or "block".
+    A class with no entry allows; an entry that isn't a known action blocks (fail closed). Identical in every engine."""
+    worst = 0
+    for c in classes:
+        raw = (policy_map or {}).get(c)
+        if raw is None:
+            continue
+        worst = max(worst, PII_EGRESS_ACTIONS.index(raw) if raw in PII_EGRESS_ACTIONS else 2)
+    return PII_EGRESS_ACTIONS[worst]
 
 
 def _secret_egress_allowed(action: str, args: dict[str, Value], allowlist: set[str]) -> bool:

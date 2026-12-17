@@ -48,6 +48,7 @@ var coverable = map[string]map[string]bool{
 	rcDestructiveStepup:            {"call": true, "session": true, "window": true},
 	rcTransferThresholdStep:        {"call": true},
 	rcSecretToSinkStepup:           {"call": true},
+	rcPIIEgressStepup:              {"call": true},                                  // personal data: each call carries different data
 	rcAgentHeld:                    {"call": true},                                  // a SOC hold: one exact call at a time
 	rcIntelHold:                    {"call": true, "session": true, "window": true}, // that destination
 }
@@ -193,13 +194,15 @@ func verifyAllowanceBundle(v policyVerifier, sb *signedBundle, tenant, agent str
 // stale (maxStale), after which no allowance applies.
 func (c *AllowanceCache) Refresh() error {
 	u := strings.TrimRight(c.cpURL, "/") + "/v1/allowance-bundle?agent=" + url.QueryEscape(c.agent)
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	// The host is the configured control plane; the agent is a validated name, query-escaped (from the LLM guard,
+	// one the operator listed). Never a caller-chosen destination.
+	req, err := http.NewRequest(http.MethodGet, u, nil) // #nosec G704 -- fixed control-plane URL; agent query-escaped
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("x-xtrom-api-version", apiVersion)
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.httpClient.Do(req) // #nosec G704 -- fixed control-plane URL; agent query-escaped
 	if err != nil {
 		return err
 	}
@@ -289,6 +292,20 @@ func (c *AllowanceCache) Use(h hold, now time.Time) *allowance {
 		return nil
 	}
 	return a
+}
+
+// Peek reports the allowance that would cover h, spending nothing (the LLM guard's dry run). nil when nothing covers
+// it or the bundle is stale.
+func (c *AllowanceCache) Peek(h hold, now time.Time) *allowance {
+	if c == nil || h.ReasonCode == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastOK.IsZero() || now.Sub(c.lastOK) > c.maxStale {
+		return nil
+	}
+	return matchAllowance(c.items, h, now, c.spent)
 }
 
 // spendOnline spends a single-use allowance at the control plane. true only on its explicit "spent".

@@ -13,6 +13,8 @@ package main
 //	arg_bytes   lt_1k | lt_10k | lt_100k | ge_100k
 //	amount_band lt_100 | lt_500 | lt_1k | lt_2500 | lt_5k | le_10k | gt_10k   (the amount arg, when finite)
 //	arg_data    sorted classes of personal data in non-destination args: card | emails | ssn (result pii rules)
+//	arg_names   sorted argument names, never values. All or nothing: at most maxArgNames, every name identifier-shaped
+//	            (argNameRe) and not data-shaped (argNameDataRe: 6 digits or 16 hex characters in a row)
 
 import (
 	"crypto/sha256"
@@ -35,7 +37,28 @@ type targetSignals struct {
 	ArgBytes   string
 	AmountBand string
 	ArgData    []string
+	ArgNames   []string
 }
+
+var (
+	argNameRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
+	argNameDataRe = regexp.MustCompile(`[0-9]{6}|[0-9A-Fa-f]{16}`)
+)
+
+// argNamesOf: the call's argument names in sorted order, or nil when any could carry data or there are too many.
+func argNamesOf(sortedKeys []string) []string {
+	if len(sortedKeys) == 0 || len(sortedKeys) > maxArgNames {
+		return nil
+	}
+	for _, k := range sortedKeys {
+		if !argNameRe.MatchString(k) || argNameDataRe.MatchString(k) {
+			return nil
+		}
+	}
+	return append([]string(nil), sortedKeys...)
+}
+
+const maxArgNames = 32
 
 var (
 	internalSuffixes = []string{".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet"}
@@ -318,6 +341,7 @@ func computeTarget(args map[string]Arg, allow map[string]bool) targetSignals {
 		t.AmountBand = amountBand(amt)
 	}
 	t.ArgData = argDataClasses(args)
+	t.ArgNames = argNamesOf(keys) // keys are sorted (byte order; the names are ASCII, so it matches every runtime)
 	return t
 }
 
@@ -332,6 +356,7 @@ func withTarget(d Decision, args map[string]Arg, allow map[string]bool) Decision
 	if len(t.ArgData) > 0 {
 		d.ArgData = t.ArgData
 	}
+	d.ArgNames = t.ArgNames
 	d.ToFp = t.ToFp
 	return d
 }

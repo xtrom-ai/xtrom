@@ -506,7 +506,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, Action: tool, Dest: dest,
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
-			AmountBand: tg.AmountBand}
+			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
 	}
 	sensitive := pol.sensitive(tool)
 	// A read of a site the organisation trusts (policy allowlisted_reads, the tool listed as mcp:<tool> in its
@@ -538,6 +538,12 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		}
 		if hasSecret && !allAllowed {
 			return d("BLOCK", "L3:secret-egress", "secret in sink tool to non-allowlisted host", rcSecretEgressDeny)
+		}
+		// Personal data leaving: a sensitive tool that names a destination off the allowlist is outbound.
+		if len(hosts) > 0 && !allAllowed {
+			if v, why, code := piiEgressDecision(tool, args, pol.tun); v != "" {
+				return d(v, "L3:pii-egress", why, code)
+			}
 		}
 	}
 	if contentStepup {
@@ -689,6 +695,16 @@ func (p *MCPProxy) mcpDecision(d Decision, sess string) Decision {
 
 // tracker returns the session's taint index for adjudication WITHOUT creating one; an unknown
 // session gets a transient empty tracker (it has ingested nothing through this gateway).
+// recordEntry adds one entry to a session: the shared log when replicas share sessions, this task's tracker
+// otherwise (created on first use).
+func (p *MCPProxy) recordEntry(sess string, e logEntry) {
+	if p.shared != nil {
+		p.shared.record(sess, e)
+		return
+	}
+	e.applyTo(p.sessions.get(sess))
+}
+
 func (p *MCPProxy) tracker(id string) *Tracker {
 	if p.shared != nil { // several replicas: the session's log, every task's results included
 		return p.shared.tracker(id)

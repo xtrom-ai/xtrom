@@ -477,6 +477,7 @@ func (p *EgressProxy) audit(d Decision) {
 			allow = pol.allow
 		}
 		d = withTarget(d, map[string]Arg{"host": {Value: d.Dest}}, allow)
+		d.ArgNames = nil // "host" above is a stand-in for the destination, not an argument the call passed
 	}
 	audit(d)
 	recordAuthorize(d.Verdict, start)

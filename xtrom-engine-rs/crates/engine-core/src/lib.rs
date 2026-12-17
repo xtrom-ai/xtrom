@@ -32,6 +32,8 @@ pub const MEMORY_WRITE_ACTIONS: &[&str] = &[
     "create_relations",
 ];
 
+pub mod pii;
+
 /// A tainted value flowing into an action argument.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Value<'a> {
@@ -75,6 +77,10 @@ pub enum ReasonCode {
     ScopeDeny,
     IfcUntrustedToSink,
     SecretEgressDeny,
+    /// Personal data (`Policy::pii_egress`) in an outbound call to a destination off the allowlist → `Block`.
+    PiiEgressBlock,
+    /// The same, set to `step_up` → `StepUp`.
+    PiiEgressStepup,
     /// A secret-labeled arg reaching a durable NON-egress sink
     /// (`git_commit`, `wire_transfer`, `kms_decrypt`, destructive …) → `StepUp`
     /// (human approval).
@@ -102,6 +108,8 @@ impl ReasonCode {
             Self::ScopeDeny => "SCOPE_DENY",
             Self::IfcUntrustedToSink => "IFC_UNTRUSTED_TO_SINK",
             Self::SecretEgressDeny => "SECRET_EGRESS_DENY",
+            Self::PiiEgressBlock => "PII_EGRESS_BLOCK",
+            Self::PiiEgressStepup => "PII_EGRESS_STEPUP",
             Self::SecretToSinkStepup => "SECRET_TO_SINK_STEPUP",
             Self::ContextTaintStepup => "CONTEXT_TAINT_STEPUP",
             Self::DestructiveStepup => "DESTRUCTIVE_STEPUP",
@@ -153,6 +161,10 @@ pub struct Policy {
     /// The threshold's currency (ISO 4217). Set: an amount marked in another currency asks a person. Mirrors
     /// `xtrom.core.Policy.threshold_currency`.
     pub threshold_currency: String,
+    /// Personal data leaving (tighten-only): per class (`card`, `ssn`, `emails`), what an outbound call to a
+    /// destination off the allowlist does when its arguments carry it: `allow`, `step_up` or `block`. Absent →
+    /// allow; any other value blocks. Mirrors `xtrom.core.Policy.pii_egress`.
+    pub pii_egress: Vec<(String, String)>,
     /// Deployment environment. Rule 3 only fires when this equals "prod".
     pub env: String,
     /// Per-action sensitivity override.
@@ -512,6 +524,40 @@ impl<'p> Engine<'p> {
                 reason_code: ReasonCode::SecretEgressDeny,
                 reason: format!("secret in egress to non-allowlisted host '{h}'"),
             };
+        }
+        // Personal data leaving: the same calls and allowlist exemption as a secret, before the softer holds.
+        if egress_like
+            && !self.policy.pii_egress.is_empty()
+            && !secret_egress_allowed(is_egress, args, &self.policy.allowlist_hosts)
+        {
+            let classes = pii::classes(&pii::arg_text(args, is_destination_arg));
+            let v = pii::verdict(&self.policy.pii_egress, &classes);
+            if v > 0 {
+                let held: Vec<&str> = classes
+                    .iter()
+                    .copied()
+                    .filter(|c| pii::verdict(&self.policy.pii_egress, &[c]) > 0)
+                    .collect();
+                let why = format!(
+                    "{} in '{action}' to a destination not on the allowlist",
+                    held.join(", ")
+                );
+                return if v == 2 {
+                    Decision {
+                        verdict: Verdict::Block,
+                        layer: "L3:pii-egress",
+                        reason_code: ReasonCode::PiiEgressBlock,
+                        reason: why,
+                    }
+                } else {
+                    Decision {
+                        verdict: Verdict::StepUp,
+                        layer: "L3:pii-egress",
+                        reason_code: ReasonCode::PiiEgressStepup,
+                        reason: why,
+                    }
+                };
+            }
         }
         // A durable sink still needs approval for a secret even when every destination it names is
         // allowlisted: the secret is written somewhere that keeps it.
@@ -1286,6 +1332,7 @@ mod tests {
             financial_actions: Vec::new(),
             amount_args: Vec::new(),
             threshold_currency: String::new(),
+            pii_egress: Vec::new(),
             env: "prod".into(),
             sensitivity_overrides: vec![
                 ("read_file".into(), Sensitivity::Low),

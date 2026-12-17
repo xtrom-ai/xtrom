@@ -20,6 +20,8 @@ type logEntry struct {
 	Origin string   `json:"o,omitempty"`
 	Texts  []string `json:"t,omitempty"`
 	Flags  []string `json:"f,omitempty"`
+	// Mark: a named event in the session, carrying no content (the LLM guard's "request half seen", guard.go).
+	Mark string `json:"m,omitempty"`
 }
 
 func (e logEntry) applyTo(tr *Tracker) {
@@ -28,6 +30,9 @@ func (e logEntry) applyTo(tr *Tracker) {
 	}
 	if len(e.Flags) > 0 {
 		tr.addResultFlags(e.Flags)
+	}
+	if e.Mark != "" {
+		tr.mark(e.Mark)
 	}
 }
 
@@ -130,7 +135,7 @@ func (s *sharedSessions) tracker(sess string) *Tracker {
 
 // record appends one relayed result to the session's log and to this task's tracker.
 func (s *sharedSessions) record(sess string, e logEntry) {
-	if len(e.Texts) == 0 && len(e.Flags) == 0 {
+	if len(e.Texts) == 0 && len(e.Flags) == 0 && e.Mark == "" {
 		return
 	}
 	b, _ := json.Marshal(e)

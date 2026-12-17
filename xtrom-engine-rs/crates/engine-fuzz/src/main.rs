@@ -103,6 +103,31 @@ const ARG_VALS: &[&str] = &[
     "1e6",
     "10.500",
     "€1,234.56",
+    // Personal data (Policy::pii_egress), same list and order as cli_fuzz_cross.py::ARG_VALS.
+    "card 4111 1111 1111 1111 exp 12/29",
+    "4111-1111-1111-1112",
+    "SSN 123-45-6789",
+    "SSN 666-45-6789",
+    "a@x.io b@x.io c@x.io d@x.io e@x.io",
+    "a@x.io b@x.io c@x.io d@x.io",
+];
+
+/// The personal-data values above, for the trusted body a case with `pii_egress` carries.
+const PII_VALS: &[&str] = &[
+    "card 4111 1111 1111 1111 exp 12/29",
+    "4111-1111-1111-1112",
+    "SSN 123-45-6789",
+    "SSN 666-45-6789",
+    "a@x.io b@x.io c@x.io d@x.io e@x.io",
+    "a@x.io b@x.io c@x.io d@x.io",
+];
+
+/// Random `pii_egress` settings, same list and order as `cli_fuzz_cross.py::PII_TUNINGS`.
+const PII_TUNINGS: &[&[(&str, &str)]] = &[
+    &[("card", "block"), ("ssn", "block"), ("emails", "step_up")],
+    &[("card", "step_up")],
+    &[("ssn", "block"), ("emails", "allow")],
+    &[("emails", "block"), ("card", "allow")],
 ];
 
 /// The one `ARG_VALS` entry the Python reference's `looks_like_secret` flags.
@@ -148,6 +173,8 @@ struct Tuning {
     /// Known-site reads (docs/design/GATEWAY-PLANS.md).
     reads: bool,
     fetch: Vec<String>,
+    /// Personal data leaving, per class (`Policy::pii_egress`).
+    pii: Vec<(String, String)>,
 }
 
 /// Known destinations drawn for random tuned cases: values from `ARG_VALS`, so a tainted destination
@@ -220,10 +247,37 @@ fn generate(rng: &mut Lcg) -> Case {
             currency: String::new(),
             reads: false,
             fetch: Vec::new(),
+            pii: Vec::new(),
         })
     } else {
         None
     };
+    let mut tuning = tuning;
+    // A quarter of cases set personal-data handling, with a trusted body carrying a personal-data value so the rule
+    // is reached (untrusted args are usually stopped earlier by the taint rule).
+    if rng.next_u32().is_multiple_of(4) {
+        let pick = *rng.choose(PII_TUNINGS);
+        let t = tuning.get_or_insert_with(|| Tuning {
+            balanced: false,
+            known: Vec::new(),
+            threshold: 0.0,
+            destructive: Vec::new(),
+            financial: Vec::new(),
+            amount_args: Vec::new(),
+            currency: String::new(),
+            reads: false,
+            fetch: Vec::new(),
+            pii: Vec::new(),
+        });
+        t.pii = pick
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        if !used.contains(&"body") {
+            let v = (*rng.choose(PII_VALS)).to_owned();
+            args.push(("body".to_owned(), v, "TRUSTED".to_owned(), false));
+        }
+    }
     Case {
         action,
         args,
@@ -279,6 +333,7 @@ fn fixed_policy(fail_closed: bool) -> Policy {
         financial_actions: Vec::new(),
         amount_args: Vec::new(),
         threshold_currency: String::new(),
+        pii_egress: Vec::new(),
         env: "prod".into(),
         sensitivity_overrides: vec![
             ("read_file".into(), Sensitivity::Low),
@@ -311,6 +366,8 @@ fn reason_code_wire(rc: ReasonCode) -> &'static str {
         ReasonCode::ScopeDeny => "scope.deny",
         ReasonCode::IfcUntrustedToSink => "ifc.untrusted_to_sink",
         ReasonCode::SecretEgressDeny => "egress.secret_non_allowlisted",
+        ReasonCode::PiiEgressBlock => "egress.pii_block",
+        ReasonCode::PiiEgressStepup => "egress.pii_stepup",
         ReasonCode::SecretToSinkStepup => "egress.secret_to_durable_sink",
         ReasonCode::ContextTaintStepup => "ifc.context_tainted_stepup",
         ReasonCode::DestructiveStepup => "policy.destructive_prod_stepup",
@@ -341,6 +398,7 @@ fn rust_decision(case: &Case) -> Decision {
         policy.financial_actions.clone_from(&t.financial);
         policy.amount_args.clone_from(&t.amount_args);
         policy.threshold_currency.clone_from(&t.currency);
+        policy.pii_egress.clone_from(&t.pii);
         policy.allowlisted_reads = t.reads;
         policy.fetch_actions.clone_from(&t.fetch);
     }
@@ -459,6 +517,20 @@ fn case_to_json(case: &Case) -> String {
             out.push_str(",\"threshold_currency\":\"");
             out.push_str(&t.currency);
             out.push('"');
+        }
+        if !t.pii.is_empty() {
+            out.push_str(",\"pii_egress\":{");
+            for (i, (k, v)) in t.pii.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                out.push_str(k);
+                out.push_str("\":\"");
+                out.push_str(v);
+                out.push('"');
+            }
+            out.push('}');
         }
         out.push('}');
     }
@@ -599,7 +671,23 @@ fn parse_tuning(slice: &str) -> Tuning {
             .unwrap_or_default(),
         reads: json_bare_after(slice, "allowlisted_reads", 0).is_some_and(|(t, _)| t == "true"),
         fetch: string_list_after(slice, "fetch_actions"),
+        pii: pii_after(slice),
     }
+}
+
+/// A vector's `"pii_egress":{…}` object, read class by class (the classes are the only keys it can hold).
+fn pii_after(slice: &str) -> Vec<(String, String)> {
+    let Some(at) = slice.find("\"pii_egress\"") else {
+        return Vec::new();
+    };
+    let obj = slice
+        .get(at..)
+        .and_then(|s| s.find('}').and_then(|e| s.get(..e)))
+        .unwrap_or("");
+    ["card", "emails", "ssn"]
+        .iter()
+        .filter_map(|c| json_str_after(obj, c, 0).map(|(v, _)| ((*c).to_owned(), v)))
+        .collect()
 }
 
 /// Parse the golden file into vectors. Dependency-free and tolerant of indentation;

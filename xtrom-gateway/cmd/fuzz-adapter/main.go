@@ -44,15 +44,16 @@ type wireCase struct {
 	Args   []wireArg `json:"args"`
 	// Tuning (optional): balanced mode + known destinations for this case (design/CUSTOMER-TUNING.md).
 	Tuning *struct {
-		ContentStepup bool     `json:"untrusted_content_stepup"`
-		Known         []string `json:"known_destinations"`
-		Threshold     float64  `json:"transfer_stepup_threshold"`
-		Destructive   []string `json:"destructive_actions"`
-		Financial     []string `json:"financial_actions"`
-		AmountArgs    []string `json:"amount_args"`
-		Currency      string   `json:"threshold_currency"`
-		Reads         bool     `json:"allowlisted_reads"`
-		Fetch         []string `json:"fetch_actions"`
+		ContentStepup bool              `json:"untrusted_content_stepup"`
+		Known         []string          `json:"known_destinations"`
+		Threshold     float64           `json:"transfer_stepup_threshold"`
+		Destructive   []string          `json:"destructive_actions"`
+		Financial     []string          `json:"financial_actions"`
+		AmountArgs    []string          `json:"amount_args"`
+		Currency      string            `json:"threshold_currency"`
+		PIIEgress     map[string]string `json:"pii_egress"`
+		Reads         bool              `json:"allowlisted_reads"`
+		Fetch         []string          `json:"fetch_actions"`
 	} `json:"tuning"`
 }
 
@@ -357,9 +358,97 @@ type caseTuning struct {
 	financial   map[string]bool
 	amountArgs  map[string]bool // lower-cased
 	currency    string
+	pii         map[string]string // personal data leaving, per class (core.Policy.pii_egress)
 	// Known-site reads (docs/design/GATEWAY-PLANS.md).
 	reads bool
 	fetch map[string]bool
+}
+
+// Personal data in a call's arguments, written independently of the gateway (regexp, the engine's patterns):
+// a valid SSN, a Luhn-valid card number, five or more distinct addresses. Destination arguments are skipped,
+// at most 16 KiB of argument text is read, as core.arg_data_classes.
+var (
+	piiSSN   = regexp.MustCompile(`\b(\d{3})-(\d{2})-(\d{4})\b`)
+	piiCard  = regexp.MustCompile(`\b(?:\d[ -]?){12,18}\d\b`)
+	piiEmail = regexp.MustCompile(`[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}`)
+)
+
+func piiArgClasses(args map[string]arg) []string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	budget, parts := 16*1024, []string{}
+	for _, k := range keys {
+		if isDestinationArg(k) || budget <= 0 {
+			continue
+		}
+		v := args[k].Value
+		if len(v) > budget {
+			v = strings.ToValidUTF8(v[:budget], "")
+		}
+		budget -= len(v)
+		parts = append(parts, v)
+	}
+	text := strings.Join(parts, "\n")
+	var out []string
+	if cardIn(text) {
+		out = append(out, "card")
+	}
+	emails := map[string]bool{}
+	for _, m := range piiEmail.FindAllString(text, -1) {
+		emails[strings.ToLower(m)] = true
+	}
+	if len(emails) >= 5 {
+		out = append(out, "emails")
+	}
+	for _, m := range piiSSN.FindAllStringSubmatch(text, -1) {
+		if m[1] != "000" && m[1] != "666" && m[1][0] != '9' && m[2] != "00" && m[3] != "0000" {
+			out = append(out, "ssn")
+			break
+		}
+	}
+	return out
+}
+
+func cardIn(text string) bool {
+	for _, m := range piiCard.FindAllString(text, -1) {
+		d := strings.NewReplacer(" ", "", "-", "").Replace(m)
+		if len(d) < 13 || len(d) > 19 || strings.Count(d, d[:1]) == len(d) {
+			continue
+		}
+		sum := 0
+		for i := 0; i < len(d); i++ {
+			n := int(d[len(d)-1-i] - '0')
+			if i%2 == 1 {
+				if n *= 2; n > 9 {
+					n -= 9
+				}
+			}
+			sum += n
+		}
+		if sum%10 == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// piiVerdict: the strictest action set for the classes present; an unknown action blocks (core.pii_egress_verdict).
+func piiVerdict(m map[string]string, classes []string) string {
+	rank := map[string]int{"allow": 0, "step_up": 1, "block": 2}
+	worst := 0
+	for _, c := range classes {
+		if v, ok := m[c]; ok {
+			r, known := rank[v]
+			if !known {
+				r = 2
+			}
+			worst = max(worst, r)
+		}
+	}
+	return []string{"ALLOW", "STEP_UP", "BLOCK"}[worst]
 }
 
 // writeVerbs: name tokens that make a tool a write, never a fetch (parity: core.WRITE_VERBS).
@@ -432,6 +521,11 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 	if fixedEgress[action] || (isSink && !fixedSinks[action] && len(egressHosts(args)) > 0) {
 		if hasSecret && !secretEgressAllowed(action, args) {
 			return "BLOCK" // L3:secret-egress
+		}
+		if len(tun.pii) > 0 && !secretEgressAllowed(action, args) {
+			if v := piiVerdict(tun.pii, piiArgClasses(args)); v != "ALLOW" {
+				return v // L3:pii-egress
+			}
 		}
 	}
 	if hasSecret && fixedSinks[action] && !fixedEgress[action] {
@@ -528,6 +622,7 @@ func main() {
 				tun.amountArgs[strings.ToLower(a)] = true
 			}
 			tun.currency = c.Tuning.Currency
+			tun.pii = c.Tuning.PIIEgress
 		}
 		out.WriteString(decide(c.Action, caseToArgs(c), c.Risk, tun) + "\n")
 		out.Flush()

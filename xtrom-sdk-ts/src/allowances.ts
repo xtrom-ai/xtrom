@@ -37,6 +37,7 @@ export const COVERABLE: Readonly<Record<string, readonly Scope[]>> = Object.free
   "policy.destructive_prod_stepup": ["call", "session", "window"],
   "policy.transfer_threshold_stepup": ["call"],
   "egress.secret_to_durable_sink": ["call"],
+  "egress.pii_stepup": ["call"],
 });
 const DATA_RANK: Readonly<Record<string, number>> = { clean: 0, context: 1, untrusted: 2 };
 const SCOPE_ORDER: Readonly<Record<string, number>> = { call: 0, session: 1, window: 2 };

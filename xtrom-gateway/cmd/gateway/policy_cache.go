@@ -116,19 +116,23 @@ type policyEnvelope struct {
 		AllowlistHosts []string        `json:"allowlist_hosts"`
 		Env            string          `json:"env"`
 		// Honoured only when no verifier is configured; a verifying cache reads the signed payload.
-		SensitivityOverrides   map[string]string `json:"sensitivity_overrides"`
-		UntrustedContentStepup bool              `json:"untrusted_content_stepup"`
-		KnownDestinations      []knownDest       `json:"known_destinations"`
-		TransferThreshold      float64           `json:"transfer_stepup_threshold"`
-		DestructiveActions     []string          `json:"destructive_actions"`
-		FinancialActions       []string          `json:"financial_actions"`
-		AmountArgs             []string          `json:"amount_args"`
-		ThresholdCurrency      string            `json:"threshold_currency"`
-		Planners               []string          `json:"planners"`
-		DirectoryTools         []string          `json:"directory_tools"`
-		AllowlistedReads       bool              `json:"allowlisted_reads"`
-		FetchActions           []string          `json:"fetch_actions"`
-		SignedBundle           *signedBundle     `json:"signed_bundle"`
+		SensitivityOverrides   map[string]string  `json:"sensitivity_overrides"`
+		UntrustedContentStepup bool               `json:"untrusted_content_stepup"`
+		KnownDestinations      []knownDest        `json:"known_destinations"`
+		TransferThreshold      float64            `json:"transfer_stepup_threshold"`
+		DestructiveActions     []string           `json:"destructive_actions"`
+		FinancialActions       []string           `json:"financial_actions"`
+		AmountArgs             []string           `json:"amount_args"`
+		ThresholdCurrency      string             `json:"threshold_currency"`
+		PIIEgress              map[string]string  `json:"pii_egress"`
+		PromptDLP              map[string]string  `json:"prompt_dlp"`
+		DLPDictionaries        []policyDictionary `json:"dlp_dictionaries"`
+		UntrustedUserContent   string             `json:"untrusted_user_content"`
+		Planners               []string           `json:"planners"`
+		DirectoryTools         []string           `json:"directory_tools"`
+		AllowlistedReads       bool               `json:"allowlisted_reads"`
+		FetchActions           []string           `json:"fetch_actions"`
+		SignedBundle           *signedBundle      `json:"signed_bundle"`
 	} `json:"policy"`
 }
 
@@ -398,6 +402,8 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 	}
 	threshold, extraDestructive, extraFinancial := env.Policy.TransferThreshold, env.Policy.DestructiveActions, env.Policy.FinancialActions
 	amountArgs, thresholdCurrency := env.Policy.AmountArgs, env.Policy.ThresholdCurrency
+	piiEgress := env.Policy.PIIEgress
+	promptDLP, dictionaries, untrustedUser := env.Policy.PromptDLP, env.Policy.DLPDictionaries, env.Policy.UntrustedUserContent
 	planners, directory := env.Policy.Planners, env.Policy.DirectoryTools
 	reads, fetch := env.Policy.AllowlistedReads, env.Policy.FetchActions
 	var signedAt int64
@@ -423,6 +429,8 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		stepup, known = p.UntrustedContentStepup, p.KnownDestinations
 		threshold, extraDestructive, extraFinancial = p.TransferStepupThreshold, p.DestructiveActions, p.FinancialActions
 		amountArgs, thresholdCurrency = p.AmountArgs, p.ThresholdCurrency
+		piiEgress = p.PIIEgress
+		promptDLP, dictionaries, untrustedUser = p.PromptDLP, p.DLPDictionaries, p.UntrustedUserContent
 		planners, directory = p.Planners, p.DirectoryTools
 		reads, fetch = p.AllowlistedReads, p.FetchActions
 		if p.SchemaVersion < 3 {
@@ -431,6 +439,12 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 	}
 	if len(planners) > plannersMax {
 		planners = planners[:plannersMax]
+	}
+	// A dictionary that doesn't validate refuses the whole bundle: the policy in force (or, once stale, a refusal)
+	// rather than a prompt scan missing terms the customer listed.
+	dicts, derr := compileDictionaries(dictionaries)
+	if derr != nil {
+		return errors.New("policy_cache: rejected bundle: " + derr.Error())
 	}
 	caps := make(map[string]bool, len(capList))
 	for _, a := range capList {
@@ -469,6 +483,23 @@ func (c *PolicyCache) apply(body []byte, fetchedAt time.Time) error {
 		}
 	}
 	c.tun.thresholdCurrency = thresholdCurrency
+	// Only the three classes the rule reads, so the map is bounded and the same whatever the payload's key order.
+	c.tun.piiEgress = make(map[string]string, 3)
+	for _, k := range []string{"card", "emails", "ssn"} {
+		if v, ok := piiEgress[k]; ok {
+			c.tun.piiEgress[k] = v
+		}
+	}
+	c.tun.dlp = dlpPolicy{classes: make(map[string]string, len(dlpClasses)), dicts: dicts}
+	for _, k := range dlpClasses { // only the built-in classes; an unknown action blocks (fail closed)
+		if v, ok := promptDLP[k]; ok {
+			if _, known := dlpActions[v]; !known {
+				v = "block"
+			}
+			c.tun.dlp.classes[k] = v
+		}
+	}
+	c.tun.untrustedUser = normalizeUntrustedUser(untrustedUser)
 	for _, d := range known {
 		if d != "" {
 			c.tun.known[d] = true

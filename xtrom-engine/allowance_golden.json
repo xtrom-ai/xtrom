@@ -477,6 +477,56 @@
   {
    "allowances": [
     {
+     "action": "http_post",
+     "call_fp": "cccccccccccccccccccccccccccccccc",
+     "data": "clean",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "c",
+     "scope": "call",
+     "uses_left": 1
+    }
+   ],
+   "hold": {
+    "action": "http_post",
+    "call_fp": "cccccccccccccccccccccccccccccccc",
+    "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason_code": "egress.pii_stepup"
+   },
+   "note": "personal data leaving: an approval of this exact call releases it",
+   "want": "c"
+  },
+  {
+   "allowances": [
+    {
+     "action": "http_post",
+     "data": "clean",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "s",
+     "scope": "session"
+    },
+    {
+     "action": "http_post",
+     "data": "clean",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "w",
+     "scope": "window"
+    }
+   ],
+   "hold": {
+    "action": "http_post",
+    "call_fp": "cccccccccccccccccccccccccccccccc",
+    "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason_code": "egress.pii_stepup"
+   },
+   "note": "personal data leaving: a session or window approval never covers it",
+   "want": null
+  },
+  {
+   "allowances": [
+    {
      "action": "rds_delete",
      "data": "clean",
      "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

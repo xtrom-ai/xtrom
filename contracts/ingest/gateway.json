@@ -12,8 +12,8 @@
         {
           "events": [
             {
-              "id": "dec_01a1f028292f7fb199be04709e4bb97b",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5de7c4c8a14cd8e32dbb6ab",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "demo",
               "identity": "svc-x",
               "action": "http_post",
@@ -24,17 +24,20 @@
               "mediator": "gateway",
               "mediator_version": "0.0.0-dev",
               "tainted": true,
-              "stream": "9df69855e36585b7",
+              "stream": "45310f8fdf962785",
               "seq": 1,
               "dest_class": "public",
               "dest_fp": "6d2bfdbeec6e79d4240cc779eb25e0ec",
               "dest_count": 1,
               "to_fp": "fda51f0dba4ffe4841ca4f252a65f7fe",
-              "arg_bytes": "lt_1k"
+              "arg_bytes": "lt_1k",
+              "arg_names": [
+                "url"
+              ]
             },
             {
-              "id": "dec_01a1f028292f7ee8af8f901c6c0c6264",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5de7ecda91170a49f004650",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "demo",
               "identity": "svc-x",
               "action": "rds_delete",
@@ -43,14 +46,17 @@
               "reason_code": "policy.destructive_prod_stepup",
               "mediator": "gateway",
               "mediator_version": "0.0.0-dev",
-              "stream": "9df69855e36585b7",
+              "stream": "45310f8fdf962785",
               "seq": 2,
               "arg_bytes": "lt_1k",
-              "call_fp": "ebde4e7caf388d6fd0530063c515d71b"
+              "arg_names": [
+                "db"
+              ],
+              "call_fp": "701a4e71649b082c78670f93fd3c9579"
             },
             {
-              "id": "dec_01a1f028292f713da437b4bb8b5e5dc5",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5de7fed8e0c387b30dd1e08",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "demo",
               "identity": "svc-x",
               "action": "read_file",
@@ -59,10 +65,13 @@
               "reason_code": "policy.allow",
               "mediator": "gateway",
               "mediator_version": "0.0.0-dev",
-              "stream": "9df69855e36585b7",
+              "stream": "45310f8fdf962785",
               "seq": 3,
               "path_class": "temp",
-              "arg_bytes": "lt_1k"
+              "arg_bytes": "lt_1k",
+              "arg_names": [
+                "path"
+              ]
             }
           ]
         }
@@ -78,8 +87,8 @@
         {
           "events": [
             {
-              "id": "dec_01a1f028293177da91838efbf93deb1b",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e07667b1abb5f3ec9a011f",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "default",
               "identity": "svc-mcp",
               "action": "mcp:read_notes",
@@ -90,15 +99,18 @@
               "mediator_version": "0.0.0-dev",
               "taint_source": true,
               "result_bytes": 80,
-              "stream": "e1621caa47fa8d37",
+              "stream": "b8628aa902e96120",
               "seq": 1,
               "path_class": "workspace",
               "arg_bytes": "lt_1k",
+              "arg_names": [
+                "path"
+              ],
               "session_id": "mcp_d6cbfa820f21529a"
             },
             {
-              "id": "dec_01a1f02829327d1fbaa024225a4395e0",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e17bb0bab9c20b0976d38a",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "default",
               "identity": "svc-mcp",
               "action": "mcp:send_message",
@@ -112,12 +124,15 @@
               "taint_sources": [
                 "mcp:read_notes"
               ],
-              "stream": "e1621caa47fa8d37",
+              "stream": "b8628aa902e96120",
               "seq": 2,
               "dest_class": "public",
               "dest_fp": "5b3ae95002931237a97b1b93967c180f",
               "dest_count": 1,
               "arg_bytes": "lt_1k",
+              "arg_names": [
+                "text"
+              ],
               "session_id": "mcp_d6cbfa820f21529a"
             }
           ]
@@ -134,8 +149,8 @@
         {
           "events": [
             {
-              "id": "dec_01a1f02829337c3583de5e20ac076561",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e27e9a885f75dab25f2fc3",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "default",
               "identity": "agent-a",
               "action": "mcp:read_notes",
@@ -146,15 +161,18 @@
               "mediator_version": "0.0.0-dev",
               "taint_source": true,
               "result_bytes": 80,
-              "stream": "bdbf3a1a35c473fe",
+              "stream": "f83c332b1be94518",
               "seq": 1,
               "path_class": "workspace",
               "arg_bytes": "lt_1k",
+              "arg_names": [
+                "path"
+              ],
               "session_id": "mcp_d89dd898f939ace9"
             },
             {
-              "id": "dec_01a1f02829347bfeab72e9401f536678",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e27e2ea218de480bc09339",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "default",
               "identity": "agent-a",
               "action": "mcp:send_message",
@@ -168,12 +186,15 @@
               "taint_sources": [
                 "mcp:read_notes"
               ],
-              "stream": "bdbf3a1a35c473fe",
+              "stream": "f83c332b1be94518",
               "seq": 2,
               "dest_class": "public",
               "dest_fp": "5b3ae95002931237a97b1b93967c180f",
               "dest_count": 1,
               "arg_bytes": "lt_1k",
+              "arg_names": [
+                "text"
+              ],
               "session_id": "mcp_d89dd898f939ace9"
             }
           ]
@@ -190,8 +211,8 @@
         {
           "events": [
             {
-              "id": "dec_01a1f02829347f27a268a4041c2589c9",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e373ae91f691951c4b3416",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "default",
               "identity": "svc-agentcore",
               "action": "mcp:read_notes",
@@ -202,15 +223,18 @@
               "mediator_version": "0.0.0-dev",
               "taint_source": true,
               "result_bytes": 80,
-              "stream": "2ce58e4e75554bc2",
+              "stream": "8f35b2aa05a1aee4",
               "seq": 1,
               "path_class": "workspace",
               "arg_bytes": "lt_1k",
+              "arg_names": [
+                "path"
+              ],
               "session_id": "mcp_6e23d990aa82e321"
             },
             {
-              "id": "dec_01a1f0282935705188f14cc0a1a131b7",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e37484ba30761c85ff3371",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "default",
               "identity": "svc-agentcore",
               "action": "mcp:send_message",
@@ -224,12 +248,15 @@
               "taint_sources": [
                 "mcp:read_notes"
               ],
-              "stream": "2ce58e4e75554bc2",
+              "stream": "8f35b2aa05a1aee4",
               "seq": 2,
               "dest_class": "public",
               "dest_fp": "5b3ae95002931237a97b1b93967c180f",
               "dest_count": 1,
               "arg_bytes": "lt_1k",
+              "arg_names": [
+                "text"
+              ],
               "session_id": "mcp_6e23d990aa82e321"
             }
           ]
@@ -245,8 +272,8 @@
         {
           "events": [
             {
-              "id": "dec_01a1f02829357ac3b98610b336d3a58b",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e37cac98899a2fe6f8f7b9",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "demo",
               "identity": "svc-egress",
               "action": "http_fetch",
@@ -256,7 +283,7 @@
               "dest": "exfil.example.net",
               "mediator": "gateway",
               "mediator_version": "0.0.0-dev",
-              "stream": "6f2fdc891e937e83",
+              "stream": "9eead184da3c311b",
               "seq": 1,
               "dest_class": "public",
               "dest_fp": "a213d12c3e7457c07818902764f998ba",
@@ -281,26 +308,26 @@
             {
               "action": "issue",
               "backend": "aws-sts",
-              "expires_at": 1795031426,
-              "grant": "grant_d35423760b934bf5b12d",
+              "expires_at": 1797487243,
+              "grant": "grant_e5a39949cb40f0c4ffa5",
               "identity": "svc-a",
               "key_fp": "69e24e73d4c5468b482988ef63cfacde",
               "kind": "grant",
               "role_arn": "arn:aws:iam::123456789012:role/xtrom-jit-reader",
               "scope": "reader",
-              "session_id": "AROAEXAMPLEROLEID:xtrom-grant_d35423760b934bf5b12d",
-              "ts": "2026-11-18T19:35:26Z",
+              "session_id": "AROAEXAMPLEROLEID:xtrom-grant_e5a39949cb40f0c4ffa5",
+              "ts": "2026-12-17T05:45:43Z",
               "ttl": 899
             },
             {
               "action": "revoke",
               "backend": "aws-sts",
-              "grant": "grant_d35423760b934bf5b12d",
+              "grant": "grant_e5a39949cb40f0c4ffa5",
               "identity": "svc-a",
               "kind": "grant",
               "role_arn": "arn:aws:iam::123456789012:role/xtrom-jit-reader",
-              "session_id": "AROAEXAMPLEROLEID:xtrom-grant_d35423760b934bf5b12d",
-              "ts": "2026-11-18T19:35:26Z"
+              "session_id": "AROAEXAMPLEROLEID:xtrom-grant_e5a39949cb40f0c4ffa5",
+              "ts": "2026-12-17T05:45:43Z"
             }
           ]
         }
@@ -315,8 +342,8 @@
         {
           "events": [
             {
-              "id": "dec_01a1f028293674718aaf47b52841db96",
-              "ts": "2026-11-18T19:35:26Z",
+              "id": "dec_01a28288f5e576d48cd3ddeeaf5740fe",
+              "ts": "2026-12-17T05:45:43Z",
               "tenant": "demo",
               "identity": "unknown",
               "action": "unknown",
@@ -325,7 +352,7 @@
               "reason_code": "fail_closed",
               "mediator": "gateway",
               "mediator_version": "0.0.0-dev",
-              "stream": "dbac7a5dcf359a34",
+              "stream": "0911a6f222cf0a4c",
               "seq": 1
             }
           ]

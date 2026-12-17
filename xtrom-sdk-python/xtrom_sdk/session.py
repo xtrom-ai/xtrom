@@ -272,6 +272,7 @@ class Session:
             from .reporter import DecisionReporter
 
             self._reporter = DecisionReporter(control_plane_url, token)
+            self._reporter.attach_policy(lambda: self.engine.policy)
 
     @property
     def mode(self) -> str:
