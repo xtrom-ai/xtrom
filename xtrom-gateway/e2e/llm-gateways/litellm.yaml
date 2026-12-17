@@ -1,0 +1,34 @@
+# LiteLLM proxy for the LLM-gateway proof: one scripted model, Xtrom as a pre- and post-call guardrail.
+model_list:
+  - model_name: mock-model
+    litellm_params:
+      model: openai/mock-model
+      api_base: http://mockllm:9000/v1
+      api_key: not-a-real-key
+guardrails:
+  - guardrail_name: xtrom
+    litellm_params:
+      guardrail: generic_guardrail_api
+      mode: [pre_call, post_call]
+      api_base: http://gateway:8080/v1/guard/litellm
+      headers:
+        Authorization: "Bearer e2e-llm-gateway-caller-token"
+      unreachable_fallback: fail_closed
+      fail_on_error: true
+      default_on: true
+  # LiteLLM can't stop a streamed answer after the fact (post_call on a stream is audit-only): refuse streams up front.
+  - guardrail_name: xtrom-no-streaming
+    litellm_params:
+      guardrail: generic_guardrail_api
+      mode: pre_call
+      stream_scope: streaming
+      api_base: http://gateway:8080/v1/guard/litellm
+      headers:
+        Authorization: "Bearer e2e-llm-gateway-caller-token"
+      additional_provider_specific_params:
+        xtrom_scope: refuse_streaming
+      unreachable_fallback: fail_closed
+      fail_on_error: true
+      default_on: true
+general_settings:
+  master_key: sk-e2e-master

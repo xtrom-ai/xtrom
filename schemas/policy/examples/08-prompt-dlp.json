@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "tenant": "demo",
+  "agent": "svc-support",
+  "version": 1,
+  "env": "prod",
+  "capabilities": [
+    "send_email"
+  ],
+  "allowlist_hosts": [],
+  "sensitivity_overrides": {},
+  "signed_at": 1700000000,
+  "untrusted_content_stepup": false,
+  "known_destinations": [],
+  "prompt_dlp": {
+    "secrets": "block",
+    "card": "mask",
+    "iban": "mask",
+    "phone": "allow"
+  },
+  "dlp_dictionaries": [
+    {
+      "name": "codenames",
+      "action": "mask",
+      "terms": [
+        "Project Apollo",
+        "Zephyr"
+      ]
+    }
+  ],
+  "untrusted_user_content": "after_first"
+}

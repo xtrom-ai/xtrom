@@ -207,3 +207,20 @@ fn bundle_07_personal_data_leaving_follows_pii_egress() {
     assert_eq!(d.verdict, Verdict::StepUp, "an address list asks a person");
     assert_eq!(d.reason_code.as_str(), "PII_EGRESS_STEPUP");
 }
+
+/// What a prompt may carry to the model (`prompt_dlp`, `dlp_dictionaries`, `untrusted_user_content`) is the LLM
+/// guard's to enforce at the gateway; the Rust engine decides tool calls and must accept such a bundle unchanged.
+#[test]
+fn bundle_08_prompt_settings_are_accepted_and_change_no_tool_decision() {
+    let bundle = parse(&load("08-prompt-dlp.json")).unwrap();
+    let policy = to_policy(&bundle);
+    let engine = Engine::new(&policy);
+    let body = trusted("weekly summary");
+    let to = trusted("cfo@corp.example");
+    let d = engine.authorize("send_email", &[("body", &body), ("to", &to)]);
+    assert_eq!(
+        d.verdict,
+        Verdict::Allow,
+        "prompt settings never change a tool call's verdict"
+    );
+}

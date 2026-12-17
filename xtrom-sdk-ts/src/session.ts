@@ -230,6 +230,7 @@ export class Session {
     this.attribution = attribution(opts.owner, opts.device, opts.client);
     this.reporter = opts.reporter
       ?? (opts.controlPlaneUrl && opts.token ? new DecisionReporter(opts.controlPlaneUrl, opts.token) : null);
+    (this.reporter as { attachPolicy?: (s: () => Policy) => void } | null)?.attachPolicy?.(() => this.policy);
     this.allowances = [...(opts.allowances ?? [])];
     const inherit = opts.inheritApprovals ?? true;
     this.inheritApprovals = inherit === true ? "exact" : inherit === false ? "off" : inherit;

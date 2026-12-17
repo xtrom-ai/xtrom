@@ -143,7 +143,7 @@
     "threshold_currency": {
       "type": "string",
       "pattern": "^([A-Z]{3})?$",
-      "description": "The ISO 4217 currency transfer_stepup_threshold is in. Set: an amount marked in another currency (a code such as GBP, a sign such as \u00a3, or a currency argument) asks a person; the yen sign names no currency on its own. Absent or empty: amounts compare as plain numbers whatever their currency."
+      "description": "The ISO 4217 currency transfer_stepup_threshold is in. Set: an amount marked in another currency (a code such as GBP, a sign such as £, or a currency argument) asks a person; the yen sign names no currency on its own. Absent or empty: amounts compare as plain numbers whatever their currency."
     },
     "pii_egress": {
       "type": "object",
@@ -212,6 +212,99 @@
         "pattern": "^[A-Za-z0-9_.:/-]{1,128}$"
       },
       "description": "Schema 3: tools that only fetch a URL, besides http_fetch. Built-in writes, destructive tools and write-named tools are refused when published and never treated as fetches."
+    },
+    "prompt_dlp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secrets": {
+          "enum": [
+            "allow",
+            "mask",
+            "block"
+          ]
+        },
+        "card": {
+          "enum": [
+            "allow",
+            "mask",
+            "block"
+          ]
+        },
+        "ssn": {
+          "enum": [
+            "allow",
+            "mask",
+            "block"
+          ]
+        },
+        "emails": {
+          "enum": [
+            "allow",
+            "mask",
+            "block"
+          ]
+        },
+        "phone": {
+          "enum": [
+            "allow",
+            "mask",
+            "block"
+          ]
+        },
+        "iban": {
+          "enum": [
+            "allow",
+            "mask",
+            "block"
+          ]
+        }
+      },
+      "description": "What a prompt may carry to the model provider, per class (docs/design/PROMPT-DLP.md; enforced by the gateway's LLM guard from 0.29.0): allow, mask (a stable placeholder replaces each value) or block. Secrets block when absent; every other class is allowed when absent. Absent means those defaults."
+    },
+    "dlp_dictionaries": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "action",
+          "terms"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "action": {
+            "enum": [
+              "allow",
+              "mask",
+              "block"
+            ]
+          },
+          "terms": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 64
+            }
+          }
+        }
+      },
+      "description": "The customer's own dictionaries for prompts: literal terms, any case, whole words (never a pattern), each with its action. At most 20 dictionaries and 2000 terms in all; a term starts and ends with a letter or digit, and a dictionary may not take a built-in class's name. A bundle whose dictionaries don't validate is refused."
+    },
+    "untrusted_user_content": {
+      "enum": [
+        "off",
+        "after_first",
+        "marked"
+      ],
+      "description": "Which user messages the LLM guard treats as untrusted content, like a tool result: off (the user's own words), after_first (every user message after the first, where retrieval apps put context), marked (a user message named retrieval, or text inside <untrusted>…</untrusted>). Absent means off."
     }
   },
   "allOf": [

@@ -1,0 +1,38 @@
+# The LLM-gateway proof (docs/design/LLM-GATEWAY-GUARD.md): the real LiteLLM proxy and the open-source Portkey
+# gateway, a scripted model, and this repository's gateway built from source. Run: ./run.sh
+name: xtrom-llm-guard-e2e
+services:
+  mockllm:
+    image: python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
+    command: ["python", "/app/mock_llm.py"]
+    volumes: ["./mock_llm.py:/app/mock_llm.py:ro"]
+    ports: ["127.0.0.1:9000:9000"]
+  gateway:
+    build: { context: ../.. }
+    environment:
+      XTROM_TENANT: e2e
+      XTROM_AGENT: svc-support
+      XTROM_CAPS: read_inbox,send_email,http_post
+      XTROM_ALLOW: api.github.com
+      XTROM_ENV: prod
+      XTROM_LLM_GUARD: litellm,portkey
+      XTROM_LLM_GUARD_CALLER: llm-gateway
+      XTROM_LLM_GUARD_AGENTS: '{"default":"svc-support","paths":["svc-support"]}'
+      # What prompts may carry to the model (standalone: from the environment; with a control plane, the policy).
+      XTROM_PROMPT_DLP: '{"card":"mask","iban":"mask"}'
+      XTROM_DLP_DICTIONARIES: '[{"name":"codenames","action":"mask","terms":["Project Apollo"]}]'
+      XTROM_UNTRUSTED_USER_CONTENT: after_first
+      # one caller: the LLM gateways' token (sha256 of e2e-llm-gateway-caller-token)
+      XTROM_INBOUND_TOKENS: "llm-gateway da91167b7c62984f84bbb8facf0546230fd1bf4dac6b65c403e7142c3ea173a8"
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4
+    command: ["--config", "/app/litellm.yaml", "--port", "4000"]
+    volumes: ["./litellm.yaml:/app/litellm.yaml:ro"]
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on: [gateway, mockllm]
+  portkey:
+    image: portkeyai/gateway:latest@sha256:97f094d9c8a764cbfaa2a7138c0017b247ca923bb06db1b4c13b7f8a33b5200d
+    environment:
+      TRUSTED_CUSTOM_HOSTS: "gateway,mockllm"
+    ports: ["127.0.0.1:8787:8787"]
+    depends_on: [gateway, mockllm]

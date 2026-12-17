@@ -200,6 +200,16 @@ jobs:
           done
           exit $bad
 
+  llm-gateways:
+    # The LLM-gateway guard against the real LiteLLM proxy and Portkey gateway (docs/design/LLM-GATEWAY-GUARD.md):
+    # injected content can't be sent out, clean calls pass, streams are refused, and both fail closed with Xtrom down.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: LiteLLM and Portkey with Xtrom as their guardrail
+        run: xtrom-gateway/e2e/llm-gateways/run.sh
   helm:
     runs-on: ubuntu-latest
     # Callers must authenticate: the chart refuses to render without the inbound token Secret.
@@ -227,6 +237,14 @@ jobs:
           ! helm template xtrom "$CHART" "${SESS_ARGS[@]}" --set inboundAuth.allowUnauthenticated=true --set 'jit.roles[0].agent=a' \
             --set 'jit.roles[0].name=r' --set 'jit.roles[0].role_arn=arn:aws:iam::1:role/r' >/dev/null 2>&1 \
             || { echo "::error::jit.roles without caller authentication must fail rendering"; exit 1; }
+          # LLM guard: the caller and the agent mapping reach the gateway; never without a caller or a mapping.
+          OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set llmGuard.litellm=true --set llmGuard.caller=litellm-proxy \
+            --set llmGuard.agents.keys.support-key=svc-support)
+          echo "$OUT" | grep -q 'XTROM_LLM_GUARD_AGENTS' || { echo "::error::llmGuard not rendered"; exit 1; }
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set llmGuard.litellm=true --set llmGuard.agents.default=a >/dev/null 2>&1 \
+            || { echo "::error::llmGuard without a caller must fail rendering"; exit 1; }
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set llmGuard.litellm=true --set llmGuard.caller=c >/dev/null 2>&1 \
+            || { echo "::error::llmGuard without an agent mapping must fail rendering"; exit 1; }
       - name: fail-closed default must survive into rendered manifests
         run: |
           read -r -a AUTH_ARGS <<<"$AUTH"
