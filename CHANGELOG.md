@@ -17,6 +17,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `dlp_dictionaries` (schema and example `08-prompt-dlp.json`; a bundle with an invalid dictionary is refused), and
   for a gateway without a control plane `XTROM_PROMPT_DLP`, `XTROM_DLP_DICTIONARIES`. Proven against the real LiteLLM
   (rewritten texts) and Portkey (replacement body) in CI. Design: `docs/design/PROMPT-DLP.md`.
+  Reason wording for `prompt.dlp_block` and `prompt.dlp_masked` in the one source (`xtrom-engine` 0.4.9,
+  `@xtrom-ai/sdk` 0.8.11), so the local CLI and consoles read the same words.
 - **Retrieved content as untrusted** (gateway). `untrusted_user_content` per agent: `after_first` treats every user
   message after the first (where retrieval apps put context) as untrusted, `marked` only a message named `retrieval`
   or text inside `<untrusted>…</untrusted>`; such content taints tool calls exactly like a tool result. Off by
