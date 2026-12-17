@@ -43,6 +43,11 @@ following word never spoils the check; a bare run of digits is not a phone numbe
 (`prompt_data: {"card": 2}`) and the reason codes `prompt.dlp_masked` / `prompt.dlp_block`; never a value. Masking is
 one-way: the model's answer is not un-masked. The agent keeps the originals; the provider never sees them.
 
+**Mask suits data the model only needs to talk about.** If the model passes a masked value on in a tool call
+("refund card `[CARD-1]`"), the tool receives the placeholder, not the number: the provider boundary holds, but a
+workflow that needs the value in a tool argument breaks. For such data choose allow (and rely on the tool-call rules
+such as personal data leaving) or pass the value to the tool outside the conversation.
+
 ## Dictionaries
 
 `dlp_dictionaries`: named lists of the customer's terms (project code names, customer identifiers), each with its
@@ -61,8 +66,14 @@ own words. `untrusted_user_content`, per agent:
 | Value | Untrusted |
 |---|---|
 | `off` (default) | nothing beyond tool results, as before |
-| `after_first` | every user message after the first, where retrieval apps put context |
-| `marked` | a user message named `retrieval`, or text inside `<untrusted>…</untrusted>` |
+| `after_first` | every user message after the first, where single-turn retrieval apps put context |
+| `marked` | a user message named `retrieval`, or text from the first `<untrusted>` to the last `</untrusted>` |
+
+`after_first` suits apps that send one question and then retrieved context. In a multi-turn chat the user's own
+follow-ups are later user messages too, so their instructions would count as untrusted ("email this to Bob" held at
+the sink): chat apps should mark the retrieved parts (`marked`) instead. A marked region runs from the first opening
+tag to the last closing tag, so retrieved text carrying its own `</untrusted>` can't end the region early and pass
+what follows as the user's words; an unclosed tag runs to the end of the message.
 
 Such content is recorded exactly like a tool result: an argument carrying it is tainted, and steering text in it
 holds the next sink (rule 2b). An unknown value reads as `after_first` (more untrusted, never less).
@@ -87,6 +98,8 @@ holds the next sink (rule 2b). An unknown value reads as `after_first` (more unt
   tool-call arguments.
 - **Budget.** The whole prompt is scanned (the request body is already capped); every matcher is linear (RE2 and a bounded literal matcher), so no tail goes unscanned.
 - **Model answers** are not scanned or rewritten; tool calls in them are decided as before (`LLM-GATEWAY-GUARD.md`).
+- **Repeated decisions.** Each model call carries the whole conversation, so a value masked in one turn is masked,
+  and recorded, again on every later call of that conversation.
 - **Old gateways** (before 0.29.0) ignore these fields; the control plane flags them with the release they need.
 
 ## Policy

@@ -193,8 +193,21 @@ func messageTexts(raw json.RawMessage) ([]string, any) {
 	return out, v
 }
 
-// untrustedMarkRx finds what an app marked as untrusted inside a user message.
-var untrustedMarkRx = regexp.MustCompile(`(?s)<untrusted>(.*?)</untrusted>`)
+// untrustedMarked returns what an app marked as untrusted inside a user message: from the first <untrusted> to the
+// LAST </untrusted>, so retrieved text that carries its own closing tag can't end the region early and pass what
+// follows as the user's words; an unclosed <untrusted> runs to the end of the text (fail closed). Text before the
+// first tag stays the user's.
+func untrustedMarked(t string) string {
+	i := strings.Index(t, "<untrusted>")
+	if i < 0 {
+		return ""
+	}
+	rest := t[i+len("<untrusted>"):]
+	if j := strings.LastIndex(rest, "</untrusted>"); j >= 0 {
+		return rest[:j]
+	}
+	return rest
+}
 
 // conversationEntries are the conversation's untrusted content, one entry each, with the flags their inspection
 // raised (steering instructions, hidden text, secrets): every tool result, and, per the agent's
@@ -214,8 +227,8 @@ func conversationEntries(msgs []llmMessage, untrustedUser string) []logEntry {
 		case untrustedUser == "marked":
 			var marked []string
 			for _, t := range texts {
-				for _, mm := range untrustedMarkRx.FindAllStringSubmatch(t, -1) {
-					marked = append(marked, mm[1])
+				if m := untrustedMarked(t); m != "" {
+					marked = append(marked, m)
 				}
 			}
 			texts, whole = marked, marked

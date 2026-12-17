@@ -20,9 +20,11 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Reason wording for `prompt.dlp_block` and `prompt.dlp_masked` in the one source (`xtrom-engine` 0.4.9,
   `@xtrom-ai/sdk` 0.8.11), so the local CLI and consoles read the same words.
 - **Retrieved content as untrusted** (gateway). `untrusted_user_content` per agent: `after_first` treats every user
-  message after the first (where retrieval apps put context) as untrusted, `marked` only a message named `retrieval`
-  or text inside `<untrusted>…</untrusted>`; such content taints tool calls exactly like a tool result. Off by
-  default (`XTROM_UNTRUSTED_USER_CONTENT` without a control plane).
+  message after the first (single-turn retrieval apps) as untrusted, `marked` only a message named `retrieval` or text
+  from the first `<untrusted>` to the last `</untrusted>` (so retrieved text can't close the region early; an unclosed
+  tag runs to the end); such content taints tool calls exactly like a tool result. Off by default
+  (`XTROM_UNTRUSTED_USER_CONTENT` without a control plane). Multi-turn chat apps should use `marked`: with
+  `after_first` the user's own follow-ups would count as untrusted.
 
 ## [0.28.0] - 2026-12-17
 
