@@ -506,7 +506,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, Action: tool, Dest: dest,
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
-			AmountBand: tg.AmountBand, ArgData: tg.ArgData}
+			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
 	}
 	sensitive := pol.sensitive(tool)
 	// A read of a site the organisation trusts (policy allowlisted_reads, the tool listed as mcp:<tool> in its

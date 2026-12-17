@@ -158,6 +158,7 @@ type Decision struct {
 	ArgBytes   string   `json:"arg_bytes,omitempty"`
 	AmountBand string   `json:"amount_band,omitempty"`
 	ArgData    []string `json:"arg_data,omitempty"`
+	ArgNames   []string `json:"arg_names,omitempty"` // argument names, never values (target.go)
 	// Approvals that work (allowances.go): the session read untrusted content, a privacy-safe session
 	// id, the opaque keyed fingerprint of a held call ("approve this exact call"), and the allowance
 	// that let an otherwise-held call run.
@@ -773,7 +774,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
-			AmountBand: tg.AmountBand, ArgData: tg.ArgData}
+			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
 	}
 	if !caps[r.Action] {
 		return d("BLOCK", "L4:scope", "action not in capabilities", rcScopeDeny)
