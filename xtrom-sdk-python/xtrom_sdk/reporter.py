@@ -36,6 +36,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
+from typing import Any
 
 INGEST_PATH = "/v1/ingest"
 HEARTBEAT_MAX_IDENTITIES = 200  # matches the control plane cap; overflow sets identities_truncated
@@ -173,6 +175,8 @@ class DecisionReporter:
         self._hb_lat: list[int] = []
         self._hb_mode: str | None = None
         self._hb_policy: str | None = None
+        # Where the heartbeat reads the enforced policy for its fingerprint (Session.attach); None → not reported.
+        self._policy_source: Callable[[], Any] | None = None
         self.instance_id = _instance_id()
         self.stream = uuid.uuid4().hex[:16]  # new per process: a restart starts a fresh count
         self._seq = 0
@@ -254,7 +258,21 @@ class DecisionReporter:
             ev["mode"] = mode
         if policy:
             ev["policy_version"] = policy
+        if self._policy_source is not None:
+            from .fingerprint import policy_fingerprint
+
+            try:
+                fp = policy_fingerprint(self._policy_source())
+            except Exception:  # noqa: BLE001 — a heartbeat is sent whatever the policy source does
+                fp = ""
+            if fp:
+                ev["policy_fingerprint"] = fp
         return ev
+
+    def attach_policy(self, source: Callable[[], Any]) -> None:
+        """Report a fingerprint of the policy `source()` returns in every heartbeat (read at each beat, so a policy
+        changed at runtime is reported as changed)."""
+        self._policy_source = source
 
     def _beat_due(self) -> bool:
         if self._hb_every <= 0 or time.monotonic() < self._hb_next:

@@ -6,6 +6,16 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **SDK heartbeats say which policy the instance enforces** (`xtrom-sdk` and `xtrom` 0.6.3, `@xtrom-ai/sdk` 0.8.9).
+  An SDK's policy lives in code and usually has no version, so a control plane couldn't tell which policy an
+  instance ran, or that two instances of one agent ran different ones. Each heartbeat now carries
+  `policy_fingerprint`: `pf_` and 16 hex digits of a SHA-256 over the policy's decision settings, canonicalised so
+  the same policy always gives the same value. It's read at every beat, so a policy changed at runtime shows up.
+  Secret material (`secret_fingerprints`) and the `version` label are never part of it. Fingerprints compare between
+  instances of the same SDK.
+
 ### Fixed
 
 - **Gateway decisions say which kinds of personal data a call carried** (gateway). The gateway worked out the classes
