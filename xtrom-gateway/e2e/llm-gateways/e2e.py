@@ -157,7 +157,8 @@ def up():
 
 def model_saw():
     """What the scripted model last received, as one string (its messages' contents)."""
-    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+    # A fixed URL on the CI runner's loopback (the scripted model's container); nothing crosses a network.
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected, python.lang.security.audit.insecure-transport.urllib.insecure-urlopen.insecure-urlopen  # noqa: E501
     with urllib.request.urlopen(MODEL_LAST, timeout=10) as r:  # noqa: S310 - the fixed local test model
         return json.dumps(json.loads(r.read().decode())["messages"])
 
