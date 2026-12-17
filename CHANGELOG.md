@@ -6,6 +6,18 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Xtrom as the guardrail inside LiteLLM** (gateway). With `XTROM_LLM_GUARD=litellm` the gateway serves LiteLLM's
+  Generic Guardrail API (`api_base` `https://<gateway>/v1/guard/litellm`, `mode: [pre_call, post_call]`). Every tool
+  call in a model's answer is decided exactly as `/v1/authorize` decides it, under the calling key's Xtrom agent and
+  its signed policy, with the conversation as provenance: tool results the agent read are untrusted, an argument that
+  carries their content is blocked at a sink, and a conversation that read steering or secret content asks a person
+  before a sink or off-allowlist egress. A blocked or held call blocks the answer with the reason; a hold is
+  approvable once and the retry passes. Only LiteLLM's own caller token may call the guard, caller authentication is
+  required, an unmapped key is refused, and a response whose conversation was never seen is decided as untrusted.
+  Decisions carry `integration: "litellm"`. Helm: `llmGuard.*`. Design: `docs/design/LLM-GATEWAY-GUARD.md`.
+
 ## [0.27.0] - 2026-12-17
 
 ### Added

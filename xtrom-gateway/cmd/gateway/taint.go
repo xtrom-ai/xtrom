@@ -337,6 +337,36 @@ type Tracker struct {
 	hosts   map[string]uint8
 	hostQ   []string
 	flags   []string // result flags the session has ingested (sorted, closed enum)
+	marks   []string // named events the session recorded (logEntry.Mark); a handful at most
+}
+
+// mark records a named event (idempotent, bounded).
+func (t *Tracker) mark(m string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, x := range t.marks {
+		if x == m {
+			return
+		}
+	}
+	if len(t.marks) < 8 {
+		t.marks = append(t.marks, m)
+	}
+}
+
+// marked reports whether the session recorded the event m. A lost session has recorded nothing provable.
+func (t *Tracker) marked(m string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lost {
+		return false
+	}
+	for _, x := range t.marks {
+		if x == m {
+			return true
+		}
+	}
+	return false
 }
 
 // addResultFlags folds one result's inspection flags into the session's context.

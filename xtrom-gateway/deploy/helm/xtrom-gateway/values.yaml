@@ -198,3 +198,17 @@ affinity: {}
 agentcoreHook: false
 # The identity of the interceptor's caller token (its line in the caller tokens): only it may call the hook.
 agentcoreHookCaller: ""
+
+# LLM gateways (docs/design/LLM-GATEWAY-GUARD.md): serve LiteLLM's Generic Guardrail API at
+# POST /v1/guard/litellm/beta/litellm_basic_guardrail_api (LiteLLM api_base: https://<gateway>/v1/guard/litellm,
+# mode pre_call and post_call). Every tool call in a model answer is decided as on /v1/authorize.
+llmGuard:
+  litellm: false
+  # The identity of the LiteLLM proxy's caller token (its line in the caller tokens): only it may call the guard.
+  caller: ""
+  # Which Xtrom agent decides a LiteLLM key's calls: by key alias, then team alias, then the default (optional).
+  # A caller that matches nothing is refused.
+  agents:
+    keys: {}
+    teams: {}
+    default: ""

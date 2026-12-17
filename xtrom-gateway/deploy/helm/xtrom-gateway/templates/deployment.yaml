@@ -97,6 +97,22 @@ spec:
             - name: XTROM_AGENTCORE_HOOK_CALLER
               value: {{ .Values.agentcoreHookCaller | quote }}
             {{- end }}
+            {{- if .Values.llmGuard.litellm }}
+            {{- if and (not .Values.inboundAuth.allowUnauthenticated) (not .Values.llmGuard.caller) }}
+            {{- fail "llmGuard.litellm needs llmGuard.caller: the identity of the LiteLLM proxy's caller token" }}
+            {{- end }}
+            {{- with .Values.llmGuard.agents }}
+            {{- if not (or .keys .teams .default) }}
+            {{- fail "llmGuard.litellm needs llmGuard.agents: map LiteLLM keys or teams (or a default) to Xtrom agents" }}
+            {{- end }}
+            {{- end }}
+            - name: XTROM_LLM_GUARD
+              value: "litellm"
+            - name: XTROM_LLM_GUARD_CALLER
+              value: {{ .Values.llmGuard.caller | quote }}
+            - name: XTROM_LLM_GUARD_AGENTS
+              value: {{ dict "keys" (.Values.llmGuard.agents.keys | default dict) "teams" (.Values.llmGuard.agents.teams | default dict) "default" (.Values.llmGuard.agents.default | default "") | toJson | quote }}
+            {{- end }}
             {{- with .Values.inboundAuth.idp }}
             {{- if .issuer }}
             {{- if not (and .audience .jwksUrl .agents) }}
