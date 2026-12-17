@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-17
+
 ### Added
 
 - **SDK heartbeats say which policy the instance enforces** (`xtrom-sdk` and `xtrom` 0.6.3, `@xtrom-ai/sdk` 0.8.9).
