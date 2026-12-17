@@ -144,6 +144,8 @@ type Decision struct {
 	AgentcoreGateway string `json:"agentcore_gateway,omitempty"`
 	// Integration: the LLM gateway whose guardrail call this decision answered ("litellm"; guard.go).
 	Integration string `json:"integration,omitempty"`
+	// PromptData: what a prompt carried to the model, as class → count (dlp.go); never the values.
+	PromptData map[string]int `json:"prompt_data,omitempty"`
 	// Dest is the DESTINATION host this decision targeted (hostOf(Arg.Host) — a DNS host / ip[:port],
 	// NOT a secret). It feeds the control plane's LATERAL-MOVEMENT detector (TA0008): the decision
 	// event carries where the agent was trying to go. omitempty → decisions with no host-bearing arg
@@ -284,6 +286,10 @@ type tuning struct {
 	// personal data, {card|ssn|emails: allow|step_up|block}. Absent → allow; any other value blocks (fail closed).
 	// Parity: core.Policy.pii_egress.
 	piiEgress map[string]string
+	// dlp: what a prompt may carry to the model provider, per class (dlp.go). The zero value blocks secrets and
+	// allows the rest. untrustedUser: which user messages count as untrusted content (guard.go; "" = off).
+	dlp           dlpPolicy
+	untrustedUser string
 	// directory: read tools that list the organisation's own users, channels or accounts; a plan may choose a
 	// destination from their results (docs/design/GATEWAY-PLANS.md).
 	directory map[string]bool
@@ -1747,6 +1753,15 @@ func main() {
 		d.policyOffline = func() bool {
 			s, _ := pcache.PolicyState() // "expired" never decides: those calls fail closed
 			return s == "offline"
+		}
+	}
+	if pcache == nil {
+		// Standalone (no control plane): what prompts may carry to the model, from the environment, as XTROM_CAPS sets
+		// the capabilities. Ignored with a control plane, whose signed policy decides.
+		if tun, err := standaloneDLPTuning(getenv); err != nil {
+			log.Fatalf("%v — refusing to start", err)
+		} else if tun != nil {
+			d.tuneGet = func() tuning { return *tun }
 		}
 	}
 	d.allowances, d.agent, d.agents, d.intel = acache, gwAgent, agents, intelCache

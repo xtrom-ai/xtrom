@@ -6,6 +6,7 @@ services:
     image: python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8
     command: ["python", "/app/mock_llm.py"]
     volumes: ["./mock_llm.py:/app/mock_llm.py:ro"]
+    ports: ["127.0.0.1:9000:9000"]
   gateway:
     build: { context: ../.. }
     environment:
@@ -17,6 +18,10 @@ services:
       XTROM_LLM_GUARD: litellm,portkey
       XTROM_LLM_GUARD_CALLER: llm-gateway
       XTROM_LLM_GUARD_AGENTS: '{"default":"svc-support","paths":["svc-support"]}'
+      # What prompts may carry to the model (standalone: from the environment; with a control plane, the policy).
+      XTROM_PROMPT_DLP: '{"card":"mask","iban":"mask"}'
+      XTROM_DLP_DICTIONARIES: '[{"name":"codenames","action":"mask","terms":["Project Apollo"]}]'
+      XTROM_UNTRUSTED_USER_CONTENT: after_first
       # one caller: the LLM gateways' token (sha256 of e2e-llm-gateway-caller-token)
       XTROM_INBOUND_TOKENS: "llm-gateway da91167b7c62984f84bbb8facf0546230fd1bf4dac6b65c403e7142c3ea173a8"
   litellm:

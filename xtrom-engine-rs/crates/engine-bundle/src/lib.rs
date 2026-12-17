@@ -525,7 +525,7 @@ mod tests {
             assert_ne!(policy.env, "");
             count += 1;
         }
-        assert_eq!(count, 7, "expected 7 shipped example bundles");
+        assert_eq!(count, 8, "expected 8 shipped example bundles");
     }
 
     // ── Signed-bundle (ES256) verification ──────────────────────────────────────────────────────
