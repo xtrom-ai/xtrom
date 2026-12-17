@@ -294,6 +294,20 @@ func (c *AllowanceCache) Use(h hold, now time.Time) *allowance {
 	return a
 }
 
+// Peek reports the allowance that would cover h, spending nothing (the LLM guard's dry run). nil when nothing covers
+// it or the bundle is stale.
+func (c *AllowanceCache) Peek(h hold, now time.Time) *allowance {
+	if c == nil || h.ReasonCode == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastOK.IsZero() || now.Sub(c.lastOK) > c.maxStale {
+		return nil
+	}
+	return matchAllowance(c.items, h, now, c.spent)
+}
+
 // spendOnline spends a single-use allowance at the control plane. true only on its explicit "spent".
 func (c *AllowanceCache) spendOnline(id string) bool {
 	if c.spend != nil {

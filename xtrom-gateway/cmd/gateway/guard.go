@@ -262,22 +262,39 @@ func (g *llmGuard) decideToolCalls(agent, sessTag, via string, calls []llmToolCa
 	}
 	d, ok := g.d.forAgent(agent)
 	var blocked []string
-	for _, tc := range calls {
-		name := strings.TrimSpace(tc.Function.Name)
-		if !ok {
+	if !ok {
+		for _, tc := range calls {
+			name := strings.TrimSpace(tc.Function.Name)
 			dec := stampDecision(Decision{Verdict: "BLOCK", Layer: "L0:fail-closed", Reason: "no verified policy for this agent yet",
 				ReasonCode: rcFailClosed, Action: name, Identity: agent, Tenant: g.d.tenant, Integration: via})
 			audit(dec)
 			failClosedTotal.Inc()
 			blocked = append(blocked, guardBlockLine(name, dec))
-			continue
 		}
+		return strings.Join(blocked, "; ")
+	}
+	reqs := make([]Req, len(calls))
+	for i, tc := range calls {
 		args := toolArgs(tc.Function.Arguments)
-		req := Req{Identity: agent, Action: name, Args: buildArgs(args, tr),
+		reqs[i] = Req{Identity: agent, Action: strings.TrimSpace(tc.Function.Name), Args: buildArgs(args, tr),
 			ctxTainted: tr.contextSteered(), via: via, sessTag: sessTag, taintSrc: tr.taintTags(args)}
-		out := d.authorizeOne(req, "", "", start)
+	}
+	// The answer runs only if every call in it may. A dry pass first (nothing recorded, no approval spent): when any
+	// call would still be refused, every call is recorded without spending an approval, so an approval is never
+	// used up on a call that won't run because its neighbour was blocked.
+	runs := true
+	for _, r := range reqs {
+		r.dry = true
+		if d.authorizeOne(r, "", "", start).dec.Verdict != "ALLOW" {
+			runs = false
+			break
+		}
+	}
+	for _, r := range reqs {
+		r.noAllowance = !runs
+		out := d.authorizeOne(r, "", "", start)
 		if out.dec.Verdict != "ALLOW" {
-			blocked = append(blocked, guardBlockLine(name, out.dec))
+			blocked = append(blocked, guardBlockLine(r.Action, out.dec))
 		}
 	}
 	if len(blocked) == 0 {
@@ -293,8 +310,9 @@ func guardBlockLine(tool string, d Decision) string {
 		why = d.ReasonCode
 	}
 	if d.Verdict == "STEP_UP" {
-		return fmt.Sprintf("Xtrom is holding tool call %s for approval [%s]: %s (decision %s; approve it in Xtrom, then retry)",
-			tool, d.Layer, why, d.ID)
+		return fmt.Sprintf("Xtrom is holding tool call %s for approval [%s]: %s (decision %s). Approve it in Xtrom, then retry: "+
+			"an approval of this exact call covers only the same arguments, so if the model may word the call differently, "+
+			"approve its destination for a while where Xtrom offers that", tool, d.Layer, why, d.ID)
 	}
 	return fmt.Sprintf("Xtrom blocked tool call %s [%s]: %s (decision %s)", tool, d.Layer, why, d.ID)
 }
@@ -377,8 +395,9 @@ func liteLLMGuard(g *llmGuard) http.HandlerFunc {
 
 // portkeyGuardInput is the Portkey webhook body (the fields this guard reads).
 type portkeyGuardInput struct {
-	EventType string `json:"eventType"` // beforeRequestHook | afterRequestHook
-	Request   struct {
+	EventType   string `json:"eventType"`   // beforeRequestHook | afterRequestHook
+	RequestType string `json:"requestType"` // chatComplete | complete | embed | … (see portkeyRequestTypes)
+	Request     struct {
 		JSON struct {
 			Messages []llmMessage `json:"messages"`
 			Stream   bool         `json:"stream"`
@@ -390,12 +409,22 @@ type portkeyGuardInput struct {
 			Choices []struct {
 				Message struct {
 					ToolCalls []llmToolCall `json:"tool_calls"`
+					// the legacy single function call, which can still run a tool
+					FunctionCall *struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function_call"`
 				} `json:"message"`
 			} `json:"choices"`
 		} `json:"json"`
 		StatusCode *int `json:"statusCode"`
 	} `json:"response"`
 }
+
+// portkeyRequestTypes says what the guard does with each kind of Portkey request: "decide" (chat completions, whose
+// answer's tool calls it reads), "pass" (kinds that can't call a tool). Any other kind (the Responses API, Anthropic
+// messages, a raw proxied request) has an answer shape this guard doesn't read, so it is refused rather than passed.
+var portkeyRequestTypes = map[string]string{"chatComplete": "decide", "complete": "pass", "embed": "pass"}
 
 // portkeyGuardOutput is the webhook answer: verdict false blocks when the hook has deny: true.
 type portkeyGuardOutput struct {
@@ -427,6 +456,16 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a Portkey webhook payload"})
 			return
 		}
+		switch portkeyRequestTypes[in.RequestType] {
+		case "pass":
+			writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
+			return
+		case "decide":
+		default:
+			writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: fmt.Sprintf("Xtrom refused the call: through "+
+				"Portkey it checks chat completions, and this is a %q request whose tool calls it can't read", logSafe(in.RequestType))})
+			return
+		}
 		switch in.EventType {
 		case "beforeRequestHook":
 			// Portkey runs the after hook on a stream only once it has been delivered (status 246, the answer already
@@ -444,8 +483,13 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 			return
 		}
 		var calls []llmToolCall
-		for _, c := range in.Response.JSON.Choices {
+		for i, c := range in.Response.JSON.Choices {
 			calls = append(calls, c.Message.ToolCalls...)
+			if fc := c.Message.FunctionCall; fc != nil {
+				legacy := llmToolCall{ID: fmt.Sprintf("function_call_%d", i), Type: "function"}
+				legacy.Function.Name, legacy.Function.Arguments = fc.Name, fc.Arguments
+				calls = append(calls, legacy)
+			}
 		}
 		if len(in.Response.JSON.Choices) == 0 && (in.Request.IsStreaming || in.Request.JSON.Stream) {
 			// A streamed answer this hook can't see: its tool calls would pass unchecked.

@@ -29,8 +29,12 @@ holds and evidence as every other path, and no plugin code to maintain per gatew
   egress off the allowlist, waits for a person. `/v1/authorize` gains the rule behind a flag only the guard sets, so
   its own behaviour is unchanged.
 - **A blocked or held call blocks the whole answer**, with the reason and the decision id. A hold says how to release
-  it: approve it in Xtrom, then retry. The approval is the existing exact-call allowance (`call_fp`), so the same
-  call passes on retry and a different one doesn't.
+  it: approve it in Xtrom, then retry. An exact-call approval (`call_fp`) covers only the same arguments, and a
+  retried model call may word them differently, so the message says to approve the destination for a while where
+  Xtrom offers that scope.
+- **An answer runs only if every call in it may.** The guard decides the answer's calls dry first (nothing recorded,
+  no approval spent). If any would still be refused, every call is recorded without spending an approval, so a
+  one-time approval is never used up on a call that didn't run because its neighbour was blocked.
 - **Not here:** scanning prompts for secrets and personal data on their way to the model provider (that is the DLP
   work, next sprint), and rewriting answers (the guard allows or blocks; it never edits a tool call).
 
@@ -137,6 +141,10 @@ they do.
   it.
 - **Oversized or hostile payloads.** Bodies are capped at the MCP proxy's limit; at most 64 tool calls per answer
   (more is refused); a malformed body is a 400, which LiteLLM treats as a guardrail error and blocks.
+- **An answer shape the guard can't read.** Through Portkey only chat completions are decided (legacy
+  `function_call` included); completions and embeddings, which can't call a tool, pass; any other kind of request
+  (the Responses API, Anthropic messages, a raw proxied request) is refused in the before hook. LiteLLM extracts tool
+  calls itself for chat completions, the Responses API and Anthropic messages.
 - **A panic** is an audited block answered as `BLOCKED` in LiteLLM's own terms (the generic fail-closed answer is
   `/v1/authorize`-shaped and LiteLLM would read its fields as an unknown action).
 - **Monitor mode and the kill switch** behave as on `/v1/authorize`: recorded with the real verdict, the call goes
@@ -148,8 +156,10 @@ they do.
   is read as the user's own words: only tool results are untrusted. Retrieval sent as a tool result is covered. The
   follow-up is a per-agent setting that treats every user message after the first, or marked parts of it, as
   untrusted.
-- **Answers are allowed or blocked, never edited**: one blocked call blocks the whole answer, and the other calls in
-  it are recorded as decided but never ran.
+- **Answers are allowed or blocked, never edited**: one blocked call blocks the whole answer. The other calls in it
+  are recorded with their own verdicts (an allowed one as allowed) though none of them ran.
+- **Session-scoped approvals don't apply**: each model call is its own session here, so approve the exact call or
+  the destination for a while.
 - **The calling key picks the policy**: the guard trusts the LLM gateway's report of which key called, as it trusts
   that gateway's own authentication.
 

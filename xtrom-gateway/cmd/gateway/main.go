@@ -101,6 +101,9 @@ type Req struct {
 	via        string
 	sessTag    string
 	taintSrc   []string
+	// dry: decide only (no rate-limit token, no audit, approvals checked but never spent); noAllowance: decide and
+	// record without spending any approval. The guard uses both so an answer it refuses never spends one.
+	dry, noAllowance bool
 }
 
 // annotate stamps what the guard knows on a decision about req (a no-op for /v1/authorize).
@@ -1108,7 +1111,7 @@ func (d authzDeps) forAgent(agent string) (authzDeps, bool) {
 // Every path is audited here; the caller only writes the answer. Shared by /v1/authorize and the LLM-gateway
 // guard (guard.go), so a tool call is decided the same way whichever door it came through.
 func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.Time) authorizeOutcome {
-	if d.limiter != nil {
+	if d.limiter != nil && !req.dry {
 		if ok, wait := d.limiter.Allow(d.tenant, req.Identity); !ok {
 			secs := int(wait.Seconds())
 			if secs < 1 {
@@ -1124,9 +1127,13 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 			dec.Ts = time.Now().UTC().Format(time.RFC3339)
 			dec.Tenant = d.tenant
 			dec = req.annotate(dec)
-			audit(dec)
+			if !req.dry {
+				audit(dec)
+			}
 			rateLimitTotal.Inc()
-			recordAuthorize(dec.Verdict, start)
+			if !req.dry {
+				recordAuthorize(dec.Verdict, start)
+			}
 			return authorizeOutcome{dec: dec, status: 429, retryAfter: secs}
 		}
 	}
@@ -1146,9 +1153,13 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		dec.Ts = time.Now().UTC().Format(time.RFC3339)
 		dec.Tenant = d.tenant
 		dec = req.annotate(dec)
-		audit(dec)
+		if !req.dry {
+			audit(dec)
+		}
 		killSwitchAllow.Inc()
-		recordAuthorize(dec.Verdict, start)
+		if !req.dry {
+			recordAuthorize(dec.Verdict, start)
+		}
 		return authorizeOutcome{dec: dec, status: 200}
 	}
 	// A held agent (quarantine, SOC hold) is held in monitor mode too: only the kill switch above outranks it.
@@ -1162,8 +1173,12 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 			})
 			dec.Tenant = d.tenant
 			dec = req.annotate(dec)
-			audit(dec)
-			recordAuthorize(dec.Verdict, start)
+			if !req.dry {
+				audit(dec)
+			}
+			if !req.dry {
+				recordAuthorize(dec.Verdict, start)
+			}
 			return authorizeOutcome{dec: dec, status: 200}
 		case "hold":
 			holdAll = true
@@ -1192,9 +1207,13 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 			dec.Ts = time.Now().UTC().Format(time.RFC3339)
 			dec.Tenant = d.tenant
 			dec = req.annotate(dec)
-			audit(dec)
+			if !req.dry {
+				audit(dec)
+			}
 			failClosedTotal.Inc()
-			recordAuthorize(dec.Verdict, start)
+			if !req.dry {
+				recordAuthorize(dec.Verdict, start)
+			}
 			return authorizeOutcome{dec: dec, status: 200}
 		}
 		effCaps = c
@@ -1243,8 +1262,16 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 	if dec.Verdict == "STEP_UP" {
 		dec.CallFp = callFP(req.Action, req.Args)
 		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
-			dec = applyAllowance(dec, d.allowances, hold{Action: req.Action, ReasonCode: dec.ReasonCode,
-				DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted})
+			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted}
+			switch {
+			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
+			case req.dry:
+				if d.allowances.Peek(h, time.Now()) != nil {
+					dec.Verdict = "ALLOW" // would be covered; nothing is spent in a dry run
+				}
+			default:
+				dec = applyAllowance(dec, d.allowances, h)
+			}
 		}
 	}
 	dec.PolicyVersion = policyVersion
@@ -1260,8 +1287,12 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		dec.Mode = "monitor" // recorded with its real verdict: the control plane counts it as a would-block
 	}
 	dec = req.annotate(dec)
-	audit(dec) // structured decision log (ship to WORM/telemetry sink)
-	recordAuthorize(dec.Verdict, start)
+	if !req.dry {
+		audit(dec) // structured decision log (ship to WORM/telemetry sink)
+	}
+	if !req.dry {
+		recordAuthorize(dec.Verdict, start)
+	}
 	return authorizeOutcome{dec: callerView(dec), status: 200}
 }
 
