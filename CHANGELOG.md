@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-17
+
 ### Added
 
 - **Xtrom as the guardrail inside LiteLLM and Portkey** (gateway). With `XTROM_LLM_GUARD=litellm,portkey` the
