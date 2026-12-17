@@ -833,6 +833,19 @@ export interface TargetSignals {
   amount_band?: string;
   /** Personal data IN the non-destination arguments, as sorted classes (card, emails, ssn); never the values. */
   arg_data?: string[];
+  /** Sorted names of the call's arguments, never their values. All or nothing: only when there are at most 32 and
+   *  every name is identifier-shaped and not data-shaped (6 digits or 16 hex characters in a row). */
+  arg_names?: string[];
+}
+const ARG_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const ARG_NAME_DATA_RE = /[0-9]{6}|[0-9A-Fa-f]{16}/;
+const MAX_ARG_NAMES = 32;
+/** The call's argument names, sorted (code-point order, as Python's sorted(); the names are ASCII), or null. */
+export function argNamesOf(args: Record<string, unknown>): string[] | null {
+  const names = Object.keys(args);
+  if (names.length === 0 || names.length > MAX_ARG_NAMES) return null;
+  if (!names.every((k) => ARG_NAME_RE.test(k) && !ARG_NAME_DATA_RE.test(k))) return null;
+  return names.sort();
 }
 const INTERNAL_SUFFIXES = [".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet"];
 const PATH_TOKENS = new Set(["path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source",
@@ -991,6 +1004,8 @@ export function targetSignals(args: Record<string, unknown>, allow: Set<string> 
     for (const k of Object.keys(args)) raw[k] = rawOf(args[k]);
     const data = argDataClasses(raw, (k) => isDestinationArg(k));
     if (data.length) out.arg_data = data;
+    const names = argNamesOf(args);
+    if (names) out.arg_names = names;
     return out;
   } catch { return {}; }
 }

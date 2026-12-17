@@ -148,6 +148,15 @@ settles a transfer from its band when the whole band is above or within the limi
 (a band the limit falls inside, or an event from an engine that predates bands) in `totals.amount_unknown`
 with the `amount_at_most_threshold` assumption, rather than guessing.
 
+## Argument names in decisions (0.4.8)
+
+Decisions also record `arg_names`: the sorted names of the call's arguments, never their values (target signals,
+pinned by `xtrom-engine/target_golden.json`). All or nothing: only when there are at most 32 and every name is
+identifier-shaped and not data-shaped (six digits or sixteen hex characters in a row), so a list is always complete
+and a key that holds data is never sent. A control plane uses them to
+check that an `amount_args` name it is about to add is one the tool's calls actually pass, and replay uses them to
+tell a call that had no amount argument at all (held as unreadable) from one whose amount it can't see.
+
 ## Done when
 
 - Python, TypeScript, Go and Rust agree on golden vectors that set both fields; the gateway enforces both from

@@ -208,6 +208,43 @@ VECTORS: list[dict] = [
         "args": {"body": "x" * (16 * 1024) + " 4111111111111111"},
         "want": {"arg_data": None},
     },
+    # arg_names: argument names, never values, sorted by code point. All or nothing, so a list is always complete.
+    {
+        "note": "argument names are sorted, values never appear",
+        "args": {"value": "1,000", "to": "acct-9", "Memo": "rent"},
+        "want": {"arg_names": ["Memo", "to", "value"]},
+    },
+    {
+        "note": "name punctuation",
+        "args": {"ok.name-1": 1, "_private": 2},
+        "want": {"arg_names": ["_private", "ok.name-1"]},
+    },
+    {
+        "note": "a name that isn't an identifier: no names at all",
+        "args": {"cfo@corp.example": "x", "to": "y"},
+        "want": {"arg_names": None},
+    },
+    {"note": "a name starting with a digit", "args": {"4th": "x", "to": "y"}, "want": {"arg_names": None}},
+    {"note": "a name with a space", "args": {"has space": "x"}, "want": {"arg_names": None}},
+    {"note": "a non-ascii name", "args": {"ünicode": "x"}, "want": {"arg_names": None}},
+    {"note": "a name over 64 characters", "args": {"a" * 65: "x"}, "want": {"arg_names": None}},
+    {
+        "note": "a name carrying an account number",
+        "args": {"acct_4111111111111111": "x", "to": "y"},
+        "want": {"arg_names": None},
+    },
+    {"note": "a name carrying a token", "args": {"key_9f86d081884c7d65": "x"}, "want": {"arg_names": None}},
+    {
+        "note": "short digit runs are fine",
+        "args": {"line2": "x", "v20251": "y"},
+        "want": {"arg_names": ["line2", "v20251"]},
+    },
+    {
+        "note": "32 names",
+        "args": {f"k{i:02d}": i for i in range(32)},
+        "want": {"arg_names": [f"k{i:02d}" for i in range(32)]},
+    },
+    {"note": "33 names: none", "args": {f"k{i:02d}": i for i in range(33)}, "want": {"arg_names": None}},
 ]
 
 

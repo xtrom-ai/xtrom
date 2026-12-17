@@ -160,8 +160,8 @@ older than the last one accepted; anything else means enforce.
 - **Signals v2.** Each decision carries a sink class, coarse taint origins and latency, plus what it
   targeted as categories: `dest_class`, `dest_fp` / `dest_root_fp` (a truncated sha256 of the
   destination host and its root, so the control plane can match known exfiltration services),
-  `dest_count`, `path_class` and `arg_bytes`. It is metadata only: argument values, destinations and
-  paths never leave the process. Pinned against the Python engine by `xtrom-engine/target_golden.json`.
+  `dest_count`, `path_class`, `arg_bytes` and `arg_names` (the names of the call's arguments, never their
+  values). It is metadata only: argument values, destinations and paths never leave the process. Pinned against the Python engine by `xtrom-engine/target_golden.json`.
 
 ## Parity and tests
 ```bash

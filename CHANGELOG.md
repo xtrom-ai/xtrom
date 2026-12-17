@@ -6,6 +6,18 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Decisions record the names of a call's arguments** (`xtrom-engine` 0.4.8, `xtrom-sdk` and `xtrom` 0.6.4,
+  `@xtrom-ai/sdk` 0.8.10, gateway). Each decision carries `arg_names`: the sorted names of the arguments the call
+  passed, never their values. All or nothing: the list is sent only when the call has at most 32 arguments and every
+  name is identifier-shaped (a letter or underscore, then letters, digits, `_`, `.` or `-`, up to 64 characters) and
+  not data-shaped (six digits or sixteen hex characters in a row, as in a dictionary keyed by account number or
+  token). So a key that holds data is never sent, and a list that is sent is complete. A control plane can check that an amount argument it is about to name in a policy is one the tool's calls actually
+  pass, and replay can tell a call with no amount argument from one whose amount it can't see. The same in the Python
+  engine, the TypeScript SDK and both gateway decision paths, pinned by `target_golden.json`; the egress proxy, which
+  sees no arguments, records none.
+
 ## [0.26.0] - 2026-12-17
 
 ### Added

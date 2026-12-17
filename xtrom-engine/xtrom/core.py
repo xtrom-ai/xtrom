@@ -1787,6 +1787,27 @@ def decision_signals(d: Decision) -> dict:
 #                (docs/design/POLICY-THRESHOLDS.md) without sending the amount itself.
 #   arg_data     sorted classes of personal data in the call's non-destination arguments: card (Luhn-valid number),
 #                emails (≥5 distinct addresses), ssn (valid SSN) — the result `pii` rules. Only the class is sent.
+#   arg_names    sorted names of the call's arguments (never their values), so a control plane can check a policy's
+#                amount_args against what calls actually pass, and replay knows which named arguments a call had.
+#                All or nothing: sent only when the call has at most MAX_ARG_NAMES arguments and every name is
+#                identifier-shaped (ARG_NAME_RE) and not data-shaped (ARG_NAME_DATA_RE: a run of 6 digits or 16 hex
+#                characters, as in a dict keyed by account number or token). So a list, when present, is complete.
+ARG_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+ARG_NAME_DATA_RE = re.compile(r"[0-9]{6}|[0-9A-Fa-f]{16}")
+MAX_ARG_NAMES = 32
+
+
+def arg_names_of(args: dict) -> list[str] | None:
+    """The call's argument names, sorted, or None when any name could carry data or there are too many."""
+    names = list(args)
+    if not 0 < len(names) <= MAX_ARG_NAMES:
+        return None
+    for k in names:
+        if not isinstance(k, str) or not ARG_NAME_RE.fullmatch(k) or ARG_NAME_DATA_RE.search(k):
+            return None
+    return sorted(names)
+
+
 _INTERNAL_SUFFIXES = (".internal", ".local", ".localhost", ".lan", ".home", ".corp", ".intranet")
 _PATH_TOKENS = frozenset(
     {"path", "file", "filename", "filepath", "dir", "directory", "src", "dst", "source", "target", "dest", "folder"}
@@ -1994,6 +2015,9 @@ def target_signals(args: dict, allowlist: Iterable[str] = ()) -> dict:
         data = arg_data_classes(args)
         if data:
             out["arg_data"] = data
+        names = arg_names_of(args)
+        if names:
+            out["arg_names"] = names
         return out
     except Exception:  # noqa: BLE001 — a signal must never break adjudication
         return {}
