@@ -200,6 +200,16 @@ jobs:
           done
           exit $bad
 
+  llm-gateways:
+    # The LLM-gateway guard against the real LiteLLM proxy and Portkey gateway (docs/design/LLM-GATEWAY-GUARD.md):
+    # injected content can't be sent out, clean calls pass, streams are refused, and both fail closed with Xtrom down.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: LiteLLM and Portkey with Xtrom as their guardrail
+        run: xtrom-gateway/e2e/llm-gateways/run.sh
   helm:
     runs-on: ubuntu-latest
     # Callers must authenticate: the chart refuses to render without the inbound token Secret.

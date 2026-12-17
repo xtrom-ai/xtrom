@@ -204,6 +204,9 @@ agentcoreHookCaller: ""
 # mode pre_call and post_call). Every tool call in a model answer is decided as on /v1/authorize.
 llmGuard:
   litellm: false
+  # Portkey's webhook guardrail: POST /v1/guard/portkey/<agent> (before and after hooks; deny: true and
+  # failOnError: true on the hook, or Portkey passes a call when the guard doesn't answer). The agent must be in paths.
+  portkey: false
   # The identity of the LiteLLM proxy's caller token (its line in the caller tokens): only it may call the guard.
   caller: ""
   # Which Xtrom agent decides a LiteLLM key's calls: by key alias, then team alias, then the default (optional).
@@ -212,3 +215,5 @@ llmGuard:
     keys: {}
     teams: {}
     default: ""
+    # agents a Portkey guardrail may name in its URL
+    paths: []

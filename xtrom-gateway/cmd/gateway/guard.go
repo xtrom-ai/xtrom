@@ -15,8 +15,21 @@ package main
 // (only post_call configured, or the record expired) is decided as if everything were untrusted: provenance
 // unknown is never clean.
 //
-// Who is calling: only the LLM gateway's own caller token may post here (XTROM_LLM_GUARD_CALLER), and it reports
-// which of its keys made the call. That key (or its team) is mapped to an Xtrom agent (XTROM_LLM_GUARD_AGENTS);
+// Streaming: LiteLLM runs a post-call guardrail on a streamed answer only after every chunk has reached the client
+// (audit-only, by its design; measured in e2e/llm-gateways), so a streamed answer can't be stopped there. The setup
+// therefore adds a second guardrail, pre_call with stream_scope: streaming, that carries
+// additional_provider_specific_params {"xtrom_scope": "refuse_streaming"}: this guard refuses every streamed call
+// before the model runs, so guarded routes fail closed on streams instead of passing them unchecked.
+//
+// Portkey ("bring your own guardrail" webhook): POST /v1/guard/portkey/<agent>. The after-request hook carries the
+// request (the conversation) and the response (the tool calls) together, so it is decided with no state between
+// calls; the before-request hook passes, except a streamed call, which it refuses: Portkey runs the after hook on a
+// stream only after delivering it. The answer is {"verdict": bool}; Portkey blocks on false only when the
+// hook says deny: true, and passes on a timeout unless failOnError: true, so the setup sets both.
+//
+// Who is calling: only the LLM gateway's own caller token may post here (XTROM_LLM_GUARD_CALLER). LiteLLM reports
+// which of its keys made the call; a Portkey guardrail names its agent in its URL, which must be one listed in
+// XTROM_LLM_GUARD_AGENTS. That key (or its team) is mapped to an Xtrom agent (XTROM_LLM_GUARD_AGENTS);
 // an unmapped caller is refused. The answer is always HTTP 200 with action NONE or BLOCKED; a malformed payload
 // is a 400, which LiteLLM treats as a guardrail error and blocks (fail_on_error defaults to true).
 
@@ -35,6 +48,9 @@ const (
 	guardRequestMark = "llm:request" // the request half of a model call was recorded
 	guardMaxCalls    = 64            // tool calls decided per model answer; more is refused (fail closed)
 	guardViaLiteLLM  = "litellm"
+	guardViaPortkey  = "portkey"
+	guardNoStreaming = "Xtrom refused the call: a streamed answer can't be checked before it reaches the agent; " +
+		"turn streaming off for routes this guardrail protects"
 )
 
 var (
@@ -44,12 +60,24 @@ var (
 )
 
 // guardAgents maps the LLM gateway's caller to an Xtrom agent: its key alias first, then its team, then the
-// default (only when the operator names one). XTROM_LLM_GUARD_AGENTS = {"keys":{alias:agent},
-// "teams":{alias:agent},"default":agent}.
+// default (only when the operator names one). An integration that names its agent in the URL (Portkey) may name
+// only an agent listed in paths. XTROM_LLM_GUARD_AGENTS = {"keys":{alias:agent}, "teams":{alias:agent},
+// "default":agent, "paths":[agent]}.
 type guardAgents struct {
 	Keys    map[string]string `json:"keys"`
 	Teams   map[string]string `json:"teams"`
 	Default string            `json:"default"`
+	Paths   []string          `json:"paths"`
+}
+
+// byPath reports whether an integration may name agent in its URL.
+func (g guardAgents) byPath(agent string) bool {
+	for _, a := range g.Paths {
+		if a == agent {
+			return true
+		}
+	}
+	return false
 }
 
 func parseGuardAgents(raw string) (guardAgents, error) {
@@ -79,8 +107,13 @@ func parseGuardAgents(raw string) (guardAgents, error) {
 	if g.Default != "" && !guardAgentRx.MatchString(g.Default) {
 		return g, fmt.Errorf("XTROM_LLM_GUARD_AGENTS: bad default agent %q", g.Default)
 	}
-	if len(g.Keys) == 0 && len(g.Teams) == 0 && g.Default == "" {
-		return g, fmt.Errorf("XTROM_LLM_GUARD_AGENTS maps nothing: name keys, teams or a default agent")
+	for _, a := range g.Paths {
+		if !guardAgentRx.MatchString(a) {
+			return g, fmt.Errorf("XTROM_LLM_GUARD_AGENTS: bad paths agent %q", a)
+		}
+	}
+	if len(g.Keys) == 0 && len(g.Teams) == 0 && g.Default == "" && len(g.Paths) == 0 {
+		return g, fmt.Errorf("XTROM_LLM_GUARD_AGENTS maps nothing: name keys, teams, paths or a default agent")
 	}
 	return g, nil
 }
@@ -120,10 +153,11 @@ type llmMessage struct {
 
 // liteLLMGuardInput is the Generic Guardrail API request body (the fields this guard reads).
 type liteLLMGuardInput struct {
-	InputType          string        `json:"input_type"`
-	CallID             string        `json:"litellm_call_id"`
-	ToolCalls          []llmToolCall `json:"tool_calls"`
-	StructuredMessages []llmMessage  `json:"structured_messages"`
+	InputType          string         `json:"input_type"`
+	CallID             string         `json:"litellm_call_id"`
+	ToolCalls          []llmToolCall  `json:"tool_calls"`
+	StructuredMessages []llmMessage   `json:"structured_messages"`
+	Params             map[string]any `json:"additional_provider_specific_params"`
 	RequestData        struct {
 		KeyAlias  string `json:"user_api_key_alias"`
 		TeamAlias string `json:"user_api_key_team_alias"`
@@ -158,9 +192,10 @@ func messageTexts(raw json.RawMessage) ([]string, any) {
 	return out, v
 }
 
-// recordConversation records the conversation's tool results as untrusted under sess, with the flags their
-// inspection raised (steering instructions, hidden text, secrets), and marks the request half as seen.
-func (g *llmGuard) recordConversation(sess string, msgs []llmMessage) {
+// conversationEntries are the conversation's tool results, one untrusted entry each, with the flags their
+// inspection raised (steering instructions, hidden text, secrets).
+func conversationEntries(msgs []llmMessage) []logEntry {
+	var out []logEntry
 	names := map[string]string{} // tool_call id → the function the model called
 	for _, m := range msgs {
 		for _, tc := range m.ToolCalls {
@@ -183,7 +218,15 @@ func (g *llmGuard) recordConversation(sess string, msgs []llmMessage) {
 		} else if m.Name != "" {
 			origin = "llm:" + m.Name
 		}
-		g.p.recordEntry(sess, logEntry{Origin: origin, Texts: texts, Flags: inspectResult(whole).Flags})
+		out = append(out, logEntry{Origin: origin, Texts: texts, Flags: inspectResult(whole).Flags})
+	}
+	return out
+}
+
+// recordConversation records the conversation under sess and marks the request half as seen (LiteLLM).
+func (g *llmGuard) recordConversation(sess string, msgs []llmMessage) {
+	for _, e := range conversationEntries(msgs) {
+		g.p.recordEntry(sess, e)
 	}
 	g.p.recordEntry(sess, logEntry{Mark: guardRequestMark})
 }
@@ -201,16 +244,21 @@ func toolArgs(raw string) map[string]any {
 	return map[string]any{"arguments": raw}
 }
 
-// decideToolCalls decides every tool call in a model answer for agent. It returns the reason to block the answer
-// ("" when every call may run).
-func (g *llmGuard) decideToolCalls(agent, sess, via string, calls []llmToolCall, start time.Time) string {
-	if len(calls) > guardMaxCalls {
-		return fmt.Sprintf("Xtrom refused the answer: %d tool calls in one answer is more than %d", len(calls), guardMaxCalls)
-	}
+// sessionTracker is the provenance a LiteLLM response half is decided with: what its request half recorded, or,
+// when that never reached us, a lost session (provenance unknown is never clean).
+func (g *llmGuard) sessionTracker(sess string) *Tracker {
 	tr := g.p.tracker(sess)
 	if !tr.marked(guardRequestMark) {
-		// The request half never reached us: provenance unknown is never clean.
-		tr = &Tracker{allow: g.p.allow, lost: true}
+		return &Tracker{allow: g.p.allow, lost: true}
+	}
+	return tr
+}
+
+// decideToolCalls decides every tool call in a model answer for agent against tr. It returns the reason to block
+// the answer ("" when every call may run).
+func (g *llmGuard) decideToolCalls(agent, sessTag, via string, calls []llmToolCall, tr *Tracker, start time.Time) string {
+	if len(calls) > guardMaxCalls {
+		return fmt.Sprintf("Xtrom refused the answer: %d tool calls in one answer is more than %d", len(calls), guardMaxCalls)
 	}
 	d, ok := g.d.forAgent(agent)
 	var blocked []string
@@ -226,7 +274,7 @@ func (g *llmGuard) decideToolCalls(agent, sess, via string, calls []llmToolCall,
 		}
 		args := toolArgs(tc.Function.Arguments)
 		req := Req{Identity: agent, Action: name, Args: buildArgs(args, tr),
-			ctxTainted: tr.contextSteered(), via: via, sessTag: sessionTag(sess), taintSrc: tr.taintTags(args)}
+			ctxTainted: tr.contextSteered(), via: via, sessTag: sessTag, taintSrc: tr.taintTags(args)}
 		out := d.authorizeOne(req, "", "", start)
 		if out.dec.Verdict != "ALLOW" {
 			blocked = append(blocked, guardBlockLine(name, out.dec))
@@ -253,17 +301,21 @@ func guardBlockLine(tool string, d Decision) string {
 
 // guardFailClosed turns a panic into an audited block answered in the guardrail's own terms: the shared
 // failClosed answers an authorize-shaped body, whose "action" field LiteLLM would read as an unknown action.
-func guardFailClosed(tenant string, h http.HandlerFunc) http.HandlerFunc {
+func guardFailClosed(tenant, via string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				dec := stampDecision(Decision{Tenant: tenant, Identity: "unknown", Action: "unknown", Verdict: "BLOCK",
-					Layer: "L0:fail-closed", ReasonCode: rcFailClosed, Integration: guardViaLiteLLM,
+					Layer: "L0:fail-closed", ReasonCode: rcFailClosed, Integration: via,
 					Reason: fmt.Sprintf("gateway panic — failing closed: %v", rec)})
 				audit(dec)
 				log.Printf("PANIC recovered in the LLM guard, failed closed: %v", rec)
-				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED",
-					BlockedReason: "Xtrom failed closed (decision " + dec.ID + ")"})
+				why := "Xtrom failed closed (decision " + dec.ID + ")"
+				if via == guardViaPortkey {
+					writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: false, Explanation: why})
+					return
+				}
+				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: why})
 			}
 		}()
 		h(w, r)
@@ -272,7 +324,7 @@ func guardFailClosed(tenant string, h http.HandlerFunc) http.HandlerFunc {
 
 // liteLLMGuard serves LiteLLM's Generic Guardrail API.
 func liteLLMGuard(g *llmGuard) http.HandlerFunc {
-	return guardFailClosed(g.d.tenant, func(w http.ResponseWriter, r *http.Request) {
+	return guardFailClosed(g.d.tenant, guardViaLiteLLM, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
@@ -303,16 +355,111 @@ func liteLLMGuard(g *llmGuard) http.HandlerFunc {
 				logSafe(in.RequestData.KeyAlias), logSafe(in.RequestData.TeamAlias))})
 			return
 		}
+		if scope, _ := in.Params["xtrom_scope"].(string); scope == "refuse_streaming" {
+			// The streaming-only guardrail: a streamed answer can't be checked before it reaches the agent.
+			log.Printf("LLM guard: refused a streamed call for %s (streaming can't be checked before delivery)", logSafe(agent))
+			writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: guardNoStreaming})
+			return
+		}
 		sess := agent + mcpSessSep + "llm:" + in.CallID
 		if in.InputType == "request" {
 			g.recordConversation(sess, in.StructuredMessages)
 			writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "NONE"})
 			return
 		}
-		if why := g.decideToolCalls(agent, sess, guardViaLiteLLM, in.ToolCalls, start); why != "" {
+		if why := g.decideToolCalls(agent, sessionTag(sess), guardViaLiteLLM, in.ToolCalls, g.sessionTracker(sess), start); why != "" {
 			writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: why})
 			return
 		}
 		writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "NONE"})
+	})
+}
+
+// portkeyGuardInput is the Portkey webhook body (the fields this guard reads).
+type portkeyGuardInput struct {
+	EventType string `json:"eventType"` // beforeRequestHook | afterRequestHook
+	Request   struct {
+		JSON struct {
+			Messages []llmMessage `json:"messages"`
+			Stream   bool         `json:"stream"`
+		} `json:"json"`
+		IsStreaming bool `json:"isStreamingRequest"`
+	} `json:"request"`
+	Response struct {
+		JSON struct {
+			Choices []struct {
+				Message struct {
+					ToolCalls []llmToolCall `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		} `json:"json"`
+		StatusCode *int `json:"statusCode"`
+	} `json:"response"`
+}
+
+// portkeyGuardOutput is the webhook answer: verdict false blocks when the hook has deny: true.
+type portkeyGuardOutput struct {
+	Verdict     bool   `json:"verdict"`
+	Explanation string `json:"explanation,omitempty"`
+}
+
+// portkeyGuard serves Portkey's webhook guardrail at /v1/guard/portkey/<agent>.
+func portkeyGuard(g *llmGuard) http.HandlerFunc {
+	return guardFailClosed(g.d.tenant, guardViaPortkey, func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
+			return
+		}
+		if g.authOn && (g.caller == "" || inboundIdentity(r) != g.caller) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the LLM gateway's caller token may call this"})
+			return
+		}
+		agent := strings.TrimPrefix(r.URL.Path, "/v1/guard/portkey/")
+		if !guardAgentRx.MatchString(agent) || !g.agents.byPath(agent) {
+			writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: fmt.Sprintf(
+				"Xtrom refused the call: %q is not an agent this guard may decide for", logSafe(agent))})
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxUpstreamBody+1))
+		var in portkeyGuardInput
+		if err != nil || len(raw) > maxUpstreamBody || json.Unmarshal(raw, &in) != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a Portkey webhook payload"})
+			return
+		}
+		switch in.EventType {
+		case "beforeRequestHook":
+			// Portkey runs the after hook on a stream only once it has been delivered (status 246, the answer already
+			// sent; measured in e2e/llm-gateways), so a stream is refused here, before the model runs.
+			if in.Request.IsStreaming || in.Request.JSON.Stream {
+				log.Printf("LLM guard: refused a streamed Portkey call for %s (streaming can't be checked before delivery)", logSafe(agent))
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: guardNoStreaming})
+				return
+			}
+			writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
+			return
+		case "afterRequestHook":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "eventType must be beforeRequestHook or afterRequestHook"})
+			return
+		}
+		var calls []llmToolCall
+		for _, c := range in.Response.JSON.Choices {
+			calls = append(calls, c.Message.ToolCalls...)
+		}
+		if len(in.Response.JSON.Choices) == 0 && (in.Request.IsStreaming || in.Request.JSON.Stream) {
+			// A streamed answer this hook can't see: its tool calls would pass unchecked.
+			writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: guardNoStreaming})
+			return
+		}
+		tr := &Tracker{allow: g.p.allow} // the whole conversation is in this one body: no state between calls
+		for _, e := range conversationEntries(in.Request.JSON.Messages) {
+			e.applyTo(tr)
+		}
+		if why := g.decideToolCalls(agent, "", guardViaPortkey, calls, tr, start); why != "" {
+			writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: why})
+			return
+		}
+		writeJSON(w, http.StatusOK, portkeyGuardOutput{Verdict: true})
 	})
 }

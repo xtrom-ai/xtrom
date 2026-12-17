@@ -1,7 +1,7 @@
 # Xtrom as the guardrail inside LLM gateways
 
-Status: LiteLLM built (gateway, this change); Portkey next; Kong after a spike. Proof against the real gateways in CI
-is part of the same sprint (below, "Proof").
+Status: LiteLLM and Portkey built and proven against the real gateways in CI (`xtrom-gateway/e2e/llm-gateways`,
+2026-12-17: LiteLLM 1.114.0, Portkey gateway OSS). Kong after a spike.
 
 ## The problem
 
@@ -61,7 +61,26 @@ guardrails:
       unreachable_fallback: fail_closed
       fail_on_error: true
       default_on: true
+  # LiteLLM can't stop a streamed answer (below, "Streaming"): refuse streamed calls before the model runs.
+  - guardrail_name: xtrom-no-streaming
+    litellm_params:
+      guardrail: generic_guardrail_api
+      mode: pre_call
+      stream_scope: streaming
+      api_base: https://xtrom-gateway.internal:8080/v1/guard/litellm
+      headers:
+        Authorization: "Bearer <the LiteLLM proxy's Xtrom caller token>"
+      additional_provider_specific_params:
+        xtrom_scope: refuse_streaming
+      unreachable_fallback: fail_closed
+      fail_on_error: true
+      default_on: true
 ```
+
+Measured against LiteLLM 1.114.0: both halves of a call carry the same `litellm_call_id`; the static `headers` map is
+sent as configured; the request half carries `texts`, `structured_messages`, `tools`, the previous `tool_calls`,
+`request_data` and `request_headers`, but nothing that says whether the client asked for a stream. A blocked answer
+reaches the client as an HTTP 400 whose message is Xtrom's reason.
 
 ### Pairing the two halves
 
@@ -81,11 +100,27 @@ guard: its caller token is named by `XTROM_LLM_GUARD_CALLER`, and the gateway re
 caller authentication (a local run may skip it). Each mapped agent is decided under its own signed policy and its
 own approvals, fetched as for any authenticated agent; an agent without a verified policy fails closed.
 
-## Portkey (next)
+## Portkey
 
-The "bring your own guardrail" webhook sends the OpenAI request on both hooks and the response on the after hook,
-so it needs no pairing state. It answers `verdict` (and optional `transformedData`). **Portkey's default on timeout
-is to pass the request**: setup must set `deny: true` and `failOnError: true`, and the console's snippet does.
+`POST /v1/guard/portkey/<agent>`, the "bring your own guardrail" webhook on both hooks. The after hook carries the
+request (the conversation) and the response (the tool calls) together, so it is decided with no state between calls.
+The answer is `{"verdict": bool}`. The agent is named in the URL and must be listed in `XTROM_LLM_GUARD_AGENTS`
+`paths`: a Portkey config picks its guardrail, so whoever may choose a config may choose among those agents, and no
+other.
+
+**Portkey's default on a timeout is to pass the request**: every hook must set `deny: true` and `failOnError: true`.
+
+```json
+{"before_request_hooks": [{"type": "guardrail", "id": "xtrom-in", "deny": true, "checks": [{"id": "default.webhook",
+   "parameters": {"webhookURL": "https://xtrom-gateway.internal:8080/v1/guard/portkey/svc-support",
+                  "headers": {"Authorization": "Bearer <Portkey's Xtrom caller token>"},
+                  "timeout": 3000, "failOnError": true}}]}],
+ "after_request_hooks":  [{"type": "guardrail", "id": "xtrom-out", "deny": true, "checks": ["…the same check…"]}]}
+```
+
+Measured against the Portkey gateway: a refused answer reaches the client as HTTP 446 `hooks_failed`, with Portkey's
+generic message; Xtrom's reason is in the decision (Decisions), not in the client's error. A self-hosted Portkey must
+list the Xtrom gateway in `TRUSTED_CUSTOM_HOSTS`.
 
 ## Kong (spike)
 
@@ -120,23 +155,36 @@ they do.
 
 ## Streaming
 
-Not documented by any of the three. If a streamed answer's tool calls don't reach the guard, guarded routes must
-turn streaming off, and the setup will say so. Settled by the proof below before this is offered to customers.
+Measured, not assumed: **neither gateway can stop a streamed answer after the model has produced it.**
+
+- LiteLLM runs a post-call guardrail on a stream once every chunk has reached the client (its documentation calls
+  this audit-only). The guard did decide BLOCK; the agent had the tool call already.
+- Portkey runs the after hook on a stream after delivering it, answering 246 ("a check failed") with the full stream
+  in the body.
+
+So a guarded route refuses streamed calls before the model runs, and says why ("turn streaming off for routes this
+guardrail protects"): LiteLLM through the second, streaming-only guardrail above; Portkey in the before hook, which
+sees `stream: true`. A stream is never passed unchecked. Agents behind a guarded route call the model without
+streaming; a later version can buffer streams if the gateways add a hook that runs before delivery.
 
 ## Proof
 
-CI runs the real LiteLLM proxy (and, next, the open-source Portkey gateway) in containers with a scripted model: a
-poisoned tool result followed by a send-it-out tool call is blocked; the hold is approved and the retry passes; the
-gateway down makes the call fail; streaming is measured. The unit tests (`guard_test.go`) cover the decisions, the
+`xtrom-gateway/e2e/llm-gateways/run.sh` (CI job `llm-gateways`) runs the real LiteLLM proxy and the open-source
+Portkey gateway, both digest-pinned, with a scripted OpenAI-compatible model and this repository's gateway built from
+source. Through each: a poisoned tool result followed by a send-it-out tool call never reaches the client; a clean
+tool call does; a streamed answer carrying the exfiltration never does; a streamed call is refused; every decision
+names the gateway it came through; and with the Xtrom gateway stopped the call fails closed. Every check reads what
+reached the client, not the status code (Portkey's 246 carries a delivered stream). The approval-then-retry path needs
+a control plane and is covered by the allowance tests; the unit tests (`guard_test.go`) cover the decisions, the
 pairing, the refusals and the fail-closed answers.
 
 ## Configuration
 
 | Setting | |
 |---|---|
-| `XTROM_LLM_GUARD=litellm` | serve `/v1/guard/litellm/beta/litellm_basic_guardrail_api` |
+| `XTROM_LLM_GUARD=litellm,portkey` | serve `/v1/guard/litellm/beta/litellm_basic_guardrail_api` and/or `/v1/guard/portkey/<agent>` |
 | `XTROM_LLM_GUARD_CALLER` | the identity of the LLM gateway's caller token (required with caller authentication) |
-| `XTROM_LLM_GUARD_AGENTS` | `{"keys": {alias: agent}, "teams": {alias: agent}, "default": agent}` |
-| Helm | `llmGuard.litellm`, `llmGuard.caller`, `llmGuard.agents` |
+| `XTROM_LLM_GUARD_AGENTS` | `{"keys": {alias: agent}, "teams": {alias: agent}, "default": agent, "paths": [agent]}` |
+| Helm | `llmGuard.litellm`, `llmGuard.portkey`, `llmGuard.caller`, `llmGuard.agents` |
 
-Decisions carry `integration: "litellm"`, so Decisions and Connections can show which gateway a call came through.
+Decisions carry `integration: "litellm"` or `"portkey"`, so Decisions and Connections can show which gateway a call came through.

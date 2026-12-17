@@ -1816,8 +1816,8 @@ func main() {
 	// call here before and after the model; every tool call in the answer is decided as on /v1/authorize.
 	if kinds := set(getenv("XTROM_LLM_GUARD", "")); len(kinds) > 0 {
 		for k := range kinds {
-			if k != guardViaLiteLLM {
-				log.Fatalf("XTROM_LLM_GUARD=%s: supported: %s — refusing to start", logSafe(k), guardViaLiteLLM)
+			if k != guardViaLiteLLM && k != guardViaPortkey {
+				log.Fatalf("XTROM_LLM_GUARD=%s: supported: litellm, portkey — refusing to start", logSafe(k))
 			}
 		}
 		agents, err := parseGuardAgents(getenv("XTROM_LLM_GUARD_AGENTS", ""))
@@ -1839,8 +1839,14 @@ func main() {
 			guardProxy = wireMCP(NewMCPProxy("", allow))
 		}
 		g := &llmGuard{p: guardProxy, d: d, agents: agents, caller: caller, authOn: inbound != nil}
-		mux.Handle("/v1/guard/litellm/beta/litellm_basic_guardrail_api", requireInbound(inbound, liteLLMGuard(g)))
-		log.Printf("LLM guard → LiteLLM: POST /v1/guard/litellm/beta/litellm_basic_guardrail_api (api_base …/v1/guard/litellm; mode pre_call and post_call)")
+		if kinds[guardViaLiteLLM] {
+			mux.Handle("/v1/guard/litellm/beta/litellm_basic_guardrail_api", requireInbound(inbound, liteLLMGuard(g)))
+			log.Printf("LLM guard → LiteLLM: POST /v1/guard/litellm/beta/litellm_basic_guardrail_api (api_base …/v1/guard/litellm; mode pre_call and post_call)")
+		}
+		if kinds[guardViaPortkey] {
+			mux.Handle("/v1/guard/portkey/", requireInbound(inbound, portkeyGuard(g)))
+			log.Printf("LLM guard → Portkey: POST /v1/guard/portkey/<agent> (before and after hooks, deny: true, failOnError: true)")
+		}
 	}
 
 	// Just-in-time AWS credentials (jit.go, design/JIT-BROKER.md): roles come only from the customer's own

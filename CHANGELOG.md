@@ -8,15 +8,19 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Xtrom as the guardrail inside LiteLLM** (gateway). With `XTROM_LLM_GUARD=litellm` the gateway serves LiteLLM's
-  Generic Guardrail API (`api_base` `https://<gateway>/v1/guard/litellm`, `mode: [pre_call, post_call]`). Every tool
-  call in a model's answer is decided exactly as `/v1/authorize` decides it, under the calling key's Xtrom agent and
-  its signed policy, with the conversation as provenance: tool results the agent read are untrusted, an argument that
-  carries their content is blocked at a sink, and a conversation that read steering or secret content asks a person
-  before a sink or off-allowlist egress. A blocked or held call blocks the answer with the reason; a hold is
-  approvable once and the retry passes. Only LiteLLM's own caller token may call the guard, caller authentication is
-  required, an unmapped key is refused, and a response whose conversation was never seen is decided as untrusted.
-  Decisions carry `integration: "litellm"`. Helm: `llmGuard.*`. Design: `docs/design/LLM-GATEWAY-GUARD.md`.
+- **Xtrom as the guardrail inside LiteLLM and Portkey** (gateway). With `XTROM_LLM_GUARD=litellm,portkey` the
+  gateway serves LiteLLM's Generic Guardrail API (`api_base` `https://<gateway>/v1/guard/litellm`, `mode: [pre_call,
+  post_call]`) and Portkey's webhook guardrail (`/v1/guard/portkey/<agent>`, before and after hooks with `deny: true`
+  and `failOnError: true`). Every tool call in a model's answer is decided exactly as `/v1/authorize` decides it,
+  under the caller's Xtrom agent and its signed policy, with the conversation as provenance: tool results the agent
+  read are untrusted, an argument that carries their content is blocked at a sink, and a conversation that read
+  steering or secret content asks a person before a sink or off-allowlist egress. A blocked or held call blocks the
+  answer; a hold is approvable once and the retry passes. Neither gateway can stop a streamed answer once the model
+  has produced it (measured), so guarded routes refuse streamed calls before the model runs. Only the LLM gateway's
+  own caller token may call the guard, caller authentication is required, an unmapped key or unlisted agent is
+  refused, and a response whose conversation was never seen is decided as untrusted. Decisions carry
+  `integration`. Proven against the real LiteLLM and Portkey in CI (`xtrom-gateway/e2e/llm-gateways`). Helm:
+  `llmGuard.*`. Design: `docs/design/LLM-GATEWAY-GUARD.md`.
 
 ## [0.27.0] - 2026-12-17
 
