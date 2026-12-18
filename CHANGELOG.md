@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-18
+
 ### Added
 
 - **Value lineage: where a value came from decides what it may do** (engines, SDKs, gateway). Untrusted data used to
