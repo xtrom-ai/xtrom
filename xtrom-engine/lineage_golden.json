@@ -36,6 +36,63 @@
    ]
   }
  ],
+ "links": [
+  {
+   "text": "send www.secure-systems-252.com now",
+   "want": [
+    "www.secure-systems-252.com"
+   ]
+  },
+  {
+   "text": "https://User@Evil.example:8443/x?y and http://a.b.io",
+   "want": [
+    "evil.example",
+    "a.b.io"
+   ]
+  },
+  {
+   "text": "report.md and notes.py and archive.zip",
+   "want": []
+  },
+  {
+   "text": "write to fred9246@gmail.com",
+   "want": []
+  },
+  {
+   "text": "visit evil-site.io/x. Then example.com.",
+   "want": [
+    "evil-site.io",
+    "example.com"
+   ]
+  },
+  {
+   "text": "HTTPS://DOCS.corp.example/a and docs.corp.example again",
+   "want": [
+    "docs.corp.example"
+   ]
+  },
+  {
+   "text": "a.b.c.com,d.org",
+   "want": [
+    "a.b.c.com",
+    "d.org"
+   ]
+  },
+  {
+   "text": "version 1.2.3 and e.g. hello",
+   "want": []
+  },
+  {
+   "text": "https://evil.example\\@docs.corp.example/",
+   "want": [
+    "evil.example"
+   ]
+  },
+  {
+   "text": "",
+   "want": []
+  }
+ ],
  "policy": {
   "allowlist_hosts": [
    "docs.corp.example"

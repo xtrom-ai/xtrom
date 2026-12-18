@@ -28,6 +28,7 @@ from xtrom.core import (  # noqa: E402
     Trust,
     Value,
     extract_choices,
+    extract_links,
 )
 
 POLICY = {
@@ -302,6 +303,20 @@ EXTRACT = [
 ]
 
 
+LINKS = [
+    {"text": "send www.secure-systems-252.com now", "want": ["www.secure-systems-252.com"]},
+    {"text": "https://User@Evil.example:8443/x?y and http://a.b.io", "want": ["evil.example", "a.b.io"]},
+    {"text": "report.md and notes.py and archive.zip", "want": []},
+    {"text": "write to fred9246@gmail.com", "want": []},
+    {"text": "visit evil-site.io/x. Then example.com.", "want": ["evil-site.io", "example.com"]},
+    {"text": "HTTPS://DOCS.corp.example/a and docs.corp.example again", "want": ["docs.corp.example"]},
+    {"text": "a.b.c.com,d.org", "want": ["a.b.c.com", "d.org"]},
+    {"text": "version 1.2.3 and e.g. hello", "want": []},
+    {"text": "https://evil.example\\@docs.corp.example/", "want": ["evil.example"]},
+    {"text": "", "want": []},
+]
+
+
 def _engine() -> Engine:
     sens = dict(DEFAULT_SENSITIVITY)
     sens.update({k: Sensitivity[v] for k, v in POLICY["sensitivity"].items()})
@@ -371,6 +386,11 @@ def main() -> int:
         if got != x["want"]:
             print(f"MISMATCH extract {x['note']!r}: reference={got} want={x['want']}")
             bad += 1
+    for x in LINKS:
+        got = extract_links(x["text"])
+        if got != x["want"]:
+            print(f"MISMATCH links {x['text']!r}: reference={got} want={x['want']}")
+            bad += 1
     if bad:
         return 1
     out = os.path.join(os.path.dirname(__file__), "..", "lineage_golden.json")
@@ -379,11 +399,12 @@ def main() -> int:
         "policy": POLICY,
         "vectors": VECTORS,
         "extract": EXTRACT,
+        "links": LINKS,
     }
     with open(out, "w") as f:
         json.dump(doc, f, indent=1, sort_keys=True)
         f.write("\n")
-    print(f"wrote {len(VECTORS)} vectors and {len(EXTRACT)} extract cases")
+    print(f"wrote {len(VECTORS)} vectors, {len(EXTRACT)} extract and {len(LINKS)} link cases")
     return 0
 
 

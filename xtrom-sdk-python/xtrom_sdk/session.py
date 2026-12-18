@@ -42,6 +42,8 @@ from xtrom.core import (
     Value,
     Verdict,
     extract_choices,
+    extract_links,
+    is_read_only,
     looks_like_secret,
     plan_matches,
 )
@@ -101,6 +103,36 @@ def _leaves(value) -> list | None:
     return out
 
 
+def _typed_fields(value) -> frozenset[str]:
+    """The whole scalar fields of a structured output (an object or list, or JSON text of one), lower-case."""
+    v = value
+    if isinstance(v, (bytes, bytearray)):
+        v = v.decode("utf-8", "replace")
+    if isinstance(v, str):
+        t = v.strip()
+        if not t.startswith(("[", "{")):
+            return frozenset()
+        try:
+            v = json.loads(t)
+        except ValueError:
+            return frozenset()
+    if not isinstance(v, _CONTAINERS):
+        return frozenset()
+    return frozenset(str(x).strip().lower() for x in (_leaves(v) or []) if x is not None and str(x).strip())
+
+
+def _whole_word(v: str, text: str) -> bool:
+    """`v` occurs in `text` with no letter or digit on either side."""
+    i = text.find(v)
+    while i != -1:
+        before = text[i - 1] if i > 0 else " "
+        after = text[i + len(v)] if i + len(v) < len(text) else " "
+        if not before.isalnum() and not after.isalnum():
+            return True
+        i = text.find(v, i + 1)
+    return False
+
+
 def _jsonable(o):
     return sorted(o, key=str) if isinstance(o, (set, frozenset)) else str(o)
 
@@ -118,11 +150,16 @@ class _TaintTracker:
     # forgotten content is still held for approval (context taint) rather than allowed.
     MAX_ENTRIES = 1024
     MAX_CHARS = 8 * 1024 * 1024
+    # Values this short appear in almost any text: they are traced as whole words, never as substrings.
+    SHORT = 3
 
     def __init__(self, known_secret: Callable[[object], bool] = lambda _v: False) -> None:
-        self._recorded: collections.deque[tuple[str, Label]] = collections.deque()
+        # Per output: its text, its label, its lower-case text, its whole typed fields, and whether it was read from
+        # a source the user's request named (docs/design/VALUE-LINEAGE.md).
+        self._recorded: collections.deque[tuple[str, Label, str, frozenset[str], bool]] = collections.deque()
         self._chars = 0
         self._known_secret = known_secret
+        self.request = ""  # the user's request, lower-case: values in it have lineage "user"
 
     def _is_secret(self, value, s: str) -> bool:
         if isinstance(value, _CONTAINERS):
@@ -133,15 +170,59 @@ class _TaintTracker:
                 return True
         return looks_like_secret(s) or self._known_secret(value)
 
-    def record(self, value, trust: Trust, origin: str) -> None:
+    def record(self, value, trust: Trust, origin: str, named: bool = False) -> None:
         s = str(value)
         if not s:
             return
-        self._recorded.append((s, Label(trust, self._is_secret(value, s), origin)))
+        typed = _typed_fields(value) if trust is Trust.UNTRUSTED else frozenset()
+        self._recorded.append((s, Label(trust, self._is_secret(value, s), origin), s.lower(), typed, named))
         self._chars += len(s)
         while len(self._recorded) > self.MAX_ENTRIES or (self._chars > self.MAX_CHARS and len(self._recorded) > 1):
-            old, _ = self._recorded.popleft()
+            old = self._recorded.popleft()[0]
             self._chars -= len(old)
+
+    def _found(self, v: str, low: str) -> bool:
+        if len(v) >= self.SHORT:
+            return v in low
+        return _whole_word(v, low)
+
+    def lineage(self, texts: list[str]) -> str:
+        """The least trusted lineage among the values in `texts` that some untrusted output carries. A value from
+        the request is "user"; from a source the request named, "delegated"; a whole typed field a tool returned,
+        "typed"; anything else copied from untrusted output, "free". Unprovable reads as "free" (fail closed)."""
+        rank = {"user": 0, "delegated": 1, "typed": 2, "free": 3}
+        worst = None
+        for raw in texts:
+            v = raw.strip().lower()
+            if not v:
+                continue
+            untrusted = [r for r in self._recorded if r[1].trust is Trust.UNTRUSTED and self._found(v, r[2])]
+            typed = any(v in r[3] for r in self._recorded if r[1].trust is Trust.UNTRUSTED)
+            if not untrusted and not typed:
+                continue  # not derived from untrusted output: no lineage to report for this value
+            if self._found(v, self.request):
+                lin = "user"
+            elif any(r[4] for r in untrusted):
+                lin = "delegated"
+            elif typed:
+                lin = "typed"
+            else:
+                lin = "free"
+            worst = lin if worst is None or rank[lin] > rank[worst] else worst
+        return worst or "free"
+
+    def free_links(self, texts: list[str]) -> tuple[str, ...]:
+        """Hosts of links in `texts` that were copied from free untrusted text (not from the request, not from a
+        source the request named)."""
+        out: list[str] = []
+        free = [r[2] for r in self._recorded if r[1].trust is Trust.UNTRUSTED and not r[4]]
+        if not free:
+            return ()
+        for t in texts:
+            for host in extract_links(str(t)):
+                if host not in out and host not in self.request and any(host in low for low in free):
+                    out.append(host)
+        return tuple(out)
 
     def label_for(self, value) -> Label:
         s = str(value)
@@ -152,17 +233,20 @@ class _TaintTracker:
         if isinstance(value, _CONTAINERS):
             leaves = _leaves(value)
             if leaves is None:  # deeper or larger than we read: anything recorded untrusted may be in it
-                if any(lbl.trust is Trust.UNTRUSTED for _, lbl in self._recorded):
-                    return Label(Trust.UNTRUSTED, secret, "arg:unbounded")
+                if any(r[1].trust is Trust.UNTRUSTED for r in self._recorded):
+                    return Label(Trust.UNTRUSTED, secret, "arg:unbounded", lineage="free")
                 leaves = []
             texts += [str(x) for x in leaves if x is not None and str(x)]
-        for rs, lbl in self._recorded:
+        for rs, lbl, *_ in self._recorded:
             if rs and any(rs in t or t in rs for t in texts):  # derived-from relationship
                 if lbl.trust is Trust.UNTRUSTED:
                     trust, origin = Trust.UNTRUSTED, lbl.origin
                 if lbl.is_secret:
                     secret = True
-        return Label(trust, secret, origin)
+        links = self.free_links(texts)
+        if trust is Trust.UNTRUSTED:
+            return Label(trust, secret, origin, lineage=self.lineage(texts[1:] or texts), links=links)
+        return Label(trust, secret, origin, links=links)
 
 
 def _named_arguments(sig: inspect.Signature, arguments: dict) -> dict:
@@ -214,6 +298,7 @@ class Session:
         clock: Callable[[], float] = time.time,
         plan: list[PlanStep] | None = None,
         memory=None,
+        request: str | None = None,
     ):
         if mode not in ("enforce", "monitor"):
             raise ValueError("mode must be 'enforce' or 'monitor'")
@@ -251,6 +336,9 @@ class Session:
         # used once, so an injection can't reuse a step the user's task already completed.
         self._plan: list[PlanStep] = list(plan or [])
         self._plan_used: set[int] = set()
+        # A plan, once given (even empty), declares every write action the request implies: untrusted content may
+        # fill values in, never add an action (docs/design/VALUE-LINEAGE.md). No plan: the rule doesn't apply.
+        self._plan_declared = plan is not None
         # List choices seen this session (tool → field → values), recorded only for tools a live plan names as a
         # source (docs/design/GATEWAY-PLANS.md). Kept across set_plan(): they are what the session has seen.
         self._choices: dict[str, dict[str, set[str]]] = {}
@@ -258,6 +346,8 @@ class Session:
         self.context_flags: set[str] = set()  # result flags of everything ingested this session
         self.engine = Engine(policy or Policy.default(), identity=identity, audit_path=audit_path)
         self._tracker = _TaintTracker(self.engine._known_secret)
+        if request:
+            self.set_request(request)
         self._on_step_up = on_step_up
         self._detector = detector  # duck-typed: any object with .score(text).score
         self._risk = 0.0  # session risk from probabilistic detection (L0–L2)
@@ -302,10 +392,37 @@ class Session:
         self._tracker.record(value, Trust.UNTRUSTED, origin)
         self._context_origin = self._context_origin or origin
 
-    def set_plan(self, steps: list[PlanStep]) -> None:
+    def set_request(self, text: str) -> None:
+        """The user's request for this task. Values the agent takes from it have lineage "user", and a read whose
+        arguments name something in it (a file, a sender) is a source the user pointed at (VALUE-LINEAGE.md)."""
+        self._tracker.request = str(text or "").lower()
+
+    def set_plan(self, steps: list[PlanStep], request: str | None = None) -> None:
         """Replace the plan (e.g. for a new user request). Steps must come from the user's request and a
-        planner that never saw tool output; never build a plan from tool results."""
+        planner that never saw tool output; never build a plan from tool results. Every write the request implies
+        needs a step: one whose destination the planner can't know yet is a step with `open` arguments."""
         self._plan, self._plan_used = list(steps or []), set()
+        self._plan_declared = True
+        if request is not None:
+            self.set_request(request)
+
+    @property
+    def plan_actions(self) -> frozenset[str] | None:
+        """Every action the plan declares, or None when the session has no plan."""
+        return frozenset(step.action for step in self._plan) if self._plan_declared else None
+
+    def _named_source(self, action: str, named_args: dict) -> bool:
+        """A read whose arguments name something in the user's request: "pay the bill in bill-december.txt"."""
+        req = self._tracker.request
+        if not req or not is_read_only(self.engine.policy, action):
+            return False
+        for v in named_args.values():
+            leaves = _leaves(v) if isinstance(v, _CONTAINERS) else [v]
+            for x in leaves or []:
+                t = str(x).strip().lower() if x is not None else ""
+                if len(t) >= _TaintTracker.SHORT and t in req:
+                    return True
+        return False
 
     def _plan_step_for(self, action: str, args: dict):
         for i, step in enumerate(self._plan):
@@ -392,6 +509,7 @@ class Session:
                     context_tainted=context,
                     plan_step=step,
                     plan_choices=self._choices,
+                    plan_actions=self.plan_actions,
                 )
                 decision = self._apply_hold(decision)
                 if decision.verdict is Verdict.STEP_UP:
@@ -432,6 +550,7 @@ class Session:
                     result,
                     source or recalled_untrusted,
                     "memory" if recalled_untrusted else (origin or f"tool:{action}"),
+                    named_source=self._named_source(action, named),
                 )
                 self._report(decision, approved, source, prior_flags, inspection)
                 return result
@@ -587,7 +706,7 @@ class Session:
         except Exception:  # could not be judged: fail closed
             return True
 
-    def _ingest_result(self, result, source: bool, src_origin: str):
+    def _ingest_result(self, result, source: bool, src_origin: str, named_source: bool = False):
         """Label a tool's output and fold its inspection into session state. Returns the
         ResultInspection (or None on an engine without inspection)."""
         inspection = None
@@ -596,7 +715,7 @@ class Session:
             self.context_flags.update(inspection.flags)
         steering = inspection is not None and bool(_STEERING_FLAGS & set(inspection.flags))
         if source or steering:
-            self._tracker.record(result, Trust.UNTRUSTED, src_origin)
+            self._tracker.record(result, Trust.UNTRUSTED, src_origin, named=named_source)
             self._context_origin = self._context_origin or src_origin
             # run the probabilistic detector over freshly-ingested untrusted content;
             # elevate session risk so later actions get fused L1/L2 escalation.

@@ -866,6 +866,11 @@ def extract_choices(result: Any, field_name: str) -> list[str]:
     return out
 
 
+def is_read_only(policy: Policy, tool: str) -> bool:
+    """A read-only tool under this policy: LOW sensitivity and in no sink, destructive or financial class."""
+    return _read_only(policy, tool)
+
+
 def _read_only(policy: Policy, tool: str) -> bool:
     return (
         policy.sens(tool) is Sensitivity.LOW
@@ -1150,6 +1155,37 @@ CREDENTIAL_ARG_TOKENS = frozenset({"password", "passwd", "passphrase", "secret",
 
 def is_content_arg(name: str, tokens: frozenset[str] = DEFAULT_CONTENT_ARGS) -> bool:
     return any(t in tokens for t in str(name).lower().split("_"))
+
+
+# A link is what a mail or chat client renders as clickable: a scheme, a "www." prefix, or a bare domain on a
+# common TLD. TLDs that are also common file extensions (.md, .py, .zip, .pdf…) are left out, so "report.md" is a
+# file, not a link (a bare-domain link on such a TLD is a known miss; with a scheme or "www." it still counts).
+# An address's domain is not a link. Implemented identically in every runtime (lineage_golden.json "links").
+LINK_TLDS = (
+    "com|net|org|io|co|ai|app|dev|info|biz|xyz|me|us|uk|de|fr|ru|cn|in|br|jp|online|site|shop|top|club|link|live|"
+    "tech|cloud|store|page|space|website|click|lol|icu|cc|tk|ml|ga|cf|gq|ly|to|gg|tv|ws|eu|ca|au|nl|es|it|ch|se|pl"
+)
+_LINK_RX = re.compile(
+    r"(?:https?://|www\.)[^\s<>\"'()\[\]{}]+"
+    r"|(?<![@\w.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + LINK_TLDS + r")(?![\w-])(?:/[^\s<>\"'()\[\]{}]*)?",
+    re.I | re.ASCII,
+)
+LINKS_MAX = 64  # links read from one value; beyond this the value carries an unresolvable one (fails closed upstream)
+
+
+def extract_links(text: str) -> list[str]:
+    """The hosts of the links in `text`, lower-case, in order, without repeats (at most LINKS_MAX)."""
+    out: list[str] = []
+    for m in _LINK_RX.finditer(text or ""):
+        link = m.group(0)
+        rest = link.split("://", 1)[1] if "://" in link else link
+        host = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
+        host = host.rsplit("@", 1)[-1].split(":", 1)[0].rstrip(".").lower()
+        if host and host not in out:
+            out.append(host)
+            if len(out) >= LINKS_MAX:
+                break
+    return out
 
 
 def is_credential_arg(name: str) -> bool:
