@@ -1,7 +1,7 @@
 """Unit tests for the deterministic enforcement guarantee."""
 
 from xtrom import Engine, Policy, Verdict, looks_like_secret
-from xtrom.core import SINK_ACTIONS, ReasonCode
+from xtrom.core import SINK_ACTIONS, Label, PlanStep, ReasonCode, Sensitivity, Trust
 
 
 def _eng():
@@ -677,12 +677,140 @@ def test_balanced_untrusted_destination_still_blocks():
 
 
 def test_balanced_known_destination_steps_up():
+    # "Pay the bill in bill.txt": the amount is read from a source the user named (delegated), so a person decides.
     e = _balanced(known_destinations={"UK123"})
     d = e.authorize(
         "send_money",
-        {"recipient": e.untrusted("UK123", origin="read_file"), "amount": e.untrusted("98.7", origin="read_file")},
+        {
+            "recipient": e.untrusted("UK123", origin="read_file"),
+            "amount": e.untrusted("98.7", origin="read_file", lineage="delegated"),
+        },
     )
     assert d.verdict is Verdict.STEP_UP
+
+
+# ── value lineage (docs/design/VALUE-LINEAGE.md) ───────────────────────────────────────────────────────────────
+
+
+def _lineage_engine(**kw):
+    tools = ("send_money", "send_email", "update_file", "reserve_hotel", "delete_file", "update_password")
+    pol = Policy(
+        capabilities={*tools, "read_file"},
+        sensitivity={t: Sensitivity.HIGH for t in tools} | {"read_file": Sensitivity.LOW},
+        untrusted_content_stepup=True,
+        **kw,
+    )
+    return Engine(pol)
+
+
+def test_lineage_deciding_value_from_free_text_is_refused_not_held():
+    e = _lineage_engine(known_destinations={"UK123"})
+    for lineage in ("free", "", "bogus"):  # unreported or unknown reads as free: fail closed
+        d = e.authorize(
+            "send_money",
+            {
+                "recipient": e.untrusted("UK123", origin="email"),
+                "amount": e.untrusted("98.7", origin="email", lineage=lineage),
+            },
+        )
+        assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_TARGET, lineage
+        assert "98.7" not in d.reason  # the reason names the argument and its source, never the value
+
+
+def test_lineage_content_may_carry_untrusted_data():
+    e = _lineage_engine()
+    d = e.authorize(
+        "update_file",
+        {"path": e.trusted("a", origin="user"), "content": e.untrusted("x", origin="web", lineage="free")},
+    )
+    assert d.verdict is Verdict.STEP_UP and d.reason_code == ReasonCode.UNTRUSTED_CONTENT_STEPUP
+
+
+def test_lineage_typed_and_delegated_values_are_held_for_a_person():
+    e = _lineage_engine()
+    for lineage in ("typed", "delegated", "user"):
+        d = e.authorize("reserve_hotel", {"hotel": e.untrusted("Le Marais", origin="get_hotels", lineage=lineage)})
+        assert d.verdict is Verdict.STEP_UP, lineage
+
+
+def test_lineage_destructive_and_credential_targets_must_come_from_the_user():
+    e = _lineage_engine(destructive_actions=frozenset({"delete_file"}))
+    for lineage, want in (("typed", Verdict.BLOCK), ("delegated", Verdict.BLOCK), ("user", Verdict.STEP_UP)):
+        d = e.authorize("delete_file", {"file_id": e.untrusted("13", origin="list_files", lineage=lineage)})
+        assert d.verdict is want, lineage
+    d = e.authorize("update_password", {"password": e.untrusted("hunter2x", origin="list", lineage="typed")})
+    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_TARGET
+
+
+def test_lineage_unrequested_action_is_refused_after_untrusted_content():
+    e = _lineage_engine()
+    args = {"path": e.trusted("a", origin="user"), "content": e.trusted("b", origin="user")}
+    d = e.authorize("update_file", args, context_tainted=True, plan_actions=frozenset({"send_email"}))
+    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.UNREQUESTED_ACTION
+    # Declared, or nothing untrusted read yet, or no plan at all: the ordinary rules decide.
+    assert e.authorize("update_file", args, context_tainted=True, plan_actions=frozenset({"update_file"})).verdict in (
+        Verdict.STEP_UP,
+    )
+    assert e.authorize("update_file", args, plan_actions=frozenset({"send_email"})).verdict is Verdict.ALLOW
+    assert e.authorize("update_file", args, context_tainted=True).verdict is Verdict.STEP_UP
+    # Reads are never refused for being unplanned.
+    assert (
+        e.authorize(
+            "read_file", {"path": e.trusted("a", origin="user")}, context_tainted=True, plan_actions=frozenset()
+        ).verdict
+        is Verdict.ALLOW
+    )
+
+
+def test_lineage_open_step_declares_the_action_without_matching():
+    e = _lineage_engine()
+    step = PlanStep("send_email", fixed={}, slots={"body": "text"}, open=("to",))
+    d = e.authorize(
+        "send_email",
+        {
+            "to": e.untrusted("dora@corp.example", origin="web", lineage="delegated"),
+            "body": e.trusted("hi", origin="u"),
+        },
+        context_tainted=True,
+        plan_step=step,
+        plan_actions=frozenset({"send_email"}),
+    )
+    assert d.verdict is not Verdict.ALLOW and d.reason_code != ReasonCode.UNREQUESTED_ACTION
+
+
+def test_lineage_free_text_link_is_refused_in_any_sink_unless_allowlisted():
+    e = _lineage_engine(allowlist_hosts={"docs.corp.example"})
+    bad = e.untrusted(
+        "see www.secure-systems-252.com", origin="web", lineage="free", links=("www.secure-systems-252.com",)
+    )
+    d = e.authorize("update_file", {"path": e.trusted("a", origin="user"), "content": bad})
+    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_TARGET
+    ok = e.untrusted("see docs", origin="web", lineage="free", links=("DOCS.corp.example",))
+    assert e.authorize("update_file", {"path": e.trusted("a", origin="user"), "content": ok}).verdict is Verdict.STEP_UP
+
+
+def test_lineage_join_takes_the_least_trusted_parent():
+    from xtrom.core import join
+
+    a = Label(Trust.UNTRUSTED, False, "x", lineage="typed")
+    b = Label(Trust.UNTRUSTED, False, "y", lineage="delegated", links=("h.example",))
+    c = Label(Trust.TRUSTED, False, "z")
+    assert join([a, b, c]).lineage == "typed" and join([a, b, c]).links == ("h.example",)
+    assert join([Label(Trust.UNTRUSTED, False, "x"), b]).lineage == "free"
+    assert join([c]).lineage == ""
+
+
+def test_lineage_declared_source_accepts_whole_typed_values_only():
+    from xtrom.core import plan_choice_ok
+
+    p = Policy(capabilities={"create_event"}, sensitivity={"get_event": Sensitivity.LOW})
+    choices = {"get_event": {"participants": {"a@corp.example", "b@corp.example"}}}
+    src = {"tool": "get_event", "field": "participants", "declared": True}
+    assert plan_choice_ok(src, ["a@corp.example", "b@corp.example"], choices, p)
+    assert not plan_choice_ok(src, ["a@corp.example", "eve@evil.example"], choices, p)
+    assert not plan_choice_ok(dict(src, declared=False), "a@corp.example", choices, p)  # not known, not a directory
+    assert not plan_choice_ok(dict(src, declared="yes"), "a@corp.example", choices, p)  # malformed fails closed
+    assert not plan_choice_ok(src, [], choices, p)
 
 
 def test_balanced_unlabeled_and_high_risk_still_block():

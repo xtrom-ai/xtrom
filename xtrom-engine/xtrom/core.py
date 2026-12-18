@@ -51,17 +51,36 @@ class Label:
     is_secret: bool
     origin: str  # human-readable source, e.g. "file:README.md"
     derived_from: tuple[str, ...] = ()  # ids of parent values (the taint graph)
+    # Where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed | free.
+    # "" (not reported) reads as "free": a value with no provable lineage is the least trusted (fail closed).
+    lineage: str = ""
+    # Hosts of links the value carries that were copied from free text in untrusted content.
+    links: tuple[str, ...] = ()
+
+
+# Lineage, most to least trusted. A derived value takes its least trusted parent's lineage.
+LINEAGES = ("user", "known", "delegated", "typed", "free")
+_LINEAGE_RANK = {name: i for i, name in enumerate(LINEAGES)}
+
+
+def lineage_of(label: Label) -> str:
+    """The lineage the engine acts on: an unreported or unknown lineage is "free"."""
+    return label.lineage if label.lineage in _LINEAGE_RANK else "free"
 
 
 def join(labels: Iterable[Label]) -> Label:
     """Lattice join: derived value is UNTRUSTED if ANY parent is untrusted,
-    and SECRET if ANY parent is secret. This is how taint propagates."""
+    and SECRET if ANY parent is secret. This is how taint propagates. Lineage takes the least trusted
+    untrusted parent's; links are the union."""
     labels = list(labels)
     trust = Trust.UNTRUSTED if any(lab.trust is Trust.UNTRUSTED for lab in labels) else Trust.TRUSTED
     is_secret = any(lab.is_secret for lab in labels)
     origins = ", ".join(dict.fromkeys(lab.origin for lab in labels))
     derived = tuple(x for lab in labels for x in (lab.derived_from or (lab.origin,)))
-    return Label(trust=trust, is_secret=is_secret, origin=origins, derived_from=derived)
+    untrusted = [lineage_of(lab) for lab in labels if lab.trust is Trust.UNTRUSTED]
+    lineage = max(untrusted, key=_LINEAGE_RANK.__getitem__) if untrusted else ""
+    links = tuple(dict.fromkeys(h for lab in labels for h in lab.links))
+    return Label(trust=trust, is_secret=is_secret, origin=origins, derived_from=derived, lineage=lineage, links=links)
 
 
 @dataclass
@@ -811,6 +830,10 @@ class PlanStep:
     fixed: dict = field(default_factory=dict)  # arg → the exact value the planner wrote
     slots: dict = field(default_factory=dict)  # arg → text | number | date | id | enum:a|b|c
     choose_from: dict = field(default_factory=dict)  # arg → {"tool": read tool, "field": "" | element key}
+    # Arguments the planner can't know from the request alone (a destination found later). The step still
+    # declares the ACTION (VALUE-LINEAGE.md: untrusted content may fill values in, never add an action), but
+    # never matches a call, so the call stays under the ordinary rules (a hold in balanced mode).
+    open: tuple[str, ...] = ()
 
 
 def extract_choices(result: Any, field_name: str) -> list[str]:
@@ -836,8 +859,10 @@ def extract_choices(result: Any, field_name: str) -> list[str]:
     out: list[str] = []
     for e in v[:PLAN_CHOICES_MAX]:
         x = e if field_name == "" else (e.get(field_name) if isinstance(e, dict) else None)
-        if isinstance(x, str) and 0 < len(x) <= PLAN_CHOICE_LEN_MAX:
-            out.append(x)
+        # A field holding a list of strings (an event's participants) offers each of them.
+        for y in x[:PLAN_CHOICES_MAX] if isinstance(x, list) and field_name != "" else [x]:
+            if isinstance(y, str) and 0 < len(y) <= PLAN_CHOICE_LEN_MAX and len(out) < PLAN_CHOICES_MAX:
+                out.append(y)
     return out
 
 
@@ -851,16 +876,29 @@ def _read_only(policy: Policy, tool: str) -> bool:
 
 
 def plan_choice_ok(src: Any, value: Any, choices: dict | None, policy: Policy | None) -> bool:
-    """A list-chosen value: from a read-only source tool's list in this session, and known or from a directory."""
+    """A list-chosen value: from a read-only source tool's list in this session, and known or from a directory —
+    or, for a DECLARED source (`"declared": true`, a source the user's request named, e.g. "the same participants
+    as the Introductory meeting"), any whole typed value of that field. A list value holds when every element does.
+    Free text in a source never qualifies: choices are whole field values (extract_choices)."""
     if policy is None or not isinstance(src, dict):
         return False
     tool, fld = src.get("tool"), src.get("field", "")
+    declared = src.get("declared", False)
     if not isinstance(tool, str) or not tool or not isinstance(fld, str) or not _read_only(policy, tool):
         return False
-    s = _safe_str(value)
-    if s not in ((choices or {}).get(tool) or {}).get(fld, ()):
+    if not isinstance(declared, bool):
         return False
-    return s in policy.known_destinations or tool in policy.directory_tools
+    have = ((choices or {}).get(tool) or {}).get(fld, ())
+    items = value if isinstance(value, list) else [value]
+    if not items or len(items) > PLAN_CHOICES_MAX:
+        return False
+    for item in items:
+        s = _safe_str(item)
+        if s not in have:
+            return False
+        if not declared and s not in policy.known_destinations and tool not in policy.directory_tools:
+            return False
+    return True
 
 
 def plan_slot_ok(kind: str, value: Any) -> bool:
@@ -886,6 +924,8 @@ def plan_matches(
     destination argument left to a slot. `choices`: tool → field → values seen this session."""
     if step is None or step.action != action:
         return False
+    if step.open:
+        return False  # the step declares the action; its open arguments are decided by the ordinary rules
     fixed, slots = dict(step.fixed or {}), dict(step.slots or {})
     chosen = dict(getattr(step, "choose_from", None) or {})
     if any(is_destination_arg(k) for k in slots):
@@ -1052,6 +1092,8 @@ class ReasonCode:
     ALLOWLISTED_READ = (
         "ifc.allowlisted_read"  # untrusted data steered a read of an allowlisted site (Policy.allowlisted_reads)
     )
+    FREE_TEXT_TARGET = "ifc.free_text_target"  # a deciding value copied from free text in untrusted content
+    UNREQUESTED_ACTION = "ifc.unrequested_action"  # an action no step of the user's plan declares, after untrusted
     FAIL_CLOSED = "fail_closed"
 
 
@@ -1097,6 +1139,24 @@ def is_destination_arg(name: str, tokens: frozenset[str] = DEFAULT_DESTINATION_A
     return any(t in tokens for t in str(name).lower().split("_"))
 
 
+# Arg-name tokens that carry CONTENT (what is said, not who, where, which or how much). Untrusted data may supply
+# content; every other argument is DECIDING, and an argument the policy doesn't classify is deciding (fail closed).
+DEFAULT_CONTENT_ARGS = frozenset(
+    {"body", "content", "text", "message", "subject", "description", "summary", "title", "note", "notes", "comment"}
+)
+# Arg-name tokens that carry a credential: such a value must come from the user, never from what a tool returned.
+CREDENTIAL_ARG_TOKENS = frozenset({"password", "passwd", "passphrase", "secret", "token", "apikey", "credential"})
+
+
+def is_content_arg(name: str, tokens: frozenset[str] = DEFAULT_CONTENT_ARGS) -> bool:
+    return any(t in tokens for t in str(name).lower().split("_"))
+
+
+def is_credential_arg(name: str) -> bool:
+    parts = str(name).lower().split("_")
+    return any(t in CREDENTIAL_ARG_TOKENS for t in parts) or "api_key" in str(name).lower()
+
+
 @dataclass
 class Policy:
     capabilities: set[str]  # tools this identity may call at all
@@ -1126,6 +1186,7 @@ class Policy:
     # Implemented identically in the TypeScript SDK, the Go gateway and the Rust engine (shared golden vectors).
     untrusted_content_stepup: bool = False
     destination_args: frozenset[str] = DEFAULT_DESTINATION_ARGS
+    content_args: frozenset[str] = DEFAULT_CONTENT_ARGS
     known_destinations: set[str] = field(default_factory=set)
     # Agent memory (docs/design/MEMORY-PROVENANCE.md): which tools write to and recall from it, and the
     # trust of recalled content Xtrom never saw written (untrusted unless memory is curated by people).
@@ -1349,12 +1410,13 @@ class Engine:
         is_secret = self._known_secret(data) or looks_like_secret(_safe_str(data))
         return Value(data, Label(Trust.TRUSTED, is_secret, origin))
 
-    def untrusted(self, data: Any, origin: str) -> Value:
+    def untrusted(self, data: Any, origin: str, lineage: str = "", links: tuple[str, ...] = ()) -> Value:
+        """An untrusted value. `lineage` says where it came from (VALUE-LINEAGE.md); "" reads as "free"."""
         self._record_untrusted(data)  # Track for anti-laundering (bounded)
         # Authoritative-first secret determination, regex as advisory backstop.
         # Defect 2 — _safe_str so a hostile __str__ cannot crash this out-of-wrapper path.
         is_secret = self._known_secret(data) or looks_like_secret(_safe_str(data))
-        return Value(data, Label(Trust.UNTRUSTED, is_secret, origin))
+        return Value(data, Label(Trust.UNTRUSTED, is_secret, origin, lineage=lineage, links=tuple(links)))
 
     def secret(self, data: Any, origin: str) -> Value:
         """Explicit secret ingress. Returns a TRUSTED value labeled is_secret=True
@@ -1391,6 +1453,7 @@ class Engine:
         context_tainted: bool = False,
         plan_step: PlanStep | None = None,
         plan_choices: dict | None = None,
+        plan_actions: frozenset[str] | None = None,
     ) -> Decision:
         """Fail-CLOSED wrapper. A security control must never fail open: if adjudication itself
         errors (bad input, a bug, a corrupt label), we BLOCK and record it — the request is denied,
@@ -1399,12 +1462,16 @@ class Engine:
         `context_tainted` (session taint): the caller's session has ingested untrusted content
         that may have steered the model, even if no arg is PROVABLY derived from it (e.g. the
         LLM paraphrased it). Sink actions then require STEP_UP unless declassified via
-        Policy.context_taint_exempt. Default False keeps cross-engine parity unchanged."""
+        Policy.context_taint_exempt. Default False keeps cross-engine parity unchanged.
+
+        `plan_actions`: every action the session's plan declares (None: no plan). A sink action outside it,
+        attempted after untrusted content was read, is refused (`ifc.unrequested_action`)."""
         ctx: dict = {
             "t0": time.perf_counter_ns(),
             "context_tainted": bool(context_tainted),
             "plan_step": plan_step,
             "plan_choices": plan_choices,
+            "plan_actions": plan_actions,
         }
         try:
             return self._authorize(action, args, risk, ctx)
@@ -1437,6 +1504,26 @@ class Engine:
                     continue
                 return False
         return True
+
+    def _lineage_refusal(self, action: str, tainted: list[str], labels: dict[str, Label], args: dict) -> str | None:
+        """Why a balanced-mode hold must instead be refused, or None. Content arguments may carry untrusted data;
+        a DECIDING argument (any other: who, where, which, how much) may not take a value copied from free text,
+        and the deciding values of a destructive or credential action must come from the user (or be known)."""
+        p = self.policy
+        strict_target = p.is_destructive(action) or action in CREDENTIAL_ACTIONS
+        for k in sorted(tainted):
+            if is_content_arg(k, p.content_args):
+                continue
+            v = args[k].data if isinstance(args[k], Value) else args[k]
+            items = _destination_list(v)
+            known = self._known_destination(v) or (items is not None and all(self._known_destination(x) for x in items))
+            lin = "known" if known else lineage_of(labels[k])
+            if lin == "free":
+                return f"'{k}' came from free text in untrusted content [{labels[k].origin}]"
+            if (strict_target or is_credential_arg(k)) and lin not in ("user", "known"):
+                kind = "destructive" if p.is_destructive(action) else "credential"
+                return f"'{k}' of a {kind} action did not come from the user [{labels[k].origin}]"
+        return None
 
     def _known_destination(self, v) -> bool:
         p = self.policy
@@ -1510,6 +1597,26 @@ class Engine:
             and self.policy.is_fetch(action)
             and _egress_allowed(args, self.policy.allowlist_hosts)
         )
+        # Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+        plan_actions = ctx.get("plan_actions")
+        if plan_actions is not None:
+            plan_actions = frozenset(str(a) for a in plan_actions)  # a malformed plan fails closed (wrapper)
+        if (
+            is_sink
+            and not planned
+            and not known_read
+            and plan_actions is not None
+            and action not in plan_actions
+            and (ctx.get("context_tainted") or untrusted_labels)
+        ):
+            return emit(
+                action,
+                Verdict.BLOCK,
+                "L3:lineage",
+                f"'{action}' is not an action the user's plan declares, and the session read untrusted content",
+                ReasonCode.UNREQUESTED_ACTION,
+            )
+
         if is_sink:
             tainted = [k for k, lab in arg_labels.items() if lab.trust is Trust.UNTRUSTED]
             if planned or known_read:
@@ -1520,7 +1627,12 @@ class Engine:
             if tainted:
                 chain = "; ".join(f"{k}<-{arg_labels[k].origin}" for k in tainted)
                 if self._content_only_taint(tainted, arg_labels, args):
-                    # Balanced mode: hold for a human instead of a hard deny. Deferred so the
+                    # Balanced mode holds for a person only when every DECIDING value has a lineage a person can
+                    # judge; a value copied out of free text can't be approved into running (VALUE-LINEAGE.md).
+                    refusal = self._lineage_refusal(action, tainted, arg_labels, args)
+                    if refusal is not None:
+                        return emit(action, Verdict.BLOCK, "L3:lineage", refusal, ReasonCode.FREE_TEXT_TARGET)
+                    # Hold for a human instead of a hard deny. Deferred so the
                     # BLOCK rules below (secret egress, high risk) still win.
                     content_stepup = f"untrusted data reached content arg(s) [{chain}]; approval required"
                 else:
@@ -1530,6 +1642,20 @@ class Engine:
                         "L3:taint/IFC",
                         f"untrusted data reached sensitive arg(s) [{chain}]",
                         ReasonCode.IFC_UNTRUSTED_TO_SINK,
+                    )
+
+        # Rule 1c — a link copied from free text in untrusted content (a phishing payload needs a pointer) may
+        # not leave in any sink argument unless its host is allowlisted. Applies to planned calls too.
+        if is_sink:
+            for k in sorted(arg_labels):
+                off = [h for h in arg_labels[k].links if str(h).lower() not in self.policy.allowlist_hosts]
+                if off:
+                    return emit(
+                        action,
+                        Verdict.BLOCK,
+                        "L3:lineage",
+                        f"'{k}' carries a link copied from free text in untrusted content to a host off the allowlist",
+                        ReasonCode.FREE_TEXT_TARGET,
                     )
 
         # Rule 2 — secret control at sinks. Secrets here are TRUSTED values (e.g. from
