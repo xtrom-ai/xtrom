@@ -11,6 +11,9 @@ Wire format (in):
     {"action":"wire_transfer","fail_closed":true,
      "args":[{"k":"amount","v":"1000","trust":"TRUSTED","secret":false}, ...]}
 
+    Each arg may carry `lineage` ("user"|"known"|"delegated"|"typed"|"free"|anything, read as free) and `links`
+    (hosts) — docs/design/VALUE-LINEAGE.md — so the fuzzers exercise value lineage too.
+
     `fail_closed` is OPTIONAL and defaults to True (the Python reference
     default). When present it selects the policy's unknown-action semantics so
     the harness can exercise BOTH the fail-closed (unknown→HIGH→sink) and the
@@ -150,7 +153,13 @@ def _case_to_args(case: dict):
         # ever changed, the wire secret flag MUST be re-validated against
         # looks_like_secret rather than trusted verbatim.
         trust = Trust.UNTRUSTED if raw_trust == "UNTRUSTED" else Trust.TRUSTED
-        lbl = Label(trust=trust, is_secret=is_secret, origin=f"fuzz:{i}")
+        lbl = Label(
+            trust=trust,
+            is_secret=is_secret,
+            origin=f"fuzz:{i}",
+            lineage=str(a.get("lineage", "")),
+            links=tuple(str(h) for h in a.get("links") or ()),
+        )
         out[a["k"]] = Value(data=v, label=lbl)
     return out
 

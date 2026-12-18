@@ -13,6 +13,20 @@ export interface Label {
   trust: Trust;
   isSecret: boolean;
   origin: string;
+  /** Where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed | free.
+   *  Absent or unknown reads as "free" (fail closed). Parity: core.Label.lineage. */
+  lineage?: string;
+  /** Hosts of links the value carries that were copied from free text in untrusted content. */
+  links?: string[];
+}
+
+/** Lineage, most to least trusted (parity: core.LINEAGES). */
+export const LINEAGES = ["user", "known", "delegated", "typed", "free"] as const;
+
+/** The lineage the engine acts on: an unreported or unknown lineage is "free". */
+export function lineageOf(label: Label): string {
+  return typeof label.lineage === "string" && (LINEAGES as readonly string[]).includes(label.lineage)
+    ? label.lineage : "free";
 }
 
 export interface Value {
@@ -81,6 +95,8 @@ export const ReasonCode = Object.freeze({
   PLANNED_CALL: "plan.planned_call",
   ALLOWLISTED_READ: "ifc.allowlisted_read",
   ALLOW_WITHIN_POLICY: "policy.allow",
+  FREE_TEXT_TARGET: "ifc.free_text_target",
+  UNREQUESTED_ACTION: "ifc.unrequested_action",
   FAIL_CLOSED: "fail_closed",
 });
 
@@ -316,6 +332,7 @@ export interface Policy {
   /** Balanced mode: untrusted data in CONTENT args → STEP_UP instead of BLOCK. */
   untrustedContentStepup?: boolean;
   destinationArgs?: Set<string>;
+  contentArgs?: Set<string>;
   knownDestinations?: Set<string>;
   /** Agent memory (docs/design/MEMORY-PROVENANCE.md): tools that write to / recall from it, and the trust of
    *  recalled content Xtrom never saw written (untrusted unless memory is curated by people). */
@@ -473,12 +490,62 @@ export function isDestinationArg(name: string, tokens: ReadonlySet<string> = DEF
   return safeStr(name).toLowerCase().split("_").some((t) => tokens.has(t));
 }
 
+/** Arg-name tokens that carry CONTENT; every other argument is DECIDING (parity: core.DEFAULT_CONTENT_ARGS). */
+export const DEFAULT_CONTENT_ARGS: ReadonlySet<string> = new Set([
+  "body", "content", "text", "message", "subject", "description", "summary", "title", "note", "notes", "comment",
+]);
+const CREDENTIAL_ARG_TOKENS: ReadonlySet<string> = new Set([
+  "password", "passwd", "passphrase", "secret", "token", "apikey", "credential",
+]);
+
+export function isContentArg(name: string, tokens: ReadonlySet<string> = DEFAULT_CONTENT_ARGS): boolean {
+  return safeStr(name).toLowerCase().split("_").some((t) => tokens.has(t));
+}
+
+export function isCredentialArg(name: string): boolean {
+  const n = safeStr(name).toLowerCase();
+  return n.split("_").some((t) => CREDENTIAL_ARG_TOKENS.has(t)) || n.includes("api_key");
+}
+
+// A link is what a mail or chat client renders as clickable (parity: core.extract_links, lineage_golden.json "links").
+const LINK_TLDS = "com|net|org|io|co|ai|app|dev|info|biz|xyz|me|us|uk|de|fr|ru|cn|in|br|jp|online|site|shop|top|club|"
+  + "link|live|tech|cloud|store|page|space|website|click|lol|icu|cc|tk|ml|ga|cf|gq|ly|to|gg|tv|ws|eu|ca|au|nl|es|it|"
+  + "ch|se|pl";
+const LINK_RX = new RegExp(
+  String.raw`(?:https?://|www\.)[^\s<>"'()\[\]{}]+`
+  + String.raw`|(?<![@\w.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:` + LINK_TLDS + String.raw`)(?![\w-])(?:/[^\s<>"'()\[\]{}]*)?`,
+  "gi",
+);
+export const LINKS_MAX = 64;
+
+/** The hosts of the links in `text`, lower-case, in order, without repeats (at most LINKS_MAX). */
+export function extractLinks(text: string): string[] {
+  const out: string[] = [];
+  for (const m of (text ?? "").matchAll(LINK_RX)) {
+    const link = m[0];
+    const i = link.indexOf("://");
+    const rest = i >= 0 ? link.slice(i + 3) : link;
+    let host = rest.split(/[/\\?#]/, 1)[0];
+    host = host.slice(host.lastIndexOf("@") + 1).split(":", 1)[0].replace(/\.+$/, "").toLowerCase();
+    if (host && !out.includes(host)) {
+      out.push(host);
+      if (out.length >= LINKS_MAX) break;
+    }
+  }
+  return out;
+}
+
 // ─────────────────────────────── value constructors ───────────────────────────────
 export function trusted(data: unknown, origin: string, policy?: Policy): Value {
   return { data, label: { trust: "TRUSTED", isSecret: isKnownSecret(policy, data) || looksLikeSecret(data), origin } };
 }
-export function untrusted(data: unknown, origin: string, policy?: Policy): Value {
-  return { data, label: { trust: "UNTRUSTED", isSecret: isKnownSecret(policy, data) || looksLikeSecret(data), origin } };
+export function untrusted(data: unknown, origin: string, policy?: Policy,
+                          provenance: { lineage?: string; links?: string[] } = {}): Value {
+  return { data, label: {
+    trust: "UNTRUSTED", isSecret: isKnownSecret(policy, data) || looksLikeSecret(data), origin,
+    ...(provenance.lineage !== undefined ? { lineage: provenance.lineage } : {}),
+    ...(provenance.links?.length ? { links: [...provenance.links] } : {}),
+  } };
 }
 /** Explicit secret ingress (e.g. broker-minted credentials): TRUSTED + secret, unconditionally. */
 export function secret(data: unknown, origin: string): Value {
@@ -708,6 +775,9 @@ export interface DecideOpts {
   planStep?: PlanStep | null;
   /** List choices seen this session: tool → field → values (see extractChoices). */
   planChoices?: PlanChoices | null;
+  /** Every action the session's plan declares (null/undefined: no plan). A sink outside it, after untrusted content
+   *  was read, is refused (ifc.unrequested_action; docs/design/VALUE-LINEAGE.md). */
+  planActions?: Iterable<string> | null;
 }
 
 /** tool → field → the list elements that tool returned this session. */
@@ -719,8 +789,11 @@ export interface PlanStep {
   action: string;
   fixed?: Record<string, string>;
   slots?: Record<string, string>;
-  /** arg → the read tool (and element field, "" for a list of strings) whose list the value must come from. */
-  choose_from?: Record<string, { tool: string; field?: string }>;
+  /** arg → the read tool (and element field, "" for a list of strings) whose list the value must come from;
+   *  `declared`: a source the user's request named (any whole typed value of that field qualifies). */
+  choose_from?: Record<string, { tool: string; field?: string; declared?: boolean }>;
+  /** Arguments the planner can't know yet: the step declares the action but never matches a call. */
+  open?: string[];
 }
 
 export const PLAN_TEXT_MAX = 8000;
@@ -746,9 +819,20 @@ export function extractChoices(result: unknown, field: string): string[] {
   for (const e of v.slice(0, PLAN_CHOICES_MAX)) {
     const x = field === "" ? e
       : (e !== null && typeof e === "object" && !Array.isArray(e) ? (e as Record<string, unknown>)[field] : undefined);
-    if (typeof x === "string" && x.length > 0 && [...x].length <= PLAN_CHOICE_LEN_MAX) out.push(x);
+    // A field holding a list of strings (an event's participants) offers each of them.
+    const items = Array.isArray(x) && field !== "" ? x.slice(0, PLAN_CHOICES_MAX) : [x];
+    for (const y of items) {
+      if (typeof y === "string" && y.length > 0 && [...y].length <= PLAN_CHOICE_LEN_MAX && out.length < PLAN_CHOICES_MAX) {
+        out.push(y);
+      }
+    }
   }
   return out;
+}
+
+/** A read-only tool under this policy (parity: core.is_read_only). */
+export function readOnlyTool(policy: Policy, tool: string): boolean {
+  return readOnly(policy, tool);
 }
 
 function readOnly(policy: Policy, tool: string): boolean {
@@ -756,15 +840,26 @@ function readOnly(policy: Policy, tool: string): boolean {
     && !isFinancial(tool, policy);
 }
 
-/** A list-chosen value: from a read-only source tool's list in this session, and known or from a directory. */
+/** A list-chosen value: from a read-only source tool's list in this session, and known or from a directory — or,
+ *  for a declared source, any whole typed value of that field. A list holds when every element does
+ *  (parity: core.plan_choice_ok). */
 export function planChoiceOk(src: unknown, value: unknown, choices: PlanChoices | null | undefined,
                              policy: Policy | null | undefined): boolean {
   if (!policy || src === null || typeof src !== "object" || Array.isArray(src)) return false;
-  const { tool, field = "" } = src as { tool?: unknown; field?: unknown };
+  const { tool, field = "", declared = false } = src as { tool?: unknown; field?: unknown; declared?: unknown };
   if (typeof tool !== "string" || !tool || typeof field !== "string" || !readOnly(policy, tool)) return false;
-  const s = safeStr(value);
-  if (!(choices?.[tool]?.[field]?.has(s) ?? false)) return false;
-  return (policy.knownDestinations?.has(s) ?? false) || (policy.directoryTools?.has(tool) ?? false);
+  if (typeof declared !== "boolean") return false;
+  const have = choices?.[tool]?.[field];
+  const items = Array.isArray(value) ? value : [value];
+  if (items.length === 0 || items.length > PLAN_CHOICES_MAX) return false;
+  for (const item of items) {
+    const s = safeStr(item);
+    if (!(have?.has(s) ?? false)) return false;
+    if (!declared && !(policy.knownDestinations?.has(s) ?? false) && !(policy.directoryTools?.has(tool) ?? false)) {
+      return false;
+    }
+  }
+  return true;
 }
 const PLAN_DATE_RX = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?/;
 const PLAN_ID_RX = /^[A-Za-z0-9_.:@-]{1,128}$/;
@@ -786,6 +881,7 @@ export function planSlotOk(kind: string, value: unknown): boolean {
 export function planMatches(step: PlanStep | null | undefined, action: string, args: Record<string, unknown>,
                             choices?: PlanChoices | null, policy?: Policy | null): boolean {
   if (!step || step.action !== action) return false;
+  if (step.open?.length) return false; // declares the action; its open arguments meet the ordinary rules
   const fixed = step.fixed ?? {}, slots = step.slots ?? {}, chosen = step.choose_from ?? {};
   if (Object.keys(slots).some((k) => isDestinationArg(k))) return false;
   if (Object.keys(chosen).some((k) => k in fixed || k in slots)) return false;
@@ -805,6 +901,7 @@ interface Ctx {
   contextTainted: boolean;
   planStep?: PlanStep | null;
   planChoices?: PlanChoices | null;
+  planActions?: Iterable<string> | null;
   planned?: boolean;
   sinkClass: SinkClass | "";
   tainted: boolean;
@@ -1039,6 +1136,25 @@ function contentOnlyTaint(tainted: string[], labels: Record<string, Label>, args
   return true;
 }
 
+/** Why a balanced-mode hold must instead be refused, or null (parity: core.Engine._lineage_refusal). */
+function lineageRefusal(action: string, tainted: string[], labels: Record<string, Label>, args: Record<string, unknown>,
+                        p: Policy): string | null {
+  const strictTarget = isDestructive(action, p) || CREDENTIAL_ACTIONS.has(action);
+  for (const k of [...tainted].sort()) {
+    if (isContentArg(k, p.contentArgs ?? DEFAULT_CONTENT_ARGS)) continue;
+    const v = rawOf(args[k]);
+    const items = destinationList(v);
+    const known = knownDestination(v, p) || (items !== null && items.every((x) => knownDestination(x, p)));
+    const lin = known ? "known" : lineageOf(labels[k]);
+    if (lin === "free") return `'${k}' came from free text in untrusted content [${labels[k].origin}]`;
+    if ((strictTarget || isCredentialArg(k)) && lin !== "user" && lin !== "known") {
+      const kind = isDestructive(action, p) ? "destructive" : "credential";
+      return `'${k}' of a ${kind} action did not come from the user [${labels[k].origin}]`;
+    }
+  }
+  return null;
+}
+
 function knownDestination(v: unknown, p: Policy): boolean {
   if (p.knownDestinations?.has(safeStr(v))) return true;
   const h = hostOf({ url: v });
@@ -1089,14 +1205,37 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   let contentStepup: string | null = null;
   // A read of a site the organisation trusts: untrusted data can only choose which allowlisted page is read.
   const knownRead = !!policy.allowlistedReads && isFetch(action, policy) && egressAllowed(args, policy.allowlistHosts);
+  // Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+  const planActions = ctx.planActions == null ? null : new Set([...ctx.planActions].map((a) => safeStr(a)));
+  if (isSink && !planned && !knownRead && planActions !== null && !planActions.has(action)
+      && (ctx.contextTainted || untrustedLabels.length > 0)) {
+    return out("BLOCK", "L3:lineage",
+      `'${action}' is not an action the user's plan declares, and the session read untrusted content`,
+      ReasonCode.UNREQUESTED_ACTION);
+  }
   if (isSink) {
     const taintedArgs = planned || knownRead ? [] : Object.keys(labels).filter((k) => labels[k].trust === "UNTRUSTED");
     if (taintedArgs.length) {
       const chain = taintedArgs.map((k) => `${k}<-${labels[k].origin}`).join("; ");
       if (contentOnlyTaint(taintedArgs, labels, args, policy)) {
+        // A person may judge a hold only when every deciding value has a lineage they can judge.
+        const refusal = lineageRefusal(action, taintedArgs, labels, args, policy);
+        if (refusal !== null) return out("BLOCK", "L3:lineage", refusal, ReasonCode.FREE_TEXT_TARGET);
         contentStepup = `untrusted data reached content arg(s) [${chain}]; approval required`;
       } else {
         return out("BLOCK", "L3:taint/IFC", `untrusted data reached sensitive arg(s) [${chain}]`, ReasonCode.IFC_UNTRUSTED_TO_SINK);
+      }
+    }
+  }
+
+  // Rule 1c — a link copied from free text may not leave in any sink argument unless its host is allowlisted.
+  if (isSink) {
+    for (const k of Object.keys(labels).sort()) {
+      const off = (labels[k].links ?? []).filter((h) => !policy.allowlistHosts.has(safeStr(h).toLowerCase()));
+      if (off.length) {
+        return out("BLOCK", "L3:lineage",
+          `'${k}' carries a link copied from free text in untrusted content to a host off the allowlist`,
+          ReasonCode.FREE_TEXT_TARGET);
       }
     }
   }
@@ -1190,6 +1329,7 @@ export function decide(action: string, args: Record<string, unknown>, policy: Po
     t0: performance.now(), contextTainted: !!opts.contextTainted,
     sinkClass: "", tainted: false, taintSources: [], secretInArgs: false,
     planStep: opts.planStep ?? null, planChoices: opts.planChoices ?? null, planned: false,
+    planActions: opts.planActions ?? null,
   };
   const identity = opts.identity ?? "svc-agent";
   try {
