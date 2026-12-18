@@ -510,8 +510,10 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		}
 	}
 	tg := computeTarget(args, allow)
+	callOnly := callOnlyArgs(args)
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, Action: tool, Dest: dest,
+			CallOnly:  v == "STEP_UP" && callOnly,
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
 			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
 	}
@@ -1150,7 +1152,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 		// Allowances belong to the deciding agent, with the session as the narrower "session" scope.
 		dec = applyAllowance(dec, allowances, hold{Action: dec.Action, ReasonCode: dec.ReasonCode,
 			DestFp: dec.ToFp, SessionID: dec.SessionID, CallFp: dec.CallFp,
-			Tainted: dec.Tainted, ContextTainted: dec.ContextTainted})
+			Tainted: dec.Tainted, ContextTainted: dec.ContextTainted, CallOnly: dec.CallOnly})
 		dec.TaintSource = dec.Verdict == "ALLOW"
 	}
 	dec = p.mcpDecisionVia(via, dec, sess)

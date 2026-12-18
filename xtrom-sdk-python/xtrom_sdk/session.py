@@ -630,6 +630,7 @@ class Session:
             "session_id": self.session_id,
             "tainted": d.tainted,
             "context_tainted": d.context_tainted,
+            "call_only": bool(getattr(d, "call_only", False)),
         }
 
     @staticmethod
@@ -673,6 +674,10 @@ class Session:
                 self._exact[call_key] = self._clock() + self.approval_ttl
             return
         h = self._hold(d)
+        if h["call_only"]:  # the person saw one value; only its exact repeat is covered
+            if call_key:
+                self._exact[call_key] = self._clock() + self.approval_ttl
+            return
         if not h["dest_fp"] or "session" not in _allowances.COVERABLE.get(d.reason_code, ()):
             return
         self.allowances.append(

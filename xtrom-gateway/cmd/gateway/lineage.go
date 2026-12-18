@@ -121,6 +121,17 @@ func freeLinkArg(args map[string]Arg, allow map[string]bool) string {
 	return ""
 }
 
+// callOnlyArgs: an untrusted value decides something other than where the call goes, so a hold of this call may only
+// be approved for this exact call (core: Decision.call_only).
+func callOnlyArgs(args map[string]Arg) bool {
+	for k, a := range args {
+		if a.Trust != "TRUSTED" && !isContentArg(k) && !isDestinationArg(k) {
+			return true
+		}
+	}
+	return false
+}
+
 // unrequested: a sink action the plan doesn't declare, after the session read untrusted content.
 func unrequested(action string, planActions map[string]bool, hasPlan, ctxTainted bool, args map[string]Arg) bool {
 	if !hasPlan || planActions[action] {

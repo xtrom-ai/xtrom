@@ -15,6 +15,81 @@
    ],
    "hold": {
     "action": "send_email",
+    "call_only": true,
+    "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason_code": "ifc.untrusted_content_stepup",
+    "tainted": true
+   },
+   "note": "a call-only hold is never covered by a window",
+   "want": null
+  },
+  {
+   "allowances": [
+    {
+     "action": "send_email",
+     "data": "untrusted",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "s",
+     "scope": "session",
+     "session_id": "s1"
+    }
+   ],
+   "hold": {
+    "action": "send_email",
+    "call_only": true,
+    "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason_code": "ifc.untrusted_content_stepup",
+    "session_id": "s1",
+    "tainted": true
+   },
+   "note": "a call-only hold is never covered by a session",
+   "want": null
+  },
+  {
+   "allowances": [
+    {
+     "action": "send_email",
+     "data": "untrusted",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "w",
+     "scope": "window"
+    },
+    {
+     "action": "send_email",
+     "call_fp": "cccccccccccccccccccccccccccccccc",
+     "data": "untrusted",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "c",
+     "scope": "call"
+    }
+   ],
+   "hold": {
+    "action": "send_email",
+    "call_fp": "cccccccccccccccccccccccccccccccc",
+    "call_only": true,
+    "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reason_code": "ifc.untrusted_content_stepup",
+    "tainted": true
+   },
+   "note": "a call-only hold is covered by an approval of that exact call",
+   "want": "c"
+  },
+  {
+   "allowances": [
+    {
+     "action": "send_email",
+     "data": "untrusted",
+     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "expires_at": 1800003600.0,
+     "id": "w",
+     "scope": "window"
+    }
+   ],
+   "hold": {
+    "action": "send_email",
     "context_tainted": true,
     "dest_fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "reason_code": "ifc.context_tainted_stepup"

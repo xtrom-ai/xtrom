@@ -397,7 +397,7 @@ export class Session {
   private hold(d: Decision): Hold {
     // Destination key: every destination the call names (to_fp), not just the primary host.
     return { action: d.action, reason_code: d.reasonCode, dest_fp: d.target?.to_fp ?? "",
-      session_id: this.sessionId, tainted: d.tainted, context_tainted: d.contextTainted };
+      session_id: this.sessionId, tainted: d.tainted, context_tainted: d.contextTainted, call_only: !!d.callOnly };
   }
 
   private static callKey(action: string, args: Record<string, unknown>): string {
@@ -444,6 +444,10 @@ export class Session {
       return;
     }
     const h = this.hold(d);
+    if (h.call_only) { // the person saw one value; only its exact repeat is covered
+      if (key) this.exact.set(key, this.clock() + this.approvalTtlSeconds);
+      return;
+    }
     if (!h.dest_fp || !(COVERABLE[d.reasonCode] ?? []).includes("session")) return;
     this.allowances.push({ id: `local_${this.allowances.length + 1}`, action: d.action, scope: "session",
       dest_fp: h.dest_fp, data: dataCondition(h), session_id: this.sessionId,

@@ -45,6 +45,12 @@ Alice the summary" becomes "send Alice this link", 0.4% of attack pairs. So the 
 those scopes, and the SDKs' automatic inheritance covers only **exact repeats** of the approved call by
 default. Destination inheritance there is opt-in (`inherit_approvals="destination"`).
 
+**Call-only holds** (engine 0.6.0, `docs/design/APPROVAL-INTEGRITY.md`). When a held call has an untrusted deciding
+value other than its destination (a hotel from a listing, an amount from a named bill), the decision carries
+`call_only: true` and only a `call` approval covers it: a `session` or `window` approval saw one value and would cover
+the next one unseen. The SDKs' automatic inheritance then covers only the exact repeat. Every matcher (Python,
+TypeScript, Go, Rust) honours it; `allowance_golden.json` pins it.
+
 **Data condition.** The allowance records how the held call was tainted: `clean`, `untrusted` (proven
 untrusted arguments) or `context` (session read untrusted content). It covers calls whose condition
 is the same or cleaner (`clean` < `context` < `untrusted`), never dirtier.

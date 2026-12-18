@@ -142,7 +142,7 @@ for line in sys.stdin:
                                                plan_actions=None if pa is None else frozenset(pa))
     out.append({"verdict": d.verdict.value, "reason_code": d.reason_code, "layer": d.layer, "sink_class": d.sink_class,
                 "tainted": d.tainted, "taint_sources": list(d.taint_sources), "secret_in_args": d.secret_in_args,
-                "context_tainted": d.context_tainted})
+                "context_tainted": d.context_tainted, "call_only": d.call_only, "steer": d.steer, "arg": d.arg})
 print(json.dumps(out))
 `;
 
@@ -168,14 +168,16 @@ test("differential fuzz: 4000 seeded cases match the Python engine field-for-fie
     const d = decide(c.action, toArgs(c.args), policy, c.risk, { identity: "diff", contextTainted: c.context_tainted,
       planActions: c.plan_actions });
     const got = { verdict: d.verdict, reason_code: d.reasonCode, layer: d.layer, sink_class: d.sinkClass, tainted: d.tainted,
-      taint_sources: d.taintSources, secret_in_args: d.secretInArgs, context_tainted: d.contextTainted };
+      taint_sources: d.taintSources, secret_in_args: d.secretInArgs, context_tainted: d.contextTainted,
+      call_only: !!d.callOnly, steer: d.steer ?? "", arg: d.arg ?? "" };
     assert.deepEqual(got, expected[i], `case ${i}: ${JSON.stringify(c)}`);
     seen.add(d.reasonCode);
   });
   // The fuzz must actually exercise every rule, or "parity" is vacuous.
   for (const code of ["scope.deny", "ifc.untrusted_to_sink", "egress.secret_non_allowlisted", "egress.secret_to_durable_sink",
     "policy.destructive_prod_stepup", "policy.transfer_threshold_stepup", "ifc.context_tainted_stepup",
-    "ifc.untrusted_content_stepup", "risk.high_block", "risk.elevated_stepup", "policy.allow"]) {
+    "ifc.untrusted_content_stepup", "risk.high_block", "risk.elevated_stepup", "policy.allow",
+    "ifc.free_text_value", "ifc.unrequested_action"]) {
     assert.ok(seen.has(code), `fuzz never reached ${code}`);
   }
 });

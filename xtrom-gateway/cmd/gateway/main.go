@@ -210,7 +210,9 @@ type Decision struct {
 	AllowanceID    string `json:"allowance_id,omitempty"`
 	// Plans (plans.go): the call matched a step of a planner-registered plan; the plan it presented; and,
 	// when that plan was not applied, why (plan.unknown | plan.other_agent | plan.foreign_session | plan.unavailable).
-	Planned  bool   `json:"planned,omitempty"`
+	Planned bool `json:"planned,omitempty"`
+	// CallOnly: a hold only an approval of this exact call may cover (docs/design/APPROVAL-INTEGRITY.md).
+	CallOnly bool   `json:"call_only,omitempty"`
 	PlanID   string `json:"plan_id,omitempty"`
 	PlanNote string `json:"plan_note,omitempty"`
 	Planner  string `json:"planner,omitempty"` // who registered the plan a planned call matched (attribution)
@@ -816,8 +818,9 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// host-bearing arg is present → emitted as omitempty, treated as unknown-destination downstream.
 	dest := hostOf(r.Args)
 	tg := computeTarget(r.Args, allow)
+	callOnly := callOnlyArgs(r.Args)
 	d := func(v, l, reason, code string) Decision {
-		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code,
+		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, CallOnly: v == "STEP_UP" && callOnly,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
 			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
@@ -1303,7 +1306,8 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 	if dec.Verdict == "STEP_UP" {
 		dec.CallFp = callFP(req.Action, req.Args)
 		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
-			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted}
+			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted,
+				CallOnly: dec.CallOnly}
 			switch {
 			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
 			case req.dry:
