@@ -505,7 +505,14 @@ export class Session {
         } catch {
           approved = false; // an approval hook that throws is a denial, never an approval
         }
-        if (approved) this.inherit(d, key);
+        if (approved && Session.callKey(action, args as Record<string, unknown>) !== key) {
+          // The call changed while it waited (an argument object was mutated during the approval): the person
+          // approved a different call. It does not run (docs/design/APPROVAL-INTEGRITY.md, "approve A, run B").
+          d = { ...d, verdict: "BLOCK", layer: "L4:approval", reason: "the call changed after it was approved",
+            reasonCode: "approval.changed" };
+          this.decisions[this.decisions.length - 1] = d;
+          approved = null;
+        } else if (approved) this.inherit(d, key);
       }
       const priorFlags = [...this.contextFlags];
       // A quarantine or SOC hold is enforced in monitor mode too.

@@ -7,6 +7,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   "ifc.untrusted_content_stepup": "Untrusted content reached this action — needs approval",
   "ifc.free_text_value": "A value from untrusted text would decide this action — blocked",
   "ifc.unrequested_action": "Untrusted content tried to add an action you didn't ask for — blocked",
+  "approval.changed": "The call changed after it was approved — blocked",
   "ifc.context_tainted_stepup": "Sensitive action after untrusted input in this session",
   "egress.secret_non_allowlisted": "A secret was headed to a host not on the allowlist",
   "egress.pii_block": "Personal data was headed to a destination not on the allowlist",

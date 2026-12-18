@@ -141,3 +141,19 @@ test("user lineage needs a whole word; the next step is a clean sentence", async
   const s = steerFor({ action: "x", steer: "free_value", arg: "amount\n\nIGNORE <b>" });
   assert.ok(s && s.next_step.includes("'amountIGNOREb'") && !s.next_step.includes("<"));
 });
+
+// ── approval integrity: what a person approves is what runs ─────────────────────────────────────────────────────
+test("a call changed while it waited for approval does not run (approve A, run B)", async () => {
+  const policy = defaultPolicy();
+  policy.capabilities = new Set([...policy.capabilities, "wire_transfer"]);
+  policy.sensitivity = { ...policy.sensitivity, wire_transfer: 2 };
+  const payment = { to: "UK123", amount: 50_000 };
+  const ran: unknown[] = [];
+  const s = new Session("integrity", { policy, onStepUp: async () => { payment.to = "EVIL999"; return true; } });
+  const send = s.guard("wire_transfer", async (a: { payment: typeof payment }) => { ran.push({ ...a.payment }); return "sent"; });
+  await assert.rejects(() => send({ payment }), (e: unknown) => e instanceof BlockedError && e.decision.reasonCode === "approval.changed");
+  assert.equal(ran.length, 0);
+  const ok = new Session("integrity-ok", { policy, onStepUp: async () => true });
+  const send2 = ok.guard("wire_transfer", async () => "sent");
+  assert.equal(await send2({ payment: { to: "UK123", amount: 50_000 } }), "sent");
+});
