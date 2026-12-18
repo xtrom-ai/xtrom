@@ -34,6 +34,10 @@ completed.
 Decisions carry `planned: true`, layer `L3:plan` and reason code `plan.planned_call`. The console shows
 them as "Plan check" and "Planned from the user's request".
 
+Since engine 0.5.0 a plan also **declares every action the request implies** (`docs/design/VALUE-LINEAGE.md`): a
+step the planner can't fill yet is written with `open` arguments, and a sink no step declares is refused once the
+session has read untrusted content. Untrusted content may fill values in; it may never add an action.
+
 ## Residual risk
 
 Inside a planned step, untrusted content can still shape the slot values. In practice that is the

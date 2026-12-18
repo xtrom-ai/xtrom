@@ -137,6 +137,13 @@ await sendEmail({ to, body: "summary…" });   // → StepUpRequired (session/co
 new Session("svc");                          // a genuinely fresh conversation: a new Session (newTask() keeps taint)
 ```
 
+**Value lineage.** Give the session the user's request (`new Session(id, { request })`, or `s.setRequest(text)` per
+request) and it reports where every untrusted value came from (`docs/design/VALUE-LINEAGE.md`): a deciding value
+copied out of free text is refused rather than held, and a free-text link can't leave unless its host is allowlisted.
+With a plan, declare every write the request implies, an unknown destination as an open argument
+(`s.setPlan([{ action: "send_money", slots: { amount: "number" }, open: ["recipient"] }], text)`): an action no step
+declares is refused once the session has read untrusted content.
+
 **Signed workspace mode.** By default the SDK takes the workspace's monitor switch from the control plane's
 response over TLS. Set `XTROM_POLICY_VERIFY_KEY` (the PEM from `GET /v1/signing-keys`, or a path to it) and
 `XTROM_TENANT` to honour monitor only from a directive signed with that key, for that workspace, and no

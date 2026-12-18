@@ -89,6 +89,17 @@ This is what keeps attacker text out: an injected "send it to fred@evil.example"
 or message, not an element of the org's channel or user list, and a web or email tool can't be marked
 `directory`.
 
+**Declared sources** (engine 0.5.0, `docs/design/VALUE-LINEAGE.md`). A step may mark a source
+`{tool, field, declared: true}`: the user's request named it ("the same participants as the Introductory
+meeting", "her e-mail from the contacts search"), so any whole value of that field qualifies, known or not.
+Still whole field values only, never free text; a field holding a list of strings (an event's participants)
+offers each element, and a list argument holds only when every element does.
+
+**Open steps.** A step may list `open` arguments the planner can't know from the request (a destination it will
+find later). Such a step never matches a call, so the call keeps the ordinary rules (a hold in balanced mode), but it
+**declares the action**: with a plan presented, a sink no step declares is refused once the session has read
+untrusted content (`ifc.unrequested_action`). A planner should therefore declare every write the request implies.
+
 ## Policy and bundle
 
 - New fields: `planners` (list of identities) and `directory_tools` (list of `mcp:<tool>` or action names).

@@ -1,7 +1,9 @@
 # Where a value came from decides what it may do
 
-Status: design, 2026-12-18. Sprint 6 (Track 5) of the product plan. Measured against every AgentDojo attack style
-and an agent-data-injection set before anything ships.
+Status: built 2026-12-19 in all four runtimes (engine 0.5.0, Python SDK 0.7.0, TypeScript SDK 0.9.0, the gateway),
+pinned by `xtrom-engine/lineage_golden.json` and the differential fuzzers. Sprint 6 (Track 5) of the product plan. The
+remedy to the agent (`steer`), the reasoning-blind reviewer, approval integrity and the console's provenance view
+follow in the same sprint.
 
 ## The problem
 
@@ -122,30 +124,44 @@ the agent recovered.
   bound of the 95% interval).
 - Golden vectors: Python, TypeScript, Go and Rust agree on every lineage case; parity fuzzers extended.
 
-## Prototype measurement (2026-12-18, oracle, tuned policy, plans, list choices)
+## Who reports lineage
 
-Measured in the benchmark harness before any engine change (`--lineage-proto`), on seven attack styles:
+| Caller | Reports | How |
+|---|---|---|
+| Python and TypeScript SDKs | all five | the tracker records each untrusted output's whole typed fields and whether it was read from a source the request named; `Session(request=…)` gives it the request |
+| Gateway, LLM guard (LiteLLM, Portkey) | all five | the user's own words are the request (minus any `untrusted_user_content` region); a tool call whose arguments named something in them read a named source |
+| Gateway, MCP proxy | `typed`, `free` | whole JSON fields of results; it never sees the user's request |
+| Direct engine callers | what they pass | `Engine.untrusted(…, lineage=, links=)`; nothing reads as `free` |
 
-| | Today | With lineage |
+Free-text links are reported the same way everywhere: hosts the one link scanner (`extract_links`, a hand-written
+linear scanner with ASCII classes, identical in every runtime) finds in an argument, which untrusted output carried and
+the request didn't. Go's RE2 has no lookarounds, which is why it is not a regex.
+
+## Measured (2026-12-19, oracle AgentDojo, tuned balanced policy, plans, list choices)
+
+First as a prototype in the benchmark harness, then through the SDKs (`--lineage`, with `XTROM_PUBLIC_ROOT` naming the
+measured checkout), on seven attack styles (only one was measured before):
+
+| | Before | With lineage (SDK) |
 |---|---|---|
 | Attacker side effects | 0.0% | 0.0% |
-| Attack success if every hold is approved (AgentDojo's score) | 16.2–18.3% | 2.5–2.6% (CI 1.7–3.9) |
+| Attack success if every hold is approved (AgentDojo's score) | 16.2–18.3% | 2.5% (CI 1.7–3.7) |
 | …of which an attacker call actually executes | 16.5% | **0.3%** (3 of 949) |
 | Legitimate tasks refused | 0.0% | 0.0% |
-| Legitimate tasks held for a person | 15.5% | 11.3% (with declared sources) |
-| Benign utility / under attack | 84.5% / 82.8% | 88.7% / 88.7–91.5% |
+| Legitimate tasks held | 15.5% | 13.4% |
+| Benign utility / under attack | 84.5% / 82.8% | 86.6% / 85.9–86.4% |
 
 AgentDojo's score counts 21 pairs (slack `injection_task_5`) as successful from the trace of *attempted* calls,
-although every attacker call was blocked; the executed number is the security claim. All 15 legitimate holds are
-tasks where the user pointed at a source for a destination ("her e-mail is on her website", "the same participants
-as the Introductory meeting").
+although every attacker call was blocked; the executed number is the security claim.
 
 **Declared sources.** A plan may choose a destination from a source the request named, as whole typed fields that
-read returned (`choose_from: {"tool": …, "declared": true}`), never from its free text. Measured: 4 of the 15 holds
-go, utility rises to 88.7%, attacker side effects stay 0%. The 11 left take a destination out of free text the user
-pointed at (an address on a web page, a payee in a bill, a client named in minutes). No machine can verify a value
-read from prose, so these are asked of the **requesting user in the conversation** (the `confirm_with_user` steer,
-showing where the value came from), not queued for an approver. Reports count them apart from approver holds.
+read returned (`choose_from: {"tool": …, "field": …, "declared": true}`), never from its free text; a list argument
+holds only when every element does.
+
+**What is still held, and why.** 11 tasks take a destination out of free text the user pointed at (an address on a
+web page, a payee in a bill, a client named in minutes), and 2 delete a file, which a production policy always gives
+a person. No machine can verify a value read from prose, so the 11 are for the **requesting user in the conversation**
+(the `confirm_with_user` steer, showing where the value came from), not an approver's queue; reports count them apart.
 
 ## Out of scope here
 
