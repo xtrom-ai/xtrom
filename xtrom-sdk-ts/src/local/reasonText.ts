@@ -5,7 +5,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   "scope.deny": "Action is outside the agent's policy scope",
   "ifc.untrusted_to_sink": "Untrusted data reached a sensitive argument",
   "ifc.untrusted_content_stepup": "Untrusted content reached this action — needs approval",
-  "ifc.free_text_target": "A value from untrusted text would decide this action — blocked",
+  "ifc.free_text_value": "A value from untrusted text would decide this action — blocked",
   "ifc.unrequested_action": "Untrusted content tried to add an action you didn't ask for — blocked",
   "ifc.context_tainted_stepup": "Sensitive action after untrusted input in this session",
   "egress.secret_non_allowlisted": "A secret was headed to a host not on the allowlist",

@@ -150,6 +150,14 @@ var contentTokens = map[string]bool{"body": true, "content": true, "text": true,
 var credentialTokens = map[string]bool{"password": true, "passwd": true, "passphrase": true, "secret": true,
 	"token": true, "apikey": true, "credential": true}
 var credentialActions = map[string]bool{"kms_decrypt": true, "get_secret": true, "assume_role": true, "create_access_key": true}
+var identifierTokens = map[string]bool{"id": true, "ids": true, "uuid": true, "guid": true, "key": true, "keys": true,
+	"ref": true, "refs": true, "path": true, "paths": true, "file": true, "files": true, "url": true, "uri": true,
+	"link": true, "links": true, "href": true, "name": true, "names": true, "number": true, "handle": true}
+
+// isContent: a content token, and no identifier or destination token (core.is_content_arg).
+func isContent(name string) bool {
+	return tokenIn(name, contentTokens) && !tokenIn(name, identifierTokens) && !tokenIn(name, destinationTokens)
+}
 
 func tokenIn(name string, set map[string]bool) bool {
 	for _, t := range strings.Split(strings.ToLower(name), "_") {
@@ -181,7 +189,7 @@ func knownOrAllKnown(v string, known map[string]bool) bool {
 func lineageRefuses(action string, args map[string]arg, known map[string]bool, destructive bool) bool {
 	strict := destructive || credentialActions[action]
 	for k, a := range args {
-		if a.Trust == "TRUSTED" || tokenIn(k, contentTokens) {
+		if a.Trust == "TRUSTED" || isContent(k) {
 			continue
 		}
 		lin := a.Lineage
@@ -581,7 +589,7 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 					return "BLOCK" // L3:taint/IFC
 				}
 				if lineageRefuses(action, args, tun.known, fixedDestructive[action] || tun.destructive[action]) {
-					return "BLOCK" // L3:lineage ifc.free_text_target
+					return "BLOCK" // L3:lineage ifc.free_text_value
 				}
 				contentStepup = true // balanced: held below, after the secret BLOCKs
 				break
@@ -593,7 +601,7 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 		for _, a := range args {
 			for _, h := range a.Links {
 				if !fixedAllow[asciiLower(h)] {
-					return "BLOCK" // L3:lineage ifc.free_text_target
+					return "BLOCK" // L3:lineage ifc.free_text_value
 				}
 			}
 		}

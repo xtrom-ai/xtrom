@@ -35,10 +35,16 @@ export class BlockedError extends Error {
   steer: Steer | null;
   constructor(decision: Decision) {
     const steer = steerFor(decision);
-    super(`BLOCKED [${decision.layer}] ${decision.action}: ${decision.reason}` + (steer ? ` Next: ${steer.next_step}` : ""));
+    const base = `BLOCKED [${decision.layer}] ${decision.action}: ${decision.reason}`.trimEnd();
+    const stop = /[.!?)]$/.test(base) ? "" : ".";
+    super(steer ? `${base}${stop} Next: ${steer.next_step}` : base);
     this.name = "BlockedError";
     this.decision = decision;
     this.steer = steer;
+  }
+  /** What the agent should do next after a value-lineage refusal ("" otherwise). */
+  get nextStep(): string {
+    return this.steer?.next_step ?? "";
   }
 }
 export class StepUpRequired extends Error {
@@ -172,7 +178,8 @@ class TaintTracker {
       const untrusted = this.recorded.filter((r) => r.label.trust === "UNTRUSTED" && this.found(v, r.low));
       const typed = this.recorded.some((r) => r.label.trust === "UNTRUSTED" && r.typed.has(v));
       if (!untrusted.length && !typed) continue;
-      const lin = this.found(v, this.request) ? "user" : untrusted.some((r) => r.named) ? "delegated"
+      // A whole-word match only: "1234" inside "1234 Elm Street" is not the user giving a password.
+      const lin = wholeWord(v, this.request) ? "user" : untrusted.some((r) => r.named) ? "delegated"
         : typed ? "typed" : "free";
       if (worst === null || LINEAGE_RANK[lin] > LINEAGE_RANK[worst]) worst = lin;
     }
@@ -357,7 +364,7 @@ export class Session {
     for (const v of Object.values(args ?? {})) {
       for (const x of isContainer(v) ? leavesOf(v) ?? [] : [v]) {
         const t = x === null || x === undefined ? "" : String(x).trim().toLowerCase();
-        if (t.length >= TaintTracker.SHORT && req.includes(t)) return true;
+        if (t.length >= TaintTracker.SHORT && wholeWord(t, req)) return true;
       }
     }
     return false;

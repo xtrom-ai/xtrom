@@ -1108,7 +1108,7 @@ class ReasonCode:
     ALLOWLISTED_READ = (
         "ifc.allowlisted_read"  # untrusted data steered a read of an allowlisted site (Policy.allowlisted_reads)
     )
-    FREE_TEXT_TARGET = "ifc.free_text_target"  # a deciding value copied from free text in untrusted content
+    FREE_TEXT_VALUE = "ifc.free_text_value"  # a deciding value copied from free text in untrusted content
     UNREQUESTED_ACTION = "ifc.unrequested_action"  # an action no step of the user's plan declares, after untrusted
     FAIL_CLOSED = "fail_closed"
 
@@ -1164,8 +1164,21 @@ DEFAULT_CONTENT_ARGS = frozenset(
 CREDENTIAL_ARG_TOKENS = frozenset({"password", "passwd", "passphrase", "secret", "token", "apikey", "credential"})
 
 
-def is_content_arg(name: str, tokens: frozenset[str] = DEFAULT_CONTENT_ARGS) -> bool:
-    return any(t in tokens for t in str(name).lower().split("_"))
+# Tokens that make an argument name a pointer to something (which message, which file, which record), whatever
+# else it says: "message_id" and "body_url" are deciding, not content.
+IDENTIFIER_ARG_TOKENS = frozenset(
+    {"id", "ids", "uuid", "guid", "key", "keys", "ref", "refs", "path", "paths", "file", "files", "url", "uri", "link",
+     "links", "href", "name", "names", "number", "handle"}
+)  # fmt: skip
+
+
+def is_content_arg(name: str) -> bool:
+    """Content: the name has a content token, and no identifier or destination token (those decide). One fixed
+    definition, identical in every runtime (lineage_golden.json): not tunable per policy."""
+    parts = str(name).lower().split("_")
+    if any(t in IDENTIFIER_ARG_TOKENS or t in DEFAULT_DESTINATION_ARGS for t in parts):
+        return False
+    return any(t in DEFAULT_CONTENT_ARGS for t in parts)
 
 
 # A link is what a mail or chat client renders as clickable: a scheme ("http://", "https://") or a "www." prefix
@@ -1302,7 +1315,6 @@ class Policy:
     # Implemented identically in the TypeScript SDK, the Go gateway and the Rust engine (shared golden vectors).
     untrusted_content_stepup: bool = False
     destination_args: frozenset[str] = DEFAULT_DESTINATION_ARGS
-    content_args: frozenset[str] = DEFAULT_CONTENT_ARGS
     known_destinations: set[str] = field(default_factory=set)
     # Agent memory (docs/design/MEMORY-PROVENANCE.md): which tools write to and recall from it, and the
     # trust of recalled content Xtrom never saw written (untrusted unless memory is curated by people).
@@ -1631,7 +1643,7 @@ class Engine:
         p = self.policy
         strict_target = p.is_destructive(action) or action in CREDENTIAL_ACTIONS
         for k in sorted(tainted):
-            if is_content_arg(k, p.content_args):
+            if is_content_arg(k):
                 continue
             v = args[k].data if isinstance(args[k], Value) else args[k]
             items = _destination_list(v)
@@ -1752,7 +1764,7 @@ class Engine:
                     refusal = self._lineage_refusal(action, tainted, arg_labels, args)
                     if refusal is not None:
                         ctx["steer"], ctx["steer_arg"], refused_why = refusal
-                        return emit(action, Verdict.BLOCK, "L3:lineage", refused_why, ReasonCode.FREE_TEXT_TARGET)
+                        return emit(action, Verdict.BLOCK, "L3:lineage", refused_why, ReasonCode.FREE_TEXT_VALUE)
                     # Hold for a human instead of a hard deny. Deferred so the
                     # BLOCK rules below (secret egress, high risk) still win.
                     content_stepup = f"untrusted data reached content arg(s) [{chain}]; approval required"
@@ -1777,7 +1789,7 @@ class Engine:
                         Verdict.BLOCK,
                         "L3:lineage",
                         f"'{k}' carries a link copied from free text in untrusted content to a host off the allowlist",
-                        ReasonCode.FREE_TEXT_TARGET,
+                        ReasonCode.FREE_TEXT_VALUE,
                     )
 
         # Rule 2 — secret control at sinks. Secrets here are TRUSTED values (e.g. from

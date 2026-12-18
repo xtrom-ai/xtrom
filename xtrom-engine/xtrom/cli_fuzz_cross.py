@@ -81,7 +81,7 @@ ACTIONS = [
     "remember",  # memory-write tool, LOW: a secret written to memory still needs approval
 ]
 
-ARG_KEYS = ["path", "amount", "url", "memo", "host", "body", "to", "payload", "fee_amount"]
+ARG_KEYS = ["path", "amount", "url", "memo", "host", "body", "to", "payload", "fee_amount", "message_id", "comment_ref"]
 
 ARG_VALS = [
     "./README.md",

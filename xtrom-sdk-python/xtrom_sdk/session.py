@@ -79,8 +79,14 @@ class BlockedError(Exception):
         self.steer = _steer_for(decision)
         msg = f"BLOCKED [{decision.layer}] {decision.action}: {decision.reason}"
         if self.steer:
+            msg = msg.rstrip(" ") + ("" if msg.rstrip(" ").endswith((".", "!", "?", ")")) else ".")
             msg += " Next: " + self.steer["next_step"]
         super().__init__(msg)
+
+    @property
+    def next_step(self) -> str:
+        """What the agent should do next after a value-lineage refusal ("" otherwise)."""
+        return str(self.steer["next_step"]) if self.steer else ""
 
 
 class StepUpRequired(Exception):
@@ -214,7 +220,8 @@ class _TaintTracker:
             typed = any(v in r[3] for r in self._recorded if r[1].trust is Trust.UNTRUSTED)
             if not untrusted and not typed:
                 continue  # not derived from untrusted output: no lineage to report for this value
-            if self._found(v, self.request):
+            # A whole-word match only: "1234" inside "1234 Elm Street" is not the user giving a password.
+            if _whole_word(v, self.request):
                 lin = "user"
             elif any(r[4] for r in untrusted):
                 lin = "delegated"
@@ -434,7 +441,7 @@ class Session:
             leaves = _leaves(v) if isinstance(v, _CONTAINERS) else [v]
             for x in leaves or []:
                 t = str(x).strip().lower() if x is not None else ""
-                if len(t) >= _TaintTracker.SHORT and t in req:
+                if len(t) >= _TaintTracker.SHORT and _whole_word(t, req):
                     return True
         return False
 

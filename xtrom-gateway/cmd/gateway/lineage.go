@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	rcFreeTextTarget    = "ifc.free_text_target"   // a deciding value copied from free text in untrusted content
+	rcFreeTextValue     = "ifc.free_text_value"    // a deciding value copied from free text in untrusted content
 	rcUnrequestedAction = "ifc.unrequested_action" // an action no step of the user's plan declares, after untrusted
 	layerLineage        = "L3:lineage"
 	linksMax            = 64
@@ -36,8 +36,20 @@ var credentialArgTokens = map[string]bool{"password": true, "passwd": true, "pas
 // credentialActions mirrors xtrom-engine CREDENTIAL_ACTIONS.
 var credentialActions = map[string]bool{"kms_decrypt": true, "get_secret": true, "assume_role": true, "create_access_key": true}
 
+// identifierArgTokens make an argument name a pointer to something, whatever else it says (core.IDENTIFIER_ARG_TOKENS).
+var identifierArgTokens = map[string]bool{"id": true, "ids": true, "uuid": true, "guid": true, "key": true, "keys": true,
+	"ref": true, "refs": true, "path": true, "paths": true, "file": true, "files": true, "url": true, "uri": true,
+	"link": true, "links": true, "href": true, "name": true, "names": true, "number": true, "handle": true}
+
+// isContentArg: the name has a content token, and no identifier or destination token (core.is_content_arg).
 func isContentArg(name string) bool {
-	for _, t := range strings.Split(strings.ToLower(name), "_") {
+	parts := strings.Split(strings.ToLower(name), "_")
+	for _, t := range parts {
+		if identifierArgTokens[t] || destinationArgTokens[t] {
+			return false
+		}
+	}
+	for _, t := range parts {
 		if contentArgs[t] {
 			return true
 		}

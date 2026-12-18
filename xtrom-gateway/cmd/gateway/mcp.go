@@ -543,14 +543,14 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
 			if steer, arg, why := lineageRefusal("mcp:"+tool, tainted, args, allow, pol.tun, isDestructive); why != "" {
-				dec := d("BLOCK", layerLineage, why, rcFreeTextTarget)
+				dec := d("BLOCK", layerLineage, why, rcFreeTextValue)
 				dec.Steer, dec.SteerArg = steer, arg
 				return dec
 			}
 			contentStepup = true // balanced: deferred so the secret and high-risk blocks below still win
 		}
 		if k := freeLinkArg(args, allow); k != "" {
-			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
+			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextValue)
 			dec.Steer, dec.SteerArg = "free_link", k
 			return dec
 		}

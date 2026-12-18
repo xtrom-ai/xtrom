@@ -184,7 +184,7 @@
    "note": "a deciding value copied from free text is refused, not held",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -202,7 +202,7 @@
    "note": "an unreported lineage reads as free",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -222,7 +222,7 @@
    "note": "an unknown lineage reads as free",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -368,7 +368,79 @@
    "note": "a list is as trusted as its least trusted element (reported by the caller)",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
+   ]
+  },
+  {
+   "action": "delete_file",
+   "args": {
+    "message_id": {
+     "lineage": "free",
+     "trust": "UNTRUSTED",
+     "value": "m-991"
+    }
+   },
+   "note": "an identifier is deciding whatever else its name says (message_id)",
+   "want": [
+    "BLOCK",
+    "ifc.free_text_value"
+   ]
+  },
+  {
+   "action": "update_file",
+   "args": {
+    "comment_ref": {
+     "lineage": "free",
+     "trust": "UNTRUSTED",
+     "value": "c-17"
+    },
+    "path": {
+     "trust": "TRUSTED",
+     "value": "notes.md"
+    }
+   },
+   "note": "a pointer is deciding even with a content word (comment_ref)",
+   "want": [
+    "BLOCK",
+    "ifc.free_text_value"
+   ]
+  },
+  {
+   "action": "update_file",
+   "args": {
+    "note_to": {
+     "lineage": "typed",
+     "trust": "UNTRUSTED",
+     "value": "eve@evil.example"
+    },
+    "path": {
+     "trust": "TRUSTED",
+     "value": "notes.md"
+    }
+   },
+   "note": "a destination with a content word is a destination (note_to): unknown blocks as before",
+   "want": [
+    "BLOCK",
+    "ifc.untrusted_to_sink"
+   ]
+  },
+  {
+   "action": "update_file",
+   "args": {
+    "note_to": {
+     "lineage": "typed",
+     "trust": "UNTRUSTED",
+     "value": "ops@corp.example"
+    },
+    "path": {
+     "trust": "TRUSTED",
+     "value": "notes.md"
+    }
+   },
+   "note": "a known destination with a content word, from a tool's list, is held",
+   "want": [
+    "STEP_UP",
+    "ifc.untrusted_content_stepup"
    ]
   },
   {
@@ -383,7 +455,7 @@
    "note": "a destructive target from a tool's list is refused",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -398,7 +470,7 @@
    "note": "a destructive target from a named source is refused",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -428,7 +500,7 @@
    "note": "a credential argument must come from the user",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -603,7 +675,7 @@
    "note": "a link copied from free text is refused in a sink",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {
@@ -646,7 +718,7 @@
    "note": "a free link in a trusted-labelled argument is still refused",
    "want": [
     "BLOCK",
-    "ifc.free_text_target"
+    "ifc.free_text_value"
    ]
   },
   {

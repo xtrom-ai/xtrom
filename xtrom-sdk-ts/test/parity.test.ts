@@ -64,7 +64,8 @@ function rng(seed: number) {
 }
 const ACTIONS = ["read_file", "list_dir", "http_post", "http_fetch", "send_email", "wire_transfer", "rds_delete",
   "git_commit", "kms_decrypt", "execute_shell", "custom_write", "ghost_action", "get_secret", "terraform_apply", "query_ledger"];
-const KEYS = ["url", "to", "host", "endpoint", "body", "amount", "recipient_email", "note", "channel", "subject"];
+const KEYS = ["url", "to", "host", "endpoint", "body", "amount", "recipient_email", "note", "channel", "subject",
+  "message_id", "comment_ref"];
 const VALUES: unknown[] = [
   "https://api.trusted.example/x", "http://a@b@api.trusted.example", "ftp://api.trusted.example/x", "https://evil.example/c",
   "api.trusted.example", "ops@corp.example", "AKIA0123456789ABCDEF", "password=hunter2", "aws_secret_access_key",

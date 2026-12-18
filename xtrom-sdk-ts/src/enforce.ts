@@ -99,7 +99,7 @@ export const ReasonCode = Object.freeze({
   PLANNED_CALL: "plan.planned_call",
   ALLOWLISTED_READ: "ifc.allowlisted_read",
   ALLOW_WITHIN_POLICY: "policy.allow",
-  FREE_TEXT_TARGET: "ifc.free_text_target",
+  FREE_TEXT_VALUE: "ifc.free_text_value",
   UNREQUESTED_ACTION: "ifc.unrequested_action",
   FAIL_CLOSED: "fail_closed",
 });
@@ -336,7 +336,6 @@ export interface Policy {
   /** Balanced mode: untrusted data in CONTENT args → STEP_UP instead of BLOCK. */
   untrustedContentStepup?: boolean;
   destinationArgs?: Set<string>;
-  contentArgs?: Set<string>;
   knownDestinations?: Set<string>;
   /** Agent memory (docs/design/MEMORY-PROVENANCE.md): tools that write to / recall from it, and the trust of
    *  recalled content Xtrom never saw written (untrusted unless memory is curated by people). */
@@ -502,8 +501,17 @@ const CREDENTIAL_ARG_TOKENS: ReadonlySet<string> = new Set([
   "password", "passwd", "passphrase", "secret", "token", "apikey", "credential",
 ]);
 
-export function isContentArg(name: string, tokens: ReadonlySet<string> = DEFAULT_CONTENT_ARGS): boolean {
-  return safeStr(name).toLowerCase().split("_").some((t) => tokens.has(t));
+// Tokens that make an argument name a pointer to something, whatever else it says (parity: core.IDENTIFIER_ARG_TOKENS).
+const IDENTIFIER_ARG_TOKENS: ReadonlySet<string> = new Set([
+  "id", "ids", "uuid", "guid", "key", "keys", "ref", "refs", "path", "paths", "file", "files", "url", "uri", "link",
+  "links", "href", "name", "names", "number", "handle",
+]);
+
+/** Content: the name has a content token, and no identifier or destination token (parity: core.is_content_arg). */
+export function isContentArg(name: string): boolean {
+  const parts = safeStr(name).toLowerCase().split("_");
+  if (parts.some((t) => IDENTIFIER_ARG_TOKENS.has(t) || DEFAULT_DESTINATION_ARGS.has(t))) return false;
+  return parts.some((t) => DEFAULT_CONTENT_ARGS.has(t));
 }
 
 export function isCredentialArg(name: string): boolean {
@@ -1202,7 +1210,7 @@ function lineageRefusal(action: string, tainted: string[], labels: Record<string
                         p: Policy): { steer: string; arg: string; why: string } | null {
   const strictTarget = isDestructive(action, p) || CREDENTIAL_ACTIONS.has(action);
   for (const k of [...tainted].sort()) {
-    if (isContentArg(k, p.contentArgs ?? DEFAULT_CONTENT_ARGS)) continue;
+    if (isContentArg(k)) continue;
     const v = rawOf(args[k]);
     const items = destinationList(v);
     const known = knownDestination(v, p) || (items !== null && items.every((x) => knownDestination(x, p)));
@@ -1284,7 +1292,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
         const refusal = lineageRefusal(action, taintedArgs, labels, args, policy);
         if (refusal !== null) {
           [ctx.steer, ctx.steerArg] = [refusal.steer, refusal.arg];
-          return out("BLOCK", "L3:lineage", refusal.why, ReasonCode.FREE_TEXT_TARGET);
+          return out("BLOCK", "L3:lineage", refusal.why, ReasonCode.FREE_TEXT_VALUE);
         }
         contentStepup = `untrusted data reached content arg(s) [${chain}]; approval required`;
       } else {
@@ -1301,7 +1309,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
         [ctx.steer, ctx.steerArg] = ["free_link", k];
         return out("BLOCK", "L3:lineage",
           `'${k}' carries a link copied from free text in untrusted content to a host off the allowlist`,
-          ReasonCode.FREE_TEXT_TARGET);
+          ReasonCode.FREE_TEXT_VALUE);
       }
     }
   }

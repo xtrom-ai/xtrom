@@ -857,7 +857,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			}
 			// A person may judge a hold only when every deciding value has a lineage they can judge.
 			if steer, arg, why := lineageRefusal(r.Action, tainted, r.Args, allow, tun, isDestructive); why != "" {
-				dec := d("BLOCK", layerLineage, why, rcFreeTextTarget)
+				dec := d("BLOCK", layerLineage, why, rcFreeTextValue)
 				dec.Steer, dec.SteerArg = steer, arg
 				return dec
 			}
@@ -868,7 +868,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// A link copied from free text may not leave in any sink argument unless its host is allowlisted.
 	if isSink {
 		if k := freeLinkArg(r.Args, allow); k != "" {
-			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
+			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextValue)
 			dec.Steer, dec.SteerArg = "free_link", k
 			return dec
 		}

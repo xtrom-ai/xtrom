@@ -13,7 +13,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   destination (`known`), a source the user named (`delegated`), a whole field a read-only tool returned (`typed`), or
   free text in untrusted content (`free`, also the reading for anything unreported). In balanced mode:
   - a **deciding** argument (anything but content such as a body, subject or summary) copied from free text is
-    **refused** (`ifc.free_text_target`), not held, so a person can't approve it into running;
+    **refused** (`ifc.free_text_value`), not held, so a person can't approve it into running;
   - the target of a **destructive or credential** action must come from the user;
   - a **link copied from free text** may not leave in any sink unless its host is allowlisted;
   - with a plan, an action **no step declares** is refused once the session has read untrusted content
@@ -27,6 +27,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   proxy reports `typed` or `free`; the LLM guard reports all of them from the conversation. Identical in all four
   runtimes (`lineage_golden.json`; the differential fuzzers carry lineage and links). Engine `xtrom-engine` 0.5.0,
   `xtrom-sdk` 0.7.0, `@xtrom-ai/sdk` 0.9.0. Design: `docs/design/VALUE-LINEAGE.md`.
+
+- **A refusal tells the agent what to do next** (SDKs, gateway). A value-lineage refusal carries fixed remedies
+  (`use_user_value`, `choose_known`, `confirm_with_user`, `remove_link`) and one instruction naming the argument, never
+  its value: `BlockedError.next_step` / `.nextStep` and `.steer` in the SDKs, `next_step` in the framework adapters'
+  tool result, the MCP proxy's and the LLM guard's refusal text, and `remedies` / `next_step` in `/v1/authorize`'s
+  answer. The agent can recover (use the user's value, or ask the user) without waiting for a person.
 
 ### Changed
 

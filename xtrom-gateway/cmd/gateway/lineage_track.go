@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -96,22 +97,22 @@ func (t *Tracker) setRequest(s string) {
 	t.mu.Unlock()
 }
 
-// requestHas: v (lower-case) is in the request — as a substring, or as a whole word when short.
-func requestHas(req, v string) bool {
-	if len(v) >= provShort {
-		return strings.Contains(req, v)
-	}
-	return wholeWord(req, v)
-}
+// requestHas: v (lower-case) is in the request as a whole word: "1234" inside "1234 Elm Street" is not the user
+// giving a password.
+func requestHas(req, v string) bool { return wholeWord(req, v) }
 
+// wholeWord: v occurs in text with no letter or digit on either side (runes decoded, not bytes).
 func wholeWord(text, v string) bool {
+	if v == "" {
+		return false
+	}
 	for i := strings.Index(text, v); i >= 0; {
 		before, after := ' ', ' '
 		if i > 0 {
-			before = rune(text[i-1])
+			before, _ = utf8.DecodeLastRuneInString(text[:i])
 		}
 		if i+len(v) < len(text) {
-			after = rune(text[i+len(v)])
+			after, _ = utf8.DecodeRuneInString(text[i+len(v):])
 		}
 		if !unicode.IsLetter(before) && !unicode.IsDigit(before) && !unicode.IsLetter(after) && !unicode.IsDigit(after) {
 			return true
@@ -129,7 +130,11 @@ func wholeWord(text, v string) bool {
 func (t *Tracker) valueLineage(raw any) string {
 	rank := map[string]int{"user": 0, "delegated": 1, "typed": 2, "free": 3}
 	worst := ""
-	for _, leaf := range provLeaves(raw, provLeavesMax) {
+	leaves := provLeaves(raw, provLeavesMax+1)
+	if len(leaves) > provLeavesMax {
+		return "free" // more than we read: what we didn't read may be anything (fail closed)
+	}
+	for _, leaf := range leaves {
 		v := strings.ToLower(strings.TrimSpace(leaf))
 		if v == "" {
 			continue

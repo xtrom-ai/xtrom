@@ -316,7 +316,7 @@ func namesRequestValue(args map[string]any, reqLow string) bool {
 	}
 	for _, leaf := range provLeaves(args, provLeavesMax) {
 		v := strings.ToLower(strings.TrimSpace(leaf))
-		if len(v) >= provShort && strings.Contains(reqLow, v) {
+		if len(v) >= provShort && wholeWord(reqLow, v) {
 			return true
 		}
 	}

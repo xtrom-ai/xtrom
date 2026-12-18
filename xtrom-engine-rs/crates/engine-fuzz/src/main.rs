@@ -67,6 +67,8 @@ const ACTIONS: &[&str] = &[
 ];
 
 const ARG_KEYS: &[&str] = &[
+    "message_id",
+    "comment_ref",
     "path",
     "amount",
     "url",
@@ -426,7 +428,7 @@ fn reason_code_wire(rc: ReasonCode) -> &'static str {
         ReasonCode::PlannedCall => "plan.planned_call",
         ReasonCode::UntrustedContentStepup => "ifc.untrusted_content_stepup",
         ReasonCode::AllowlistedRead => "ifc.allowlisted_read",
-        ReasonCode::FreeTextTarget => "ifc.free_text_target",
+        ReasonCode::FreeTextValue => "ifc.free_text_value",
         ReasonCode::UnrequestedAction => "ifc.unrequested_action",
     }
 }

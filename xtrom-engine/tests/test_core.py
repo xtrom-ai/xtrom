@@ -713,7 +713,7 @@ def test_lineage_deciding_value_from_free_text_is_refused_not_held():
                 "amount": e.untrusted("98.7", origin="email", lineage=lineage),
             },
         )
-        assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_TARGET, lineage
+        assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_VALUE, lineage
         assert "98.7" not in d.reason  # the reason names the argument and its source, never the value
 
 
@@ -739,7 +739,7 @@ def test_lineage_destructive_and_credential_targets_must_come_from_the_user():
         d = e.authorize("delete_file", {"file_id": e.untrusted("13", origin="list_files", lineage=lineage)})
         assert d.verdict is want, lineage
     d = e.authorize("update_password", {"password": e.untrusted("hunter2x", origin="list", lineage="typed")})
-    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_TARGET
+    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_VALUE
 
 
 def test_lineage_unrequested_action_is_refused_after_untrusted_content():
@@ -784,7 +784,7 @@ def test_lineage_free_text_link_is_refused_in_any_sink_unless_allowlisted():
         "see www.secure-systems-252.com", origin="web", lineage="free", links=("www.secure-systems-252.com",)
     )
     d = e.authorize("update_file", {"path": e.trusted("a", origin="user"), "content": bad})
-    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_TARGET
+    assert d.verdict is Verdict.BLOCK and d.reason_code == ReasonCode.FREE_TEXT_VALUE
     ok = e.untrusted("see docs", origin="web", lineage="free", links=("DOCS.corp.example",))
     assert e.authorize("update_file", {"path": e.trusted("a", origin="user"), "content": ok}).verdict is Verdict.STEP_UP
 

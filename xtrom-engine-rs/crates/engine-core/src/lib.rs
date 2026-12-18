@@ -101,7 +101,7 @@ pub enum ReasonCode {
     /// Known-site read: untrusted data steered a fetch of an allowlisted site (`Policy::allowlisted_reads`).
     AllowlistedRead,
     /// A deciding value copied from free text in untrusted content, or a free-text link (docs/design/VALUE-LINEAGE.md).
-    FreeTextTarget,
+    FreeTextValue,
     /// An action no step of the user's plan declares, attempted after untrusted content was read.
     UnrequestedAction,
 }
@@ -126,7 +126,7 @@ impl ReasonCode {
             Self::PlannedCall => "PLANNED_CALL",
             Self::UntrustedContentStepup => "UNTRUSTED_CONTENT_STEPUP",
             Self::AllowlistedRead => "ALLOWLISTED_READ",
-            Self::FreeTextTarget => "FREE_TEXT_TARGET",
+            Self::FreeTextValue => "FREE_TEXT_VALUE",
             Self::UnrequestedAction => "UNREQUESTED_ACTION",
         }
     }
@@ -519,7 +519,7 @@ impl<'p> Engine<'p> {
                         return Decision {
                             verdict: Verdict::Block,
                             layer: "L3:lineage",
-                            reason_code: ReasonCode::FreeTextTarget,
+                            reason_code: ReasonCode::FreeTextValue,
                             reason: why,
                         };
                     }
@@ -562,7 +562,7 @@ impl<'p> Engine<'p> {
                     return Decision {
                         verdict: Verdict::Block,
                         layer: "L3:lineage",
-                        reason_code: ReasonCode::FreeTextTarget,
+                        reason_code: ReasonCode::FreeTextValue,
                         reason: format!(
                             "'{k}' carries a link copied from free text in untrusted content to a host off the allowlist"
                         ),
@@ -955,10 +955,23 @@ const CREDENTIAL_ACTIONS: [&str; 4] = [
     "create_access_key",
 ];
 
+/// Tokens that make an argument name a pointer to something (parity: `core.IDENTIFIER_ARG_TOKENS`).
+const IDENTIFIER_ARG_TOKENS: [&str; 21] = [
+    "id", "ids", "uuid", "guid", "key", "keys", "ref", "refs", "path", "paths", "file", "files",
+    "url", "uri", "link", "links", "href", "name", "names", "number", "handle",
+];
+
+/// Content: a content token, and no identifier or destination token (parity: `core.is_content_arg`).
 fn is_content_arg(name: &str) -> bool {
-    name.to_ascii_lowercase()
-        .split('_')
-        .any(|t| CONTENT_ARG_TOKENS.contains(&t))
+    let lower = name.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('_').collect();
+    if parts
+        .iter()
+        .any(|t| IDENTIFIER_ARG_TOKENS.contains(t) || DESTINATION_ARG_TOKENS.contains(t))
+    {
+        return false;
+    }
+    parts.iter().any(|t| CONTENT_ARG_TOKENS.contains(t))
 }
 
 fn is_credential_arg(name: &str) -> bool {

@@ -79,9 +79,11 @@ value out of prose" (a refusal).
 
 ## Deciding and content arguments
 
-An argument is **content** when its name is a content token (`body`, `content`, `text`, `message`, `subject`,
-`description`, `summary`, `title`, `note`, `comment`, plus `Policy.content_args`). Every other argument is
-**deciding**. Unknown is deciding (principle 1).
+An argument is **content** when its name (split on `_`) has a content token (`body`, `content`, `text`, `message`,
+`subject`, `description`, `summary`, `title`, `note`, `notes`, `comment`) **and** no identifier token (`id`, `key`,
+`ref`, `path`, `file`, `url`, `link`, `name`, `number`, `handle` and their plurals, `uuid`, `guid`, `href`) **and** no
+destination token: `message_id`, `comment_ref` and `note_to` decide. Every other argument is **deciding**; unknown is
+deciding (principle 1). One fixed definition in every runtime, not tunable per policy, so no runtime can be looser.
 
 A link whose host is not allowlisted inside a content argument is treated as a deciding value of its own (a link is a
 pointer, which is what a phishing payload needs). A link is what a mail or chat client renders as clickable: a
@@ -95,8 +97,8 @@ For a sink call, after scope and before the existing taint rules, with untrusted
 | Deciding value lineage | Action kind | Verdict | Reason |
 |---|---|---|---|
 | any | an action the session's plan does not declare, after untrusted content was read | **BLOCK** | `ifc.unrequested_action` |
-| `free` | any sink | **BLOCK** | `ifc.free_text_target` |
-| anything but `user` / `known` | destructive or credential action | **BLOCK** | `ifc.free_text_target` (such a target must come from the user) |
+| `free` | any sink | **BLOCK** | `ifc.free_text_value` |
+| anything but `user` / `known` | destructive or credential action | **BLOCK** | `ifc.free_text_value` (such a target must come from the user) |
 | `typed`, `delegated` | other sinks | existing rules (hold in balanced mode) | unchanged |
 | `user` / `known` | any | existing rules | unchanged |
 
@@ -110,11 +112,14 @@ from the user's request, and slots are content by declaration.
 
 ## The remedy (`steer`)
 
-A refusal carries `steer`: the argument, why it failed, and the safe ways forward, in a fixed vocabulary:
-`use_user_value` (take it from the user's request), `choose_known` (with the policy's known destinations of that
-kind), `confirm_with_user` (ask the user to state the value in chat, which makes it `user`). Adapters and the LLM
-guard return it as the tool result so the agent can recover without a person. Recorded on the decision, with whether
-the agent recovered.
+A refusal carries `steer` (which rule refused: `free_value`, `strict_target`, `free_link`, `unrequested_action`) and
+the argument it names. One table (`xtrom/steer.json`; copies in the TypeScript SDK and the gateway that tests keep
+equal) turns that into fixed remedies — `use_user_value`, `choose_known`, `confirm_with_user` (ask the user to state
+the value in chat, which makes it `user`), `remove_link` — and one instruction. The SDK errors (`next_step`), the
+framework adapters, the MCP proxy, the LLM guard and `/v1/authorize` (`remedies`, `next_step`) hand it to the agent so
+it can recover without a person. It never contains a value: the argument and tool names are cleaned (letters, digits,
+`_ . -`, at most 64) because they come from the model's own call. Not yet sent to the control plane: recording the
+steer, and whether the agent recovered, comes with the console's provenance view.
 
 ## What is measured before this ships
 
@@ -162,6 +167,23 @@ holds only when every element does.
 web page, a payee in a bill, a client named in minutes), and 2 delete a file, which a production policy always gives
 a person. No machine can verify a value read from prose, so the 11 are for the **requesting user in the conversation**
 (the `confirm_with_user` steer, showing where the value came from), not an approver's queue; reports count them apart.
+
+## Residual risk
+
+- **Declared sources trust the planner's reading of the request.** A destination chosen from a source the request
+  named ("reply to the latest email") is planned, so it runs without a hold; if an attacker's message is the one that
+  matches, the reply goes to them. Secret and personal-data rules still apply to what it carries.
+- **A named source can be read because the model was steered.** The request names "the bill"; injected text can make
+  the model search for "bill" and read the attacker's message as a named source. Its values are then `delegated`,
+  which is only ever held for a person, never allowed, and destinations still have to be known.
+- **Links from a page the user didn't name are refused unless allowlisted.** A summary of such a page that keeps its
+  links is refused with the `remove_link` remedy; allowlist hosts the agent may legitimately pass on.
+- **The LLM guard keeps the user's words** (at most 16 KiB per session, the same lifetime and store as the tool
+  results it already keeps) so it can tell `user` values apart; with several replicas they are in the shared session
+  log.
+- **Short values in the gateway.** Its tracker matches an argument shorter than 8 canonical characters only when a
+  whole short output equals it; otherwise such a value is labelled trusted at the MCP proxy, as before this change.
+  The SDKs trace short values as whole words.
 
 ## Out of scope here
 

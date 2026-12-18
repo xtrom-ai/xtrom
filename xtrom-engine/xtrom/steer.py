@@ -19,12 +19,25 @@ def _table() -> dict[str, Any]:
         return dict(json.load(f)["steer"])
 
 
+def _clean(name: Any, fallback: str) -> str:
+    """A name as it may be echoed to the agent: letters, digits, _ . - only, at most 64. It comes from the model's own
+    tool call, so it must not carry text back."""
+    n = "".join(c for c in str(name or "") if c.isascii() and (c.isalnum() or c in "_.-"))[:64]
+    return n or fallback
+
+
+def sentence(text: str) -> str:
+    """`text` ending in a full stop (or the stop it already has)."""
+    t = str(text).rstrip(" ")
+    return t if t.endswith((".", "!", "?", ")")) else t + "."
+
+
 def steer_for(decision: Any) -> dict[str, Any] | None:
     """{"steer", "remedies", "next_step"} for a decision a value-lineage rule refused, else None."""
     key = str(getattr(decision, "steer", "") or "")
     entry = _table().get(key)
     if not entry:
         return None
-    text = str(entry["next_step"]).replace("{arg}", str(getattr(decision, "arg", "") or "this argument"))
-    text = text.replace("{action}", str(getattr(decision, "action", "") or "this action"))
+    text = str(entry["next_step"]).replace("{arg}", _clean(getattr(decision, "arg", ""), "this argument"))
+    text = text.replace("{action}", _clean(getattr(decision, "action", ""), "this action"))
     return {"steer": key, "remedies": list(entry["remedies"]), "next_step": text}

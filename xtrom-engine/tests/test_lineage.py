@@ -26,7 +26,7 @@ def test_golden_extract():
 
 def test_every_new_reason_code_is_pinned():
     codes = {v["want"][1] for v in _golden()["vectors"]}
-    assert {"ifc.free_text_target", "ifc.unrequested_action"} <= codes
+    assert {"ifc.free_text_value", "ifc.unrequested_action"} <= codes
 
 
 def test_golden_links():
