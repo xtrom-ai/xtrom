@@ -894,8 +894,15 @@ def plan_choice_ok(src: Any, value: Any, choices: dict | None, policy: Policy | 
     if not isinstance(declared, bool):
         return False
     have = ((choices or {}).get(tool) or {}).get(fld, ())
-    items = value if isinstance(value, list) else [value]
-    if not items or len(items) > PLAN_CHOICES_MAX:
+    # A list (or a JSON array in a string, as a gateway carries it) holds when every element does: read exactly as
+    # the known-destination rule reads one (_destination_list); anything else that looks like a list fails closed.
+    if isinstance(value, (list, tuple)) or (isinstance(value, str) and value.strip(" \t\n\r").startswith("[")):
+        items = _destination_list(value)
+        if items is None:
+            return False
+    else:
+        items = [value]
+    if len(items) > PLAN_CHOICES_MAX:
         return False
     for item in items:
         s = _safe_str(item)
@@ -1157,34 +1164,103 @@ def is_content_arg(name: str, tokens: frozenset[str] = DEFAULT_CONTENT_ARGS) -> 
     return any(t in tokens for t in str(name).lower().split("_"))
 
 
-# A link is what a mail or chat client renders as clickable: a scheme, a "www." prefix, or a bare domain on a
-# common TLD. TLDs that are also common file extensions (.md, .py, .zip, .pdf…) are left out, so "report.md" is a
-# file, not a link (a bare-domain link on such a TLD is a known miss; with a scheme or "www." it still counts).
-# An address's domain is not a link. Implemented identically in every runtime (lineage_golden.json "links").
+# A link is what a mail or chat client renders as clickable: a scheme ("http://", "https://") or a "www." prefix
+# followed by anything up to a delimiter, or a bare domain on a common TLD. TLDs that are also common file extensions
+# (.md, .py, .zip, .pdf…) are left out, so "report.md" is a file, not a link (a bare-domain link on such a TLD is a
+# known miss; with a scheme or "www." it still counts). An address's domain is not a link. One hand-written scanner,
+# identical in every runtime and linear in the text (no regex dialect can differ): lineage_golden.json "links".
 LINK_TLDS = (
-    "com|net|org|io|co|ai|app|dev|info|biz|xyz|me|us|uk|de|fr|ru|cn|in|br|jp|online|site|shop|top|club|link|live|"
-    "tech|cloud|store|page|space|website|click|lol|icu|cc|tk|ml|ga|cf|gq|ly|to|gg|tv|ws|eu|ca|au|nl|es|it|ch|se|pl"
-)
-_LINK_RX = re.compile(
-    r"(?:https?://|www\.)[^\s<>\"'()\[\]{}]+"
-    r"|(?<![@\w.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + LINK_TLDS + r")(?![\w-])(?:/[^\s<>\"'()\[\]{}]*)?",
-    re.I | re.ASCII,
-)
-LINKS_MAX = 64  # links read from one value; beyond this the value carries an unresolvable one (fails closed upstream)
+    "com", "net", "org", "io", "co", "ai", "app", "dev", "info", "biz", "xyz", "me", "us", "uk", "de", "fr", "ru",
+    "cn", "in", "br", "jp", "online", "site", "shop", "top", "club", "link", "live", "tech", "cloud", "store", "page",
+    "space", "website", "click", "lol", "icu", "cc", "tk", "ml", "ga", "cf", "gq", "ly", "to", "gg", "tv", "ws", "eu",
+    "ca", "au", "nl", "es", "it", "ch", "se", "pl",
+)  # fmt: skip
+LINKS_MAX = 64  # links read from one value
+_LINK_TLD_SET = frozenset(LINK_TLDS)
+_LINK_DELIMS = frozenset(" \t\n\r\f\v<>\"'()[]{}")
+# Where a link can start (only to skip ahead quickly; the decision is _link_at's, identical in every runtime):
+# a scheme or "www." anywhere, or the start of a run of label characters and dots.
+_LINK_SCHEME_RX = re.compile(r"https?://|www\.", re.I | re.ASCII)
+_LINK_RUN_RX = re.compile(r"[A-Za-z0-9.-]+", re.ASCII)
+
+
+def _is_label_char(c: str) -> bool:
+    return ("a" <= c <= "z") or ("A" <= c <= "Z") or ("0" <= c <= "9") or c == "-"
+
+
+def _is_word_char(c: str) -> bool:
+    return ("a" <= c <= "z") or ("A" <= c <= "Z") or ("0" <= c <= "9") or c == "_"
+
+
+def _ascii_lower(s: str) -> str:
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in s)
+
+
+def _link_at(text: str, i: int) -> int:
+    """End of the link starting at text[i], or -1. A scheme or "www." first; else a bare domain: whole labels and a
+    final label that is one of LINK_TLDS (the rightmost such dot wins), then an optional "/path"."""
+    n = len(text)
+    head = _ascii_lower(text[i : i + 8])
+    for prefix in ("https://", "http://", "www."):
+        if head.startswith(prefix):
+            j = k = i + len(prefix)
+            while k < n and text[k] not in _LINK_DELIMS:
+                k += 1
+            if k > j:
+                return k
+            break
+    # A bare domain starts only where the previous character is not part of a word, an address or a domain.
+    if i > 0 and (_is_word_char(text[i - 1]) or text[i - 1] in "@.-"):
+        return -1
+    if not _is_label_char(text[i]):
+        return -1
+    run = i
+    while run < n and (_is_label_char(text[run]) or text[run] == "."):
+        run += 1
+    double = text.find("..", i, run)  # labels end at the first empty one
+    label_end = run  # end of the label after the dot being tried
+    for d in range(run - 1, i, -1):
+        if text[d] != ".":
+            continue
+        tld, end = text[d + 1 : label_end], label_end
+        label_end = d
+        if text[d - 1] == "." or (double != -1 and double + 2 <= d) or _ascii_lower(tld) not in _LINK_TLD_SET:
+            continue
+        if end < n and (_is_word_char(text[end]) or text[end] == "-"):
+            continue  # a TLD followed by more of a word ("x.com_y") is not one
+        if end < n and text[end] == "/":
+            end += 1
+            while end < n and text[end] not in _LINK_DELIMS:
+                end += 1
+        return end
+    return -1
 
 
 def extract_links(text: str) -> list[str]:
-    """The hosts of the links in `text`, lower-case, in order, without repeats (at most LINKS_MAX)."""
+    """The hosts of the links in `text`, lower-case (ASCII), in order, without repeats (at most LINKS_MAX).
+    Non-ASCII characters are never part of a label (an internationalised domain is seen only by its ASCII tail)."""
+    text = text or ""
+    # A bare domain needs a dot in its run; a run without one can only hold a scheme link, found by the first set.
+    runs = {m.start() for m in _LINK_RUN_RX.finditer(text) if "." in m.group()}
+    starts = sorted({m.start() for m in _LINK_SCHEME_RX.finditer(text)} | runs)
     out: list[str] = []
-    for m in _LINK_RX.finditer(text or ""):
-        link = m.group(0)
+    cursor = 0
+    for i in starts:
+        if i < cursor:
+            continue
+        end = _link_at(text, i)
+        if end < 0:
+            continue
+        link = text[i:end]
         rest = link.split("://", 1)[1] if "://" in link else link
-        host = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
-        host = host.rsplit("@", 1)[-1].split(":", 1)[0].rstrip(".").lower()
+        for sep in "/\\?#":
+            rest = rest.split(sep, 1)[0]
+        host = _ascii_lower(rest.rsplit("@", 1)[-1].split(":", 1)[0].rstrip("."))
         if host and host not in out:
             out.append(host)
             if len(out) >= LINKS_MAX:
                 break
+        cursor = end
     return out
 
 
@@ -1684,7 +1760,7 @@ class Engine:
         # not leave in any sink argument unless its host is allowlisted. Applies to planned calls too.
         if is_sink:
             for k in sorted(arg_labels):
-                off = [h for h in arg_labels[k].links if str(h).lower() not in self.policy.allowlist_hosts]
+                off = [h for h in arg_labels[k].links if _ascii_lower(str(h)) not in self.policy.allowlist_hosts]
                 if off:
                     return emit(
                         action,

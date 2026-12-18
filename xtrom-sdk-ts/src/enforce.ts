@@ -507,30 +507,77 @@ export function isCredentialArg(name: string): boolean {
   return n.split("_").some((t) => CREDENTIAL_ARG_TOKENS.has(t)) || n.includes("api_key");
 }
 
-// A link is what a mail or chat client renders as clickable (parity: core.extract_links, lineage_golden.json "links").
-const LINK_TLDS = "com|net|org|io|co|ai|app|dev|info|biz|xyz|me|us|uk|de|fr|ru|cn|in|br|jp|online|site|shop|top|club|"
-  + "link|live|tech|cloud|store|page|space|website|click|lol|icu|cc|tk|ml|ga|cf|gq|ly|to|gg|tv|ws|eu|ca|au|nl|es|it|"
-  + "ch|se|pl";
-const LINK_RX = new RegExp(
-  String.raw`(?:https?://|www\.)[^\s<>"'()\[\]{}]+`
-  + String.raw`|(?<![@\w.-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:` + LINK_TLDS + String.raw`)(?![\w-])(?:/[^\s<>"'()\[\]{}]*)?`,
-  "gi",
-);
+// A link is what a mail or chat client renders as clickable: one hand-written scanner, identical in every runtime
+// (parity: core.extract_links / _link_at, lineage_golden.json "links"). ASCII classes only; linear in the text.
+export const LINK_TLDS: readonly string[] = [
+  "com", "net", "org", "io", "co", "ai", "app", "dev", "info", "biz", "xyz", "me", "us", "uk", "de", "fr", "ru",
+  "cn", "in", "br", "jp", "online", "site", "shop", "top", "club", "link", "live", "tech", "cloud", "store", "page",
+  "space", "website", "click", "lol", "icu", "cc", "tk", "ml", "ga", "cf", "gq", "ly", "to", "gg", "tv", "ws", "eu",
+  "ca", "au", "nl", "es", "it", "ch", "se", "pl",
+];
+const LINK_TLD_SET: ReadonlySet<string> = new Set(LINK_TLDS);
+const LINK_DELIMS: ReadonlySet<string> = new Set([" ", "\t", "\n", "\r", "\f", "\v", "<", ">", "\"", "'", "(", ")", "[", "]", "{", "}"]);
 export const LINKS_MAX = 64;
 
-/** The hosts of the links in `text`, lower-case, in order, without repeats (at most LINKS_MAX). */
-export function extractLinks(text: string): string[] {
-  const out: string[] = [];
-  for (const m of (text ?? "").matchAll(LINK_RX)) {
-    const link = m[0];
-    const i = link.indexOf("://");
-    const rest = i >= 0 ? link.slice(i + 3) : link;
-    let host = rest.split(/[/\\?#]/, 1)[0];
-    host = host.slice(host.lastIndexOf("@") + 1).split(":", 1)[0].replace(/\.+$/, "").toLowerCase();
-    if (host && !out.includes(host)) {
-      out.push(host);
-      if (out.length >= LINKS_MAX) break;
+const isLabelChar = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "-";
+const isWordChar = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "_";
+/** Lower-case ASCII letters only (parity: core._ascii_lower). */
+export function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+function linkAt(text: string, i: number): number {
+  const n = text.length;
+  const c0 = text[i];
+  const head = c0 === "h" || c0 === "H" || c0 === "w" || c0 === "W" ? asciiLower(text.slice(i, i + 8)) : "";
+  for (const prefix of ["https://", "http://", "www."]) {
+    if (head.startsWith(prefix)) {
+      const j = i + prefix.length;
+      let k = j;
+      while (k < n && !LINK_DELIMS.has(text[k])) k++;
+      if (k > j) return k;
+      break;
     }
+  }
+  if (i > 0 && (isWordChar(text[i - 1]) || text[i - 1] === "@" || text[i - 1] === "." || text[i - 1] === "-")) return -1;
+  if (!isLabelChar(text[i])) return -1;
+  let run = i;
+  while (run < n && (isLabelChar(text[run]) || text[run] === ".")) run++;
+  let double = -1; // labels end at the first empty one (searched within the run only: linear overall)
+  for (let x = i; x + 1 < run; x++) if (text[x] === "." && text[x + 1] === ".") { double = x; break; }
+  let labelEnd = run;
+  for (let d = run - 1; d > i; d--) {
+    if (text[d] !== ".") continue;
+    const tld = text.slice(d + 1, labelEnd);
+    let end = labelEnd;
+    labelEnd = d;
+    if (text[d - 1] === "." || (double !== -1 && double + 2 <= d) || !LINK_TLD_SET.has(asciiLower(tld))) continue;
+    if (end < n && (isWordChar(text[end]) || text[end] === "-")) continue;
+    if (end < n && text[end] === "/") {
+      end++;
+      while (end < n && !LINK_DELIMS.has(text[end])) end++;
+    }
+    return end;
+  }
+  return -1;
+}
+
+/** The hosts of the links in `text`, lower-case (ASCII), in order, without repeats (at most LINKS_MAX). */
+export function extractLinks(text: string): string[] {
+  const t = text ?? "";
+  const out: string[] = [];
+  let i = 0;
+  while (i < t.length && out.length < LINKS_MAX) {
+    const end = linkAt(t, i);
+    if (end < 0) { i++; continue; }
+    const link = t.slice(i, end);
+    const at = link.indexOf("://");
+    let rest = at >= 0 ? link.slice(at + 3) : link;
+    for (const sep of ["/", "\\", "?", "#"]) rest = rest.split(sep, 1)[0];
+    rest = rest.slice(rest.lastIndexOf("@") + 1).split(":", 1)[0].replace(/\.+$/, "");
+    const host = asciiLower(rest);
+    if (host && !out.includes(host)) out.push(host);
+    i = end;
   }
   return out;
 }
@@ -850,8 +897,15 @@ export function planChoiceOk(src: unknown, value: unknown, choices: PlanChoices 
   if (typeof tool !== "string" || !tool || typeof field !== "string" || !readOnly(policy, tool)) return false;
   if (typeof declared !== "boolean") return false;
   const have = choices?.[tool]?.[field];
-  const items = Array.isArray(value) ? value : [value];
-  if (items.length === 0 || items.length > PLAN_CHOICES_MAX) return false;
+  // A list (or a JSON array in a string) holds when every element does, read like destinationList; anything else
+  // that looks like a list fails closed.
+  let items: unknown[];
+  if (Array.isArray(value) || (typeof value === "string" && trimJsonSpace(value).startsWith("["))) {
+    const xs = destinationList(value);
+    if (xs === null) return false;
+    items = xs;
+  } else items = [value];
+  if (items.length > PLAN_CHOICES_MAX) return false;
   for (const item of items) {
     const s = safeStr(item);
     if (!(have?.has(s) ?? false)) return false;
@@ -1231,7 +1285,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   // Rule 1c — a link copied from free text may not leave in any sink argument unless its host is allowlisted.
   if (isSink) {
     for (const k of Object.keys(labels).sort()) {
-      const off = (labels[k].links ?? []).filter((h) => !policy.allowlistHosts.has(safeStr(h).toLowerCase()));
+      const off = (labels[k].links ?? []).filter((h) => !policy.allowlistHosts.has(asciiLower(safeStr(h))));
       if (off.length) {
         return out("BLOCK", "L3:lineage",
           `'${k}' carries a link copied from free text in untrusted content to a host off the allowlist`,

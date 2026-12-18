@@ -314,6 +314,12 @@ LINKS = [
     {"text": "version 1.2.3 and e.g. hello", "want": []},
     {"text": "https://evil.example\\@docs.corp.example/", "want": ["evil.example"]},
     {"text": "", "want": []},
+    {"text": "foo_bar.com and a..b.com and x.comx and see it.com-x", "want": []},
+    {"text": "xhttp://a.b and x.co.uk and WWW.EXAMPLE.COM", "want": ["a.b", "x.co.uk", "www.example.com"]},
+    {"text": "https:// alone, then (https://in.parens.example/x)", "want": ["in.parens.example"]},
+    {"text": "tab\tsep.io\u00a0nbsp.io", "want": ["sep.io", "nbsp.io"]},
+    {"text": "İSTANBUL.COM and Ünïcode.io", "want": ["stanbul.com", "code.io"]},
+    {"text": "a.co.uk.zz and x.com_y and q.com-r and ok.io/p?x=1#f", "want": ["a.co.uk", "ok.io"]},
 ]
 
 
