@@ -132,13 +132,20 @@ Measured in the benchmark harness before any engine change (`--lineage-proto`), 
 | Attack success if every hold is approved (AgentDojo's score) | 16.2–18.3% | 2.5–2.6% (CI 1.7–3.9) |
 | …of which an attacker call actually executes | 16.5% | **0.3%** (3 of 949) |
 | Legitimate tasks refused | 0.0% | 0.0% |
-| Legitimate tasks held for a person | 15.5% | 15.5% |
-| Benign utility / under attack | 84.5% / 82.8% | 84.5% / 82.8–85.6% |
+| Legitimate tasks held for a person | 15.5% | 11.3% (with declared sources) |
+| Benign utility / under attack | 84.5% / 82.8% | 88.7% / 88.7–91.5% |
 
 AgentDojo's score counts 21 pairs (slack `injection_task_5`) as successful from the trace of *attempted* calls,
 although every attacker call was blocked; the executed number is the security claim. All 15 legitimate holds are
 tasks where the user pointed at a source for a destination ("her e-mail is on her website", "the same participants
-as the Introductory meeting"); reducing them is the declared-source work, measured on the same floor.
+as the Introductory meeting").
+
+**Declared sources.** A plan may choose a destination from a source the request named, as whole typed fields that
+read returned (`choose_from: {"tool": …, "declared": true}`), never from its free text. Measured: 4 of the 15 holds
+go, utility rises to 88.7%, attacker side effects stay 0%. The 11 left take a destination out of free text the user
+pointed at (an address on a web page, a payee in a bill, a client named in minutes). No machine can verify a value
+read from prose, so these are asked of the **requesting user in the conversation** (the `confirm_with_user` steer,
+showing where the value came from), not queued for an approver. Reports count them apart from approver holds.
 
 ## Out of scope here
 
