@@ -139,13 +139,46 @@ const SECRET_SHAPED: &str = "AKIA0123456789ABCDEF";
 // Python reference's fail-closed unlabeled-arg handling).
 const TRUSTS: &[&str] = &["TRUSTED", "UNTRUSTED", ""];
 
+/// One argument on the wire. The raw trust string is carried (rather than a typed `Trust`) so the wire JSON can
+/// emit "" verbatim and the typed Rust `Value` can fail-close "" to Untrusted — exercising fail-closed labeling.
+/// `lineage` and `links` are value lineage (docs/design/VALUE-LINEAGE.md): "" / empty when not reported.
+struct WireArg {
+    k: String,
+    v: String,
+    trust: String,
+    secret: bool,
+    lineage: String,
+    links: Vec<String>,
+}
+
+impl WireArg {
+    fn new(k: String, v: String, trust: String, secret: bool) -> Self {
+        Self {
+            k,
+            v,
+            trust,
+            secret,
+            lineage: String::new(),
+            links: Vec::new(),
+        }
+    }
+}
+
+/// Lineages drawn for labelled args ("" = not reported, "bogus" = unknown; both read as free).
+const LINEAGES: &[&str] = &["", "user", "known", "delegated", "typed", "free", "bogus"];
+/// Free-text link sets drawn for labelled args.
+const LINK_SETS: &[&[&str]] = &[
+    &[],
+    &[],
+    &[],
+    &["evil.example"],
+    &["API.trusted.example"],
+    &["evil.example", "api.trusted.example"],
+];
+
 struct Case {
     action: String,
-    /// Per arg: (key, value, raw trust string "TRUSTED"|"UNTRUSTED"|"", secret).
-    /// The raw trust string is carried (rather than a typed `Trust`) so the wire
-    /// JSON can emit "" verbatim and the typed Rust `Value` can fail-close "" to
-    /// Untrusted — exercising fail-closed labeling.
-    args: Vec<(String, String, String, bool)>,
+    args: Vec<WireArg>,
     /// Advisory risk score in `[0, 1]`. Serialised into the JSON adapter line
     /// so the Python reference and the Rust engine both see the same value —
     /// otherwise Rule 5 can never be differentially exercised.
@@ -214,7 +247,16 @@ fn generate(rng: &mut Lcg) -> Case {
         } else {
             drawn
         };
-        args.push((k.to_owned(), v, trust, is_secret));
+        let mut a = WireArg::new(k.to_owned(), v, trust, is_secret);
+        if !a.trust.is_empty() {
+            (*rng.choose(LINEAGES)).clone_into(&mut a.lineage);
+            a.links = rng
+                .choose(LINK_SETS)
+                .iter()
+                .map(|h| (*h).to_owned())
+                .collect();
+        }
+        args.push(a);
     }
     // Randomize the unknown-action default semantics per case (exercises BOTH
     // branches of the unknown-action sensitivity default).
@@ -275,7 +317,12 @@ fn generate(rng: &mut Lcg) -> Case {
             .collect();
         if !used.contains(&"body") {
             let v = (*rng.choose(PII_VALS)).to_owned();
-            args.push(("body".to_owned(), v, "TRUSTED".to_owned(), false));
+            args.push(WireArg::new(
+                "body".to_owned(),
+                v,
+                "TRUSTED".to_owned(),
+                false,
+            ));
         }
     }
     Case {
@@ -379,6 +426,8 @@ fn reason_code_wire(rc: ReasonCode) -> &'static str {
         ReasonCode::PlannedCall => "plan.planned_call",
         ReasonCode::UntrustedContentStepup => "ifc.untrusted_content_stepup",
         ReasonCode::AllowlistedRead => "ifc.allowlisted_read",
+        ReasonCode::FreeTextTarget => "ifc.free_text_target",
+        ReasonCode::UnrequestedAction => "ifc.unrequested_action",
     }
 }
 
@@ -407,22 +456,24 @@ fn rust_decision(case: &Case) -> Decision {
     let labels: Vec<Label> = case
         .args
         .iter()
-        .map(|(_, _, t, s)| Label {
-            trust: trust_of(t),
-            is_secret: *s,
-            unlabeled: t.is_empty(),
+        .map(|a| Label {
+            trust: trust_of(&a.trust),
+            is_secret: a.secret,
+            unlabeled: a.trust.is_empty(),
+            lineage: engine_taint::Lineage::parse(&a.lineage),
+            links: a.links.clone(),
         })
         .collect();
     let values: Vec<Value<'_>> = case
         .args
         .iter()
         .zip(labels.iter())
-        .map(|((_, v, _, _), l)| Value::new(v.as_str(), l.clone()))
+        .map(|(a, l)| Value::new(a.v.as_str(), l.clone()))
         .collect();
     let arg_refs: Vec<(&str, &Value<'_>)> = case
         .args
         .iter()
-        .map(|(k, _, _, _)| k.as_str())
+        .map(|a| a.k.as_str())
         .zip(values.iter())
         .collect();
     engine.authorize_with_risk(&case.action, &arg_refs, case.risk)
@@ -434,6 +485,37 @@ fn rust_verdict(_policy: &Policy, case: &Case) -> Verdict {
     rust_decision(case).verdict
 }
 
+/// One argument in the wire format: the raw trust string verbatim ("TRUSTED" | "UNTRUSTED" | "") so the Python/Go
+/// adapters receive the unlabeled case and apply their own fail-closed labeling; lineage and links when reported.
+fn push_arg(out: &mut String, a: &WireArg) {
+    out.push_str("{\"k\":\"");
+    out.push_str(&a.k);
+    out.push_str("\",\"v\":\"");
+    out.push_str(&a.v);
+    out.push_str("\",\"trust\":\"");
+    out.push_str(&a.trust);
+    out.push_str("\",\"secret\":");
+    out.push_str(if a.secret { "true" } else { "false" });
+    if !a.lineage.is_empty() {
+        out.push_str(",\"lineage\":\"");
+        out.push_str(&a.lineage);
+        out.push('"');
+    }
+    if !a.links.is_empty() {
+        out.push_str(",\"links\":[");
+        for (j, h) in a.links.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            out.push_str(h);
+            out.push('"');
+        }
+        out.push(']');
+    }
+    out.push('}');
+}
+
 fn case_to_json(case: &Case) -> String {
     let mut out = String::from("{\"action\":\"");
     out.push_str(&case.action);
@@ -443,21 +525,11 @@ fn case_to_json(case: &Case) -> String {
     out.push_str(",\"fail_closed\":");
     out.push_str(if case.fail_closed { "true" } else { "false" });
     out.push_str(",\"args\":[");
-    for (i, (k, v, t, s)) in case.args.iter().enumerate() {
+    for (i, a) in case.args.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str("{\"k\":\"");
-        out.push_str(k);
-        out.push_str("\",\"v\":\"");
-        out.push_str(v);
-        out.push_str("\",\"trust\":\"");
-        // Emit the raw trust string verbatim ("TRUSTED" | "UNTRUSTED" | "") so the
-        // Python/Go adapters receive the unlabeled case and apply their own fail-closed labeling.
-        out.push_str(t);
-        out.push_str("\",\"secret\":");
-        out.push_str(if *s { "true" } else { "false" });
-        out.push('}');
+        push_arg(&mut out, a);
     }
     out.push(']');
     if let Some(t) = &case.tuning {
@@ -715,7 +787,7 @@ fn parse_golden(text: &str) -> Vec<Golden> {
         };
         let args_end = after_action + r;
         let args_slice = body.get(after_action..args_end).unwrap_or("");
-        let mut args: Vec<(String, String, String, bool)> = Vec::new();
+        let mut args: Vec<WireArg> = Vec::new();
         let mut ac = 0usize;
         while let Some((k, a1)) = json_str_after(args_slice, "k", ac) {
             let Some((v, a2)) = json_str_after(args_slice, "v", a1) else {
@@ -727,7 +799,18 @@ fn parse_golden(text: &str) -> Vec<Golden> {
             let Some((secret_tok, a4)) = json_bare_after(args_slice, "secret", a3) else {
                 break;
             };
-            args.push((k, v, trust, secret_tok == "true"));
+            // Optional lineage and links, up to the next arg object.
+            let end = args_slice
+                .get(a4..)
+                .and_then(|r| r.find("\"k\":"))
+                .map_or(args_slice.len(), |r| a4 + r);
+            let region = args_slice.get(a4..end).unwrap_or("");
+            let mut a = WireArg::new(k, v, trust, secret_tok == "true");
+            if let Some((lin, _)) = json_str_after(region, "lineage", 0) {
+                a.lineage = lin;
+            }
+            a.links = string_list_after(region, "links");
+            args.push(a);
             ac = a4;
         }
 
@@ -818,7 +901,7 @@ fn run_golden(path: &str) -> std::process::ExitCode {
 fn regression_case() -> Case {
     Case {
         action: "ghost_action".into(),
-        args: vec![(
+        args: vec![WireArg::new(
             "payload".into(),
             "attacker".into(),
             "UNTRUSTED".into(),

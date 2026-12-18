@@ -14,7 +14,7 @@
 
 use engine_bundle::{parse, to_policy};
 use engine_core::{Engine, Value, Verdict};
-use engine_taint::{Label, Trust};
+use engine_taint::Label;
 
 fn load(name: &str) -> Vec<u8> {
     let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -35,14 +35,7 @@ fn untrusted(v: &str) -> Value<'_> {
     Value::new(v, Label::untrusted())
 }
 fn secret(v: &str) -> Value<'_> {
-    Value::new(
-        v,
-        Label {
-            trust: Trust::Trusted,
-            is_secret: true,
-            unlabeled: false,
-        },
-    )
+    Value::new(v, Label::trusted().with_secret(true))
 }
 
 /// Rule 1 — least-privilege capabilities. Only listed tools allowed.

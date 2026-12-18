@@ -14,6 +14,7 @@
 //! * Same policy + same input ⇒ same verdict, byte-for-byte.
 #![forbid(unsafe_code)]
 
+pub use engine_taint::Lineage;
 use engine_taint::{Label, Sensitivity, Trust};
 
 /// Tools that write to agent memory (mirrors xtrom-engine `DEFAULT_MEMORY_WRITE_ACTIONS`).
@@ -99,6 +100,10 @@ pub enum ReasonCode {
     UntrustedContentStepup,
     /// Known-site read: untrusted data steered a fetch of an allowlisted site (`Policy::allowlisted_reads`).
     AllowlistedRead,
+    /// A deciding value copied from free text in untrusted content, or a free-text link (docs/design/VALUE-LINEAGE.md).
+    FreeTextTarget,
+    /// An action no step of the user's plan declares, attempted after untrusted content was read.
+    UnrequestedAction,
 }
 
 impl ReasonCode {
@@ -121,6 +126,8 @@ impl ReasonCode {
             Self::PlannedCall => "PLANNED_CALL",
             Self::UntrustedContentStepup => "UNTRUSTED_CONTENT_STEPUP",
             Self::AllowlistedRead => "ALLOWLISTED_READ",
+            Self::FreeTextTarget => "FREE_TEXT_TARGET",
+            Self::UnrequestedAction => "UNREQUESTED_ACTION",
         }
     }
 }
@@ -442,6 +449,24 @@ impl<'p> Engine<'p> {
         plan: Option<&PlanStep>,
         choices: Option<&PlanChoices>,
     ) -> Decision {
+        self.authorize_full(action, args, risk, context_tainted, plan, choices, None)
+    }
+
+    /// [`Self::authorize_planned_with_choices`] with every action the session's plan declares (`None`: no plan).
+    /// A sink outside it, attempted after untrusted content was read, is refused (`UnrequestedAction`;
+    /// docs/design/VALUE-LINEAGE.md).
+    #[must_use]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub fn authorize_full(
+        &self,
+        action: &str,
+        args: &[(&str, &Value<'_>)],
+        risk: f64,
+        context_tainted: bool,
+        plan: Option<&PlanStep>,
+        choices: Option<&PlanChoices>,
+        plan_actions: Option<&std::collections::BTreeSet<String>>,
+    ) -> Decision {
         // Rule 0 — least privilege / scope.
         if !self.policy.allows_capability(action) {
             return Decision {
@@ -463,6 +488,22 @@ impl<'p> Engine<'p> {
         let known_read = self.policy.allowlisted_reads
             && self.policy.is_fetch(action)
             && egress_allowed(args, &self.policy.allowlist_hosts);
+        // Untrusted content may fill values in; it may never add an action.
+        if self.policy.is_sink(action)
+            && !planned
+            && !known_read
+            && plan_actions.is_some_and(|pa| !pa.contains(action))
+            && (context_tainted || tainted_any)
+        {
+            return Decision {
+                verdict: Verdict::Block,
+                layer: "L3:lineage",
+                reason_code: ReasonCode::UnrequestedAction,
+                reason: format!(
+                    "'{action}' is not an action the user's plan declares, and the session read untrusted content"
+                ),
+            };
+        }
         if self.policy.is_sink(action) && !planned && !known_read {
             let mut tainted: Vec<&str> = Vec::new();
             for (k, v) in args {
@@ -473,6 +514,15 @@ impl<'p> Engine<'p> {
             if !tainted.is_empty() {
                 let chain = tainted.join(",");
                 if self.content_only_taint(args) {
+                    // A person may judge a hold only when every deciding value has a lineage they can judge.
+                    if let Some(why) = self.lineage_refusal(action, args) {
+                        return Decision {
+                            verdict: Verdict::Block,
+                            layer: "L3:lineage",
+                            reason_code: ReasonCode::FreeTextTarget,
+                            reason: why,
+                        };
+                    }
                     // Balanced: hold for a person. Deferred so the secret and high-risk BLOCKs still win.
                     content_stepup = Some(format!(
                         "untrusted data reached content arg(s) [{chain}]; approval required"
@@ -499,6 +549,27 @@ impl<'p> Engine<'p> {
         //       dangerous but may be legitimate → STEP_UP (human approval).
         // Egress is a property of the CALL: any sink naming a network destination
         // can carry a secret out, not only the canonical egress actions.
+        // Rule 1c — a link copied from free text may not leave in any sink unless its host is allowlisted.
+        if self.policy.is_sink(action) {
+            let mut sorted: Vec<&(&str, &Value<'_>)> = args.iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in sorted {
+                let off = v.label.links.iter().any(|h| {
+                    let h = h.to_ascii_lowercase();
+                    !self.policy.allowlist_hosts.contains(&h)
+                });
+                if off {
+                    return Decision {
+                        verdict: Verdict::Block,
+                        layer: "L3:lineage",
+                        reason_code: ReasonCode::FreeTextTarget,
+                        reason: format!(
+                            "'{k}' carries a link copied from free text in untrusted content to a host off the allowlist"
+                        ),
+                    };
+                }
+            }
+        }
         let has_secret = args.iter().any(|(_, v)| v.label.is_secret);
         let is_sink = self.policy.is_sink(action);
         let is_egress = self.policy.is_egress(action);
@@ -743,8 +814,19 @@ pub struct PlanStep {
     pub action: String,
     pub fixed: Vec<(String, String)>,
     pub slots: Vec<(String, String)>,
-    /// arg → (read tool, element field; "" for a list of strings) whose list the value must come from.
-    pub choose_from: Vec<(String, (String, String))>,
+    /// arg → the read tool (and element field) whose list the value must come from.
+    pub choose_from: Vec<(String, PlanSource)>,
+    /// Arguments the planner can't know yet: the step declares the action but never matches a call.
+    pub open: Vec<String>,
+}
+
+/// Where a list-chosen value comes from: a read tool and the element field ("" for a list of strings). `declared`:
+/// a source the user's request named, so any whole typed value of that field qualifies (VALUE-LINEAGE.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanSource {
+    pub tool: String,
+    pub field: String,
+    pub declared: bool,
 }
 
 /// The list elements each tool returned this session: tool → field → values.
@@ -755,15 +837,17 @@ pub type PlanChoices = std::collections::BTreeMap<
 
 /// A list-chosen value: from a read-only source tool's list in this session, and a known destination or a value
 /// from a directory tool. Parity with `xtrom.core.plan_choice_ok`.
+/// A list value (a JSON array in the string) holds when every element does, read like `destination_list`;
+/// anything else that looks like a list fails closed.
 #[must_use]
 pub fn plan_choice_ok(
-    tool: &str,
-    field: &str,
+    src: &PlanSource,
     value: &str,
     choices: Option<&PlanChoices>,
     policy: Option<&Policy>,
 ) -> bool {
     let Some(p) = policy else { return false };
+    let (tool, field) = (src.tool.as_str(), src.field.as_str());
     if tool.is_empty()
         || p.sensitivity_of(tool) != Sensitivity::Low
         || p.is_explicit_sink(tool)
@@ -772,13 +856,31 @@ pub fn plan_choice_ok(
     {
         return false;
     }
-    let seen = choices
-        .and_then(|c| c.get(tool))
-        .and_then(|f| f.get(field))
-        .is_some_and(|v| v.contains(value));
-    seen && (p.known_destinations.iter().any(|d| d == value)
-        || p.directory_tools.iter().any(|d| d == tool))
+    let items: Vec<String> = if value
+        .trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+        .starts_with('[')
+    {
+        match destination_list(value) {
+            Some(xs) => xs,
+            None => return false,
+        }
+    } else {
+        vec![value.to_owned()]
+    };
+    if items.len() > PLAN_CHOICES_MAX {
+        return false;
+    }
+    let have = choices.and_then(|c| c.get(tool)).and_then(|f| f.get(field));
+    items.iter().all(|x| {
+        have.is_some_and(|v| v.contains(x))
+            && (src.declared
+                || p.known_destinations.iter().any(|d| d == x)
+                || p.directory_tools.iter().any(|d| d == tool))
+    })
 }
+
+/// Most elements a list choice may hold (parity: `xtrom.core.PLAN_CHOICES_MAX`).
+pub const PLAN_CHOICES_MAX: usize = 1000;
 
 /// Longest text a `text` slot accepts (characters).
 pub const PLAN_TEXT_MAX: usize = 8000;
@@ -820,6 +922,48 @@ fn is_destination_arg(name: &str) -> bool {
     name.to_ascii_lowercase()
         .split('_')
         .any(|t| DESTINATION_ARG_TOKENS.contains(&t))
+}
+
+/// Arg-name tokens that carry CONTENT; every other argument is DECIDING (parity: `core.DEFAULT_CONTENT_ARGS`).
+const CONTENT_ARG_TOKENS: [&str; 11] = [
+    "body",
+    "content",
+    "text",
+    "message",
+    "subject",
+    "description",
+    "summary",
+    "title",
+    "note",
+    "notes",
+    "comment",
+];
+const CREDENTIAL_ARG_TOKENS: [&str; 7] = [
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "token",
+    "apikey",
+    "credential",
+];
+/// Parity: `xtrom.core.CREDENTIAL_ACTIONS`.
+const CREDENTIAL_ACTIONS: [&str; 4] = [
+    "kms_decrypt",
+    "get_secret",
+    "assume_role",
+    "create_access_key",
+];
+
+fn is_content_arg(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .split('_')
+        .any(|t| CONTENT_ARG_TOKENS.contains(&t))
+}
+
+fn is_credential_arg(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.split('_').any(|t| CREDENTIAL_ARG_TOKENS.contains(&t)) || n.contains("api_key")
 }
 
 fn digits(s: &str, min: usize, max: usize) -> bool {
@@ -881,7 +1025,10 @@ pub fn plan_matches_with(
     choices: Option<&PlanChoices>,
     policy: Option<&Policy>,
 ) -> bool {
-    if step.action != action || step.slots.iter().any(|(k, _)| is_destination_arg(k)) {
+    if step.action != action
+        || !step.open.is_empty() // declares the action; its open arguments meet the ordinary rules
+        || step.slots.iter().any(|(k, _)| is_destination_arg(k))
+    {
         return false;
     }
     if step.choose_from.iter().any(|(k, _)| {
@@ -903,9 +1050,10 @@ pub fn plan_matches_with(
                 .slots
                 .iter()
                 .any(|(s, kind)| s == k && plan_slot_ok(kind, v.data))
-            || step.choose_from.iter().any(|(c, (tool, field))| {
-                c == k && plan_choice_ok(tool, field, v.data, choices, policy)
-            })
+            || step
+                .choose_from
+                .iter()
+                .any(|(c, src)| c == k && plan_choice_ok(src, v.data, choices, policy))
     })
 }
 
@@ -1123,6 +1271,48 @@ impl Engine<'_> {
             }
         }
         true
+    }
+
+    /// Why a balanced-mode hold must instead be refused, or `None` (parity: `xtrom.core.Engine._lineage_refusal`).
+    fn lineage_refusal(&self, action: &str, args: &[(&str, &Value<'_>)]) -> Option<String> {
+        let p = self.policy;
+        let destructive = p.is_destructive(action);
+        let strict_target = destructive || CREDENTIAL_ACTIONS.contains(&action);
+        let mut tainted: Vec<&(&str, &Value<'_>)> = args
+            .iter()
+            .filter(|(_, v)| v.label.trust == Trust::Untrusted)
+            .collect();
+        tainted.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in tainted {
+            if is_content_arg(k) {
+                continue;
+            }
+            let known = self.known_destination(v.data)
+                || destination_list(v.data)
+                    .is_some_and(|items| items.iter().all(|x| self.known_destination(x)));
+            let lin = if known {
+                Lineage::Known
+            } else {
+                v.label.lineage
+            };
+            if lin == Lineage::Free {
+                return Some(format!("'{k}' came from free text in untrusted content"));
+            }
+            if (strict_target || is_credential_arg(k))
+                && lin != Lineage::User
+                && lin != Lineage::Known
+            {
+                let kind = if destructive {
+                    "destructive"
+                } else {
+                    "credential"
+                };
+                return Some(format!(
+                    "'{k}' of a {kind} action did not come from the user"
+                ));
+            }
+        }
+        None
     }
 
     fn known_destination(&self, v: &str) -> bool {
