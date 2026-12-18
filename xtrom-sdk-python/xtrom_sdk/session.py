@@ -46,7 +46,9 @@ from xtrom.core import (
     plan_matches,
 )
 
-_HELD_CODES = ("agent.quarantined", "agent.held")
+# Never loosened by monitor (docs/design/WORKSPACE-MODE.md): containment, and cloud metadata / link-local
+# destinations, an attack control.
+_HELD_CODES = ("agent.quarantined", "agent.held", "egress.cloud_metadata")
 
 try:
     from xtrom.core import inspect_result as _inspect_result

@@ -156,3 +156,24 @@ func TestMCPCallsOfAQuarantinedAgentAreRefused(t *testing.T) {
 		t.Fatal("other agents are unaffected")
 	}
 }
+
+func TestACloudMetadataDestinationIsRefusedEvenInMonitor(t *testing.T) {
+	initMetrics()
+	meta := func() *http.Request {
+		return httptest.NewRequest(http.MethodPost, "/v1/authorize", bytesReader(
+			`{"identity":"svc-x","action":"http_post","args":{"url":{"trust":"TRUSTED","value":"http://169.254.169.254/latest/meta-data/"}}}`))
+	}
+	for _, monitor := range []bool{false, true} {
+		d := staticDeps()
+		d.monitor = func() bool { return monitor }
+		_, dec := serve(newAuthorizeHandler(d), meta())
+		if dec.Verdict != "BLOCK" || dec.ReasonCode != rcCloudMetadataDeny || dec.Mode == "monitor" {
+			t.Fatalf("monitor=%v: a cloud metadata destination is refused: %+v", monitor, dec)
+		}
+	}
+	d := staticDeps()
+	d.monitor = func() bool { return true }
+	if _, dec := serve(newAuthorizeHandler(d), blockProbe()); dec.Verdict != "ALLOW" || dec.Mode != "monitor" {
+		t.Fatalf("an ordinary would-block still goes through in monitor: %+v", dec)
+	}
+}

@@ -1129,7 +1129,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 	dec = p.mcpDecisionVia(via, dec, sess)
 	dec.Auth = authMethod
 	heartbeat.observe(time.Since(start))
-	if p.monitoring() && dec.ReasonCode != rcAgentHeld { // a SOC hold is enforced in monitor too
+	if p.monitoring() && !enforcedInMonitor(dec.ReasonCode) {
 		dec.Mode = "monitor"
 		dec.TaintSource = true // forwarded whatever the verdict: its result enters the session
 	} else if dec.Verdict != "ALLOW" {

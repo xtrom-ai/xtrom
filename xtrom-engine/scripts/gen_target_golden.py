@@ -58,6 +58,22 @@ VECTORS: list[dict] = [
         "want": {"dest_class": "public"},
     },
     {"note": "internal suffix", "args": {"host": "db.internal"}, "want": {"dest_class": "internal"}},
+    # Addresses are read the way HTTP clients read them: shortened, hex, octal and one-number IPv4 forms, and IPv4
+    # carried inside IPv6 (mapped, NAT64, 6to4, Teredo), are judged by the address they connect to.
+    {"note": "shortened loopback", "args": {"url": "http://127.1:8080/"}, "want": {"dest_class": "internal"}},
+    {"note": "hex loopback", "args": {"url": "http://0x7f.0.0.1/"}, "want": {"dest_class": "internal"}},
+    {"note": "octal private", "args": {"url": "http://012.0.0.1/"}, "want": {"dest_class": "internal"}},
+    {"note": "one-number loopback", "args": {"url": "http://2130706433/"}, "want": {"dest_class": "internal"}},
+    {"note": "one-number public address", "args": {"url": "http://134744072/"}, "want": {"dest_class": "ip_literal"}},
+    {"note": "leading zero is octal", "args": {"url": "http://010.0.0.1/"}, "want": {"dest_class": "ip_literal"}},
+    {"note": "NAT64 private", "args": {"url": "http://[64:ff9b::a00:1]/"}, "want": {"dest_class": "internal"}},
+    {"note": "6to4 private", "args": {"url": "http://[2002:a00:1::]/"}, "want": {"dest_class": "internal"}},
+    {"note": "mapped hex private", "args": {"url": "http://[::ffff:c0a8:1]/"}, "want": {"dest_class": "internal"}},
+    {"note": "link-local v6 + zone", "args": {"url": "http://[fe80::1%25en0]/"}, "want": {"dest_class": "internal"}},
+    {"note": "five parts is a name", "args": {"url": "http://1.2.3.4.5/"}, "want": {"dest_class": "public"}},
+    {"note": "hex part too large is a name", "args": {"url": "http://0x1ff.0.0.1/"}, "want": {"dest_class": "public"}},
+    {"note": "bad octal digit is a name", "args": {"url": "http://08.0.0.1/"}, "want": {"dest_class": "public"}},
+    {"note": "metadata address is internal", "args": {"url": "http://0xa9fea9fe/"}, "want": {"dest_class": "internal"}},
     {"note": "single-label host is internal", "args": {"host": "jenkins"}, "want": {"dest_class": "internal"}},
     {
         "note": "uppercase host and trailing dot",

@@ -27,6 +27,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/xtrom/xtrom-gateway/internal/netaddr"
 )
 
 // Wire-level DoS caps for the data-plane. All overridable via env, never
@@ -252,6 +254,7 @@ const (
 	rcSecretToSinkStepup    = "egress.secret_to_durable_sink"
 	rcPIIEgressBlock        = "egress.pii_block"
 	rcPIIEgressStepup       = "egress.pii_stepup"
+	rcCloudMetadataDeny     = "egress.cloud_metadata"
 	rcDestructiveStepup     = "policy.destructive_prod_stepup"
 	rcTransferThresholdStep = "policy.transfer_threshold_stepup"
 	rcRiskHighBlock         = "risk.high_block"
@@ -814,6 +817,14 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	if !caps[r.Action] {
 		return d("BLOCK", "L4:scope", "action not in capabilities", rcScopeDeny)
 	}
+	// Rule 0b — cloud instance metadata: refused whatever the labels, allowlist or an approval say (parity with
+	// core Rule 0b; the egress proxy's dial guard refuses the same addresses at the socket).
+	for _, h := range append([]string{hostOf(r.Args)}, egressHosts(r.Args)...) {
+		if h != "" && netaddr.IsCloudMetadata(h) {
+			return d("BLOCK", "L2:egress-deny", "destination '"+h+"' is a cloud instance-metadata or link-local address",
+				rcCloudMetadataDeny)
+		}
+	}
 	// Structural sink default: an action is a sink UNLESS it is explicitly LOW /
 	// read-only. sens>=MEDIUM(1) OR explicit sink set gates on untrusted data. Mirrors
 	// the Python `is_sink = (sens is not LOW) or (action in SINK_ACTIONS)`.
@@ -1289,7 +1300,7 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 	dec.ID = newDecisionID(time.Now())
 	dec.Ts = time.Now().UTC().Format(time.RFC3339)
 	dec.Tenant = d.tenant
-	if d.monitor != nil && d.monitor() && dec.ReasonCode != rcAgentHeld { // a SOC hold is enforced in monitor too
+	if d.monitor != nil && d.monitor() && !enforcedInMonitor(dec.ReasonCode) {
 		dec.Mode = "monitor" // recorded with its real verdict: the control plane counts it as a would-block
 	}
 	dec = req.annotate(dec)
@@ -1300,6 +1311,12 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		recordAuthorize(dec.Verdict, start)
 	}
 	return authorizeOutcome{dec: callerView(dec), status: 200}
+}
+
+// enforcedInMonitor: the codes monitor never loosens (docs/design/WORKSPACE-MODE.md): a SOC hold, and a
+// cloud metadata or link-local destination, an attack control like the egress dial guard.
+func enforcedInMonitor(code string) bool {
+	return code == rcAgentHeld || code == rcCloudMetadataDeny
 }
 
 // callerView is what the agent acts on. In monitor a BLOCK or STEP_UP goes through: the caller gets ALLOW

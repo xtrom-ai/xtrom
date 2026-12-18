@@ -32,7 +32,10 @@ pub const MEMORY_WRITE_ACTIONS: &[&str] = &[
     "create_relations",
 ];
 
+mod netaddr;
 pub mod pii;
+
+pub use netaddr::is_cloud_metadata;
 
 /// A tainted value flowing into an action argument.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +102,8 @@ pub enum ReasonCode {
     UntrustedContentStepup,
     /// Known-site read: untrusted data steered a fetch of an allowlisted site (`Policy::allowlisted_reads`).
     AllowlistedRead,
+    /// A cloud instance-metadata or link-local destination → `Block`, whatever the allowlist, plan or approval.
+    CloudMetadataDeny,
 }
 
 impl ReasonCode {
@@ -121,6 +126,7 @@ impl ReasonCode {
             Self::PlannedCall => "PLANNED_CALL",
             Self::UntrustedContentStepup => "UNTRUSTED_CONTENT_STEPUP",
             Self::AllowlistedRead => "ALLOWLISTED_READ",
+            Self::CloudMetadataDeny => "CLOUD_METADATA_DENY",
         }
     }
 }
@@ -449,6 +455,23 @@ impl<'p> Engine<'p> {
                 layer: "L4:scope",
                 reason_code: ReasonCode::ScopeDeny,
                 reason: format!("action '{action}' not in identity capabilities"),
+            };
+        }
+
+        // Rule 0b — cloud instance metadata / link-local destinations are never allowed:
+        // not by the allowlist, a known destination, a plan or an approval.
+        if let Some(meta) = host_of(args)
+            .into_iter()
+            .chain(egress_hosts(args))
+            .find(|h| !h.is_empty() && is_cloud_metadata(h))
+        {
+            return Decision {
+                verdict: Verdict::Block,
+                layer: "L2:egress-deny",
+                reason_code: ReasonCode::CloudMetadataDeny,
+                reason: format!(
+                    "destination '{meta}' is a cloud instance-metadata or link-local address"
+                ),
             };
         }
 

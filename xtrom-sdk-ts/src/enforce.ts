@@ -72,6 +72,7 @@ export const ReasonCode = Object.freeze({
   SECRET_TO_SINK_STEPUP: "egress.secret_to_durable_sink",
   PII_EGRESS_BLOCK: "egress.pii_block",
   PII_EGRESS_STEPUP: "egress.pii_stepup",
+  CLOUD_METADATA_DENY: "egress.cloud_metadata",
   DESTRUCTIVE_STEPUP: "policy.destructive_prod_stepup",
   TRANSFER_THRESHOLD_STEPUP: "policy.transfer_threshold_stepup",
   CONTEXT_TAINT_STEPUP: "ifc.context_tainted_stepup",
@@ -863,52 +864,147 @@ function stripPort(host: string): string {
   return h;
 }
 
-function v4ToInt(s: string): number | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
-  if (!m) return null;
-  const o = m.slice(1).map(Number);
-  if (o.some((x, i) => x > 255 || (m[i + 1].length > 1 && m[i + 1].startsWith("0")))) return null;
-  return ((o[0] << 24) >>> 0) + (o[1] << 16) + (o[2] << 8) + o[3];
-}
-const PRIVATE_V4: [number, number][] = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
-  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]].map(([a, b]) => [v4ToInt(a as string) as number, b as number]);
+// The address readers below are written out by hand so the four engines read every host string the same way
+// (parity with core._ipv4_int / _v6_hextets / _embedded_v4); target_golden.json and fuzz_golden.json gate them.
+const V4_PRIVATE: [number, number][] = [[0x00000000, 8], [0x0a000000, 8], [0x64400000, 10], [0x7f000000, 8],
+  [0xa9fe0000, 16], [0xac100000, 12], [0xc0a80000, 16]];
 
 function v4Private(n: number): boolean {
-  return PRIVATE_V4.some(([base, bits]) => bits === 0 || (n >>> (32 - bits)) === (base >>> (32 - bits)));
+  return V4_PRIVATE.some(([base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(base / 2 ** (32 - bits)));
 }
 
-/** Expand an IPv6 literal to 8 hextets, or null. */
+const HEX = "0123456789abcdefABCDEF";
+
+/** The IPv4 address a host string names, read like the WHATWG URL parser and inet_aton: one to four parts, each
+ *  decimal, 0x hex or 0-prefixed octal, the last part filling the remaining bytes. null if it is not one. */
+export function ipv4Int(h: string): number | null {
+  if (!h || h.length > 64) return null;
+  const parts = h.split(".");
+  if (parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const p of parts) {
+    let digits: string, base: number, ok: string;
+    if (p.startsWith("0x") || p.startsWith("0X")) [digits, base, ok] = [p.slice(2), 16, HEX];
+    else if (p.length > 1 && p[0] === "0") [digits, base, ok] = [p.slice(1), 8, "01234567"];
+    else {
+      [digits, base, ok] = [p, 10, "0123456789"];
+      if (!digits) return null;
+    }
+    let n = 0;
+    for (const c of digits) {
+      if (!ok.includes(c)) return null;
+      n = n * base + parseInt(c, 16);
+      if (n > 0xffffffff) return null;
+    }
+    nums.push(n);
+  }
+  const last = nums.pop() as number;
+  if (nums.some((n) => n > 255) || last >= 2 ** (8 * (4 - nums.length))) return null;
+  return nums.reduce((acc, n, i) => acc + n * 2 ** (8 * (3 - i)), last);
+}
+
+/** A strict dotted quad (no leading zeros): the only IPv4 form allowed inside IPv6. */
+function dottedV4(s: string): number | null {
+  const parts = s.split(".");
+  if (parts.length !== 4) return null;
+  let out = 0;
+  for (const p of parts) {
+    if (!/^[0-9]{1,3}$/.test(p) || (p.length > 1 && p[0] === "0") || Number(p) > 255) return null;
+    out = out * 256 + Number(p);
+  }
+  return out;
+}
+
+function v6Groups(x: string): number[] | null {
+  const out: number[] = [];
+  for (const g of x ? x.split(":") : []) {
+    if (g.length < 1 || g.length > 4 || [...g].some((c) => !HEX.includes(c))) return null;
+    out.push(parseInt(g, 16));
+  }
+  return out;
+}
+
+/** An IPv6 literal expanded to 8 hextets, or null. A zone (`%eth0`) is ignored. */
 function v6Hextets(s: string): number[] | null {
-  if (!s.includes(":")) return null;
+  if (!s.includes(":") || s.length > 64) return null;
+  s = s.split("%", 1)[0];
   let tail: number[] = [];
-  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
-  if (v4) {
-    const n = v4ToInt(v4[1]);
+  const lastColon = s.lastIndexOf(":");
+  if (s.slice(lastColon + 1).includes(".")) {
+    const n = dottedV4(s.slice(lastColon + 1));
     if (n === null) return null;
-    tail = [n >>> 16, n & 0xffff];
-    s = s.slice(0, -v4[1].length) + "0:0";
+    tail = [Math.floor(n / 65536), n % 65536];
+    s = s.slice(0, lastColon + 1) + "0:0";
   }
   const halves = s.split("::");
   if (halves.length > 2) return null;
-  const parse = (x: string) => (x ? x.split(":") : []).map((h) => (/^[0-9a-f]{1,4}$/.test(h) ? parseInt(h, 16) : NaN));
-  const head = parse(halves[0]);
-  const rest = halves.length === 2 ? parse(halves[1]) : [];
+  const head = v6Groups(halves[0]);
+  const rest = halves.length === 2 ? v6Groups(halves[1]) : [];
+  if (head === null || rest === null) return null;
   const fill = 8 - head.length - rest.length;
-  if ((halves.length === 2 ? fill < 1 : fill !== 0) || [...head, ...rest].some(Number.isNaN)) return null;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return null;
   const out = [...head, ...Array(halves.length === 2 ? fill : 0).fill(0), ...rest];
   if (tail.length) out.splice(6, 2, ...tail);
   return out;
 }
 
+/** The IPv4 address an IPv6 address carries: mapped, NAT64 (64:ff9b::/96), 6to4 (2002::/16) or Teredo. */
+function embeddedV4(x: number[]): number | null {
+  const low = x[6] * 65536 + x[7];
+  if (x.slice(0, 5).every((v) => v === 0) && x[5] === 0xffff) return low;
+  if (x[0] === 0x64 && x[1] === 0xff9b && x.slice(2, 6).every((v) => v === 0)) return low;
+  if (x[0] === 0x2002) return x[1] * 65536 + x[2];
+  if (x[0] === 0x2001 && x[1] === 0) return 0xffffffff - low;
+  return null;
+}
+
 function ipKind(h: string): "private" | "public" | null {
-  const n4 = v4ToInt(h);
+  const n4 = ipv4Int(h);
   if (n4 !== null) return v4Private(n4) ? "private" : "public";
   const x = v6Hextets(h);
   if (!x) return null;
-  if (x.slice(0, 5).every((v) => v === 0) && x[5] === 0xffff) return v4Private(((x[6] << 16) >>> 0) + x[7]) ? "private" : "public";
+  const e4 = embeddedV4(x);
+  if (e4 !== null) return v4Private(e4) ? "private" : "public";
   if (x.slice(0, 7).every((v) => v === 0) && x[7] === 1) return "private";        // ::1
   if ((x[0] & 0xfe00) === 0xfc00 || (x[0] & 0xffc0) === 0xfe80) return "private";  // fc00::/7, fe80::/10
   return "public";
+}
+
+/** Cloud instance-metadata services and link-local addresses (parity with core.is_cloud_metadata). */
+export const CLOUD_METADATA_NAMES: ReadonlySet<string> = new Set(["metadata.google.internal", "metadata.goog",
+  "instance-data.ec2.internal"]);
+const METADATA_V4 = new Set([0x646464c8]); // 100.100.100.200 (Alibaba Cloud)
+
+/** The host a destination value names: lower-cased, no scheme, user-info, path, port, brackets, zone or trailing dot. */
+function hostKey(v: string): string {
+  let s = v.trim().toLowerCase();
+  if (s.startsWith("http://")) s = s.slice(7);
+  else if (s.startsWith("https://")) s = s.slice(8);
+  const end = s.search(/[/\\?#]/);
+  if (end >= 0) s = s.slice(0, end);
+  const at = s.lastIndexOf("@");
+  if (at >= 0) s = s.slice(at + 1);
+  if (s.startsWith("[")) {
+    const e = s.indexOf("]");
+    s = e >= 0 ? s.slice(1, e) : s.slice(1);
+  } else if ((s.match(/:/g) ?? []).length === 1) s = s.split(":", 1)[0];
+  return trimEnd(s.split("%", 1)[0], ".");
+}
+
+/** True if a destination is a cloud instance-metadata service or link-local, however it is written. */
+export function isCloudMetadata(host: string): boolean {
+  const h = hostKey(String(host));
+  if (CLOUD_METADATA_NAMES.has(h)) return true;
+  let n4 = ipv4Int(h);
+  if (n4 === null) {
+    const x = v6Hextets(h);
+    if (!x) return false;
+    if ((x[0] & 0xffc0) === 0xfe80) return true;
+    if (x[0] === 0xfd00 && x[1] === 0xec2 && x.slice(2, 7).every((v) => v === 0) && x[7] === 0x254) return true;
+    n4 = embeddedV4(x);
+    if (n4 === null) return false;
+  }
+  return Math.floor(n4 / 65536) === 0xa9fe || METADATA_V4.has(n4);
 }
 
 export function destClass(host: string, allow: Set<string>): string {
@@ -1077,6 +1173,12 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   // Rule 0 — scope / least privilege.
   if (!policy.capabilities.has(action))
     return out("BLOCK", "L4:scope", `action '${action}' not in identity capabilities`, ReasonCode.SCOPE_DENY);
+
+  // Rule 0b — cloud instance metadata: refused whatever the labels, allowlist, plan or an approval say
+  // (parity with core Rule 0b; the gateway's dial guard refuses the same at the socket).
+  const meta = [hostOf(args), ...egressHosts(args)].find((h) => h && isCloudMetadata(h));
+  if (meta) return out("BLOCK", "L2:egress-deny", `destination '${meta}' is a cloud instance-metadata or link-local address`,
+    ReasonCode.CLOUD_METADATA_DENY);
 
   // Planned call: matches a step written from the user's request. Untrusted data in it can't steer the
   // tool, destination or fixed values; everything below except the taint holds still applies.

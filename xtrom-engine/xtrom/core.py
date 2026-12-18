@@ -1041,6 +1041,7 @@ class ReasonCode:
     SECRET_TO_SINK_STEPUP = "egress.secret_to_durable_sink"  # noqa: S105 — a reason code, not a secret
     PII_EGRESS_BLOCK = "egress.pii_block"  # personal data in a call sent to a destination off the allowlist
     PII_EGRESS_STEPUP = "egress.pii_stepup"
+    CLOUD_METADATA_DENY = "egress.cloud_metadata"  # a cloud instance-metadata or link-local destination
     DESTRUCTIVE_STEPUP = "policy.destructive_prod_stepup"
     TRANSFER_THRESHOLD_STEPUP = "policy.transfer_threshold_stepup"
     CONTEXT_TAINT_STEPUP = "ifc.context_tainted_stepup"
@@ -1483,6 +1484,19 @@ class Engine:
                 ReasonCode.SCOPE_DENY,
             )
 
+        # Rule 0b — cloud instance metadata: a call naming a metadata service or a link-local address (however
+        # the address is written) is refused whatever its labels, the allowlist, a plan or an approval say. It
+        # reads the credentials of the machine the agent runs on. The gateway refuses the same at the socket.
+        meta = next((h for h in [_host_of(args), *_egress_hosts(args)] if h and is_cloud_metadata(h)), None)
+        if meta is not None:
+            return emit(
+                action,
+                Verdict.BLOCK,
+                "L2:egress-deny",
+                f"destination '{meta}' is a cloud instance-metadata or link-local address",
+                ReasonCode.CLOUD_METADATA_DENY,
+            )
+
         # Planned call: matches a step written from the user's request (see PlanStep). Untrusted data
         # in its SLOTS is not a reason to hold it; everything below except the taint holds still applies.
         planned = plan_matches(ctx.get("plan_step"), action, args, ctx.get("plan_choices"), self.policy)
@@ -1841,37 +1855,198 @@ def _strip_port(host: str) -> str:
     return h
 
 
-# An explicit list (not ipaddress.is_private, whose ranges vary by Python version) so every engine
-# classifies the same literal the same way.
-_PRIVATE_NETS = (
-    "0.0.0.0/8",
-    "10.0.0.0/8",
-    "100.64.0.0/10",
-    "127.0.0.0/8",
-    "169.254.0.0/16",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "::1/128",
-    "fc00::/7",
-    "fe80::/10",
+def _ip_kind(h: str) -> str | None:
+    """'private' / 'public' for an IP literal, else None. An IPv4 address is read the way HTTP clients read a
+    host (`127.1`, `0x7f.0.0.1`, `2130706433` are all loopback), and an IPv6 address that carries an IPv4 one
+    (mapped, NAT64, 6to4, Teredo) is judged by that IPv4 address. Identical in every engine."""
+    n4 = _ipv4_int(h)
+    if n4 is not None:
+        return "private" if _v4_private(n4) else "public"
+    x = _v6_hextets(h)
+    if x is None:
+        return None
+    e4 = _embedded_v4(x)
+    if e4 is not None:
+        return "private" if _v4_private(e4) else "public"
+    if x[:7] == [0] * 7 and x[7] == 1:  # ::1
+        return "private"
+    if (x[0] & 0xFE00) == 0xFC00 or (x[0] & 0xFFC0) == 0xFE80:  # fc00::/7, fe80::/10
+        return "private"
+    return "public"
+
+
+# The address readers below are written out by hand (no ipaddress, no inet_aton) so the four engines read every
+# host string the same way; xtrom-engine/target_golden.json and fuzz_golden.json gate them.
+_V4_PRIVATE = (
+    (0x00000000, 8),  # 0.0.0.0/8
+    (0x0A000000, 8),  # 10.0.0.0/8
+    (0x64400000, 10),  # 100.64.0.0/10
+    (0x7F000000, 8),  # 127.0.0.0/8
+    (0xA9FE0000, 16),  # 169.254.0.0/16
+    (0xAC100000, 12),  # 172.16.0.0/12
+    (0xC0A80000, 16),  # 192.168.0.0/16
 )
 
 
-def _ip_kind(h: str) -> str | None:
-    """'private' / 'public' for an IP literal, else None."""
-    import ipaddress
+def _v4_private(n: int) -> bool:
+    return any((n >> (32 - bits)) == (base >> (32 - bits)) for base, bits in _V4_PRIVATE)
 
-    try:
-        ip = ipaddress.ip_address(h)
-    except ValueError:
+
+_HEX = "0123456789abcdefABCDEF"
+
+
+def _ipv4_int(h: str) -> int | None:
+    """The IPv4 address a host string names, as an int, read like the WHATWG URL parser and inet_aton (what
+    browsers, curl and Python's socket layer connect to): one to four dot-separated parts, each decimal, 0x hex or
+    0-prefixed octal, the last part filling the remaining bytes. None if it is not one."""
+    if not h or len(h) > 64:
         return None
-    if ip.version == 6 and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    return (
-        "private"
-        if any(ip in ipaddress.ip_network(n) for n in _PRIVATE_NETS if ipaddress.ip_network(n).version == ip.version)
-        else "public"
-    )
+    parts = h.split(".")
+    if len(parts) > 4:
+        return None
+    nums: list[int] = []
+    for p in parts:
+        if p[:2] in ("0x", "0X"):
+            digits, base, ok = p[2:], 16, _HEX
+        elif len(p) > 1 and p[0] == "0":
+            digits, base, ok = p[1:], 8, "01234567"
+        else:
+            digits, base, ok = p, 10, "0123456789"
+            if not digits:
+                return None
+        n = 0
+        for c in digits:
+            if c not in ok:
+                return None
+            n = n * base + int(c, 16)
+            if n > 0xFFFFFFFF:
+                return None
+        nums.append(n)
+    last = nums.pop()
+    if any(n > 255 for n in nums) or last >= 1 << (8 * (4 - len(nums))):
+        return None
+    out = last
+    for i, n in enumerate(nums):
+        out += n << (8 * (3 - i))
+    return out
+
+
+def _dotted_v4(s: str) -> int | None:
+    """A strict dotted quad (four decimal parts, no leading zeros): the only IPv4 form allowed inside IPv6."""
+    parts = s.split(".")
+    if len(parts) != 4:
+        return None
+    out = 0
+    for p in parts:
+        if not p or len(p) > 3 or any(c not in "0123456789" for c in p) or (len(p) > 1 and p[0] == "0"):
+            return None
+        if int(p) > 255:
+            return None
+        out = (out << 8) | int(p)
+    return out
+
+
+def _v6_groups(x: str) -> list[int] | None:
+    out: list[int] = []
+    for g in x.split(":") if x else []:
+        if not 1 <= len(g) <= 4 or any(c not in _HEX for c in g):
+            return None
+        out.append(int(g, 16))
+    return out
+
+
+def _v6_hextets(s: str) -> list[int] | None:
+    """An IPv6 literal expanded to 8 hextets, or None. A zone (`%eth0`) is ignored."""
+    if ":" not in s or len(s) > 64:
+        return None
+    s = s.split("%", 1)[0]
+    tail: list[int] = []
+    last_colon = s.rfind(":")
+    if "." in s[last_colon + 1 :]:
+        n = _dotted_v4(s[last_colon + 1 :])
+        if n is None:
+            return None
+        tail = [n >> 16, n & 0xFFFF]
+        s = s[: last_colon + 1] + "0:0"
+    halves = s.split("::")
+    if len(halves) > 2:
+        return None
+    head = _v6_groups(halves[0])
+    rest = _v6_groups(halves[1]) if len(halves) == 2 else []
+    if head is None or rest is None:
+        return None
+    fill = 8 - len(head) - len(rest)
+    if (fill < 1) if len(halves) == 2 else (fill != 0):
+        return None
+    out = head + [0] * (fill if len(halves) == 2 else 0) + rest
+    if tail:
+        out[6:8] = tail
+    return out
+
+
+def _embedded_v4(x: list[int]) -> int | None:
+    """The IPv4 address an IPv6 address carries: IPv4-mapped (::ffff:0:0/96), NAT64 (64:ff9b::/96), 6to4
+    (2002::/16) or Teredo (2001:0::/32, client address inverted). None otherwise."""
+    if x[:5] == [0] * 5 and x[5] == 0xFFFF:
+        return (x[6] << 16) | x[7]
+    if x[:6] == [0x64, 0xFF9B, 0, 0, 0, 0]:
+        return (x[6] << 16) | x[7]
+    if x[0] == 0x2002:
+        return (x[1] << 16) | x[2]
+    if x[0] == 0x2001 and x[1] == 0:
+        return ((x[6] << 16) | x[7]) ^ 0xFFFFFFFF
+    return None
+
+
+# Cloud instance-metadata services hand out the credentials of the machine the agent runs on. A call naming one is
+# refused whatever the policy, allowlist, plan or approval says, as the gateway's dial guard refuses the same
+# addresses at the socket. Link-local (169.254.0.0/16, fe80::/10) covers AWS, GCP, Azure, Oracle and DigitalOcean
+# (169.254.169.254) and ECS task credentials (169.254.170.2); the others are IMDS endpoints outside it and the
+# providers' metadata host names.
+CLOUD_METADATA_NAMES = frozenset({"metadata.google.internal", "metadata.goog", "instance-data.ec2.internal"})
+_METADATA_V4 = frozenset({0x646464C8})  # 100.100.100.200 (Alibaba Cloud)
+_METADATA_V6 = frozenset({(0xFD00, 0xEC2, 0, 0, 0, 0, 0, 0x254)})  # fd00:ec2::254 (AWS IPv6 IMDS)
+
+
+def _host_key(v: str) -> str:
+    """The host a destination value names, for the metadata check: lower-cased, without scheme, user-info, path,
+    port, brackets, zone or trailing dot. Reads raw values (`169.254.169.254:80/latest`) as well as URLs."""
+    s = v.strip().lower()
+    if s.startswith("http://"):
+        s = s[7:]
+    elif s.startswith("https://"):
+        s = s[8:]
+    for i, ch in enumerate(s):
+        if ch in "/\\?#":
+            s = s[:i]
+            break
+    if "@" in s:
+        s = s.rsplit("@", 1)[1]
+    if s.startswith("["):
+        s = s[1 : s.index("]")] if "]" in s else s[1:]
+    elif s.count(":") == 1:
+        s = s.split(":", 1)[0]
+    return s.split("%", 1)[0].rstrip(".")
+
+
+def is_cloud_metadata(host: str) -> bool:
+    """True if a destination is a cloud instance-metadata service or link-local, however it is written
+    (`169.254.169.254`, `0xa9fea9fe`, `2852039166`, `169.254.43518`, `[::ffff:169.254.169.254]`,
+    `[64:ff9b::a9fe:a9fe]`, `[fe80::1]`, `metadata.google.internal`). Identical in every engine."""
+    h = _host_key(str(host))
+    if h in CLOUD_METADATA_NAMES:
+        return True
+    n4 = _ipv4_int(h)
+    if n4 is None:
+        x = _v6_hextets(h)
+        if x is None:
+            return False
+        if (x[0] & 0xFFC0) == 0xFE80 or tuple(x) in _METADATA_V6:
+            return True
+        n4 = _embedded_v4(x)
+        if n4 is None:
+            return False
+    return (n4 >> 16) == 0xA9FE or n4 in _METADATA_V4
 
 
 def dest_class(host: str, allowlist: Iterable[str]) -> str:

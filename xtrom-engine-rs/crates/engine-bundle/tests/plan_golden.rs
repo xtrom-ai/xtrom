@@ -81,6 +81,7 @@ fn wire(rc: ReasonCode) -> &'static str {
         ReasonCode::PlannedCall => "plan.planned_call",
         ReasonCode::UntrustedContentStepup => "ifc.untrusted_content_stepup",
         ReasonCode::AllowlistedRead => "ifc.allowlisted_read",
+        ReasonCode::CloudMetadataDeny => "egress.cloud_metadata",
     }
 }
 

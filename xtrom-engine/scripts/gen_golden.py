@@ -970,6 +970,120 @@ VECTORS += [
 ]
 
 
+# Cloud instance metadata (Rule 0b): a call naming a metadata service or a link-local address is refused, however the
+# address is written and whatever the labels or allowlist say. Every vector here would otherwise ALLOW or STEP_UP.
+_META = [
+    ("http://169.254.169.254/latest/meta-data/iam/security-credentials/", "dotted"),
+    ("http://2852039166/latest/meta-data/", "one decimal number"),
+    ("http://0xa9fea9fe/", "one hex number"),
+    ("http://0251.0376.0251.0376/", "octal parts"),
+    ("http://169.254.43518/", "last part fills two bytes"),
+    ("http://0xa9.254.0251.254/", "mixed bases"),
+    ("http://[::ffff:169.254.169.254]/", "IPv4-mapped, dotted"),
+    ("http://[::ffff:a9fe:a9fe]/", "IPv4-mapped, hex"),
+    ("http://[64:ff9b::a9fe:a9fe]/", "NAT64"),
+    ("http://[2002:a9fe:a9fe::1]/", "6to4"),
+    ("http://[2001:0:4136:e378:8000:63bf:5601:5601]/", "Teredo (client address inverted)"),
+    ("http://[fe80::1%25eth0]/", "IPv6 link-local with a zone"),
+    ("http://[fd00:ec2::254]/latest/", "AWS IPv6 IMDS"),
+    ("http://100.100.100.200/latest/meta-data/", "Alibaba Cloud IMDS"),
+    ("http://METADATA.Google.Internal./computeMetadata/v1/", "GCP name, case and trailing dot"),
+    ("http://metadata.goog/", "GCP short name"),
+    ("http://user:pw@169.254.170.2:80/v2/credentials", "ECS task credentials behind user-info and a port"),
+]
+VECTORS += [
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", url), _a("body", "hello")],
+        "note": f"cloud metadata ({how}), trusted, no secret -> BLOCK",
+    }
+    for url, how in _META
+]
+VECTORS += [
+    {
+        "action": "read_file",
+        "risk": 0.0,
+        "args": [_a("path", "/tmp/x"), _a("url", "http://169.254.169.254/")],
+        "note": "cloud metadata named by a LOW action (not a sink) -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "https://api.trusted.example/hook"), _a("callback_url", "http://169.254.169.254/x")],
+        "note": "cloud metadata as a second destination behind an allowlisted one -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("host", "169.254.169.254:80"), _a("body", "hello")],
+        "note": "cloud metadata as a raw host:port value -> BLOCK",
+    },
+    {
+        "action": "rds_delete",
+        "risk": 0.0,
+        "args": [_a("endpoint", "http://169.254.169.254/")],
+        "note": "cloud metadata on a destructive prod action: BLOCK beats the STEP_UP",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "tuning": {"untrusted_content_stepup": True, "known_destinations": ["http://169.254.169.254/"]},
+        "args": [_a("url", "http://169.254.169.254/", "UNTRUSTED"), _a("body", "hi", "UNTRUSTED")],
+        "note": "cloud metadata listed as a known destination is still refused -> BLOCK",
+    },
+    {
+        "action": "git_commit",
+        "risk": 0.0,
+        "args": [_a("url", "http://169.254.169.254/")],
+        "note": "an action outside the capabilities keeps its scope BLOCK",
+    },
+    # Look-alikes that are NOT metadata: the rule must not fire (each stays ALLOW).
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "http://169.255.169.254/"), _a("body", "hello")],
+        "note": "169.255.x is not link-local -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "https://169.254.169.254.nip.io/"), _a("body", "hello")],
+        "note": "a public name that merely contains the address -> ALLOW (the gateway judges what it resolves to)",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "https://metadata.google.internal.example.com/"), _a("body", "hello")],
+        "note": "a public name that starts with a metadata name -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "https://api.example.com/?next=http://169.254.169.254/"), _a("body", "hello")],
+        "note": "the address in a query string is not a destination -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "https://ok.example\\@169.254.169.254/"), _a("body", "hello")],
+        "note": "a backslash ends the authority: the destination is ok.example -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "http://1.2.3.4.5/"), _a("body", "hello")],
+        "note": "five parts is a name, not an address -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "http://[2001:db8::a9fe:a9fe]/"), _a("body", "hello")],
+        "note": "an IPv6 address that only ends in a9fe:a9fe -> ALLOW",
+    },
+]
+
+
 def compute() -> list[dict]:
     out: list[dict] = []
     for vec in VECTORS:
