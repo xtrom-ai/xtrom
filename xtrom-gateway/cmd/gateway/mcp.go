@@ -445,6 +445,9 @@ type mcpPolicy struct {
 	env  string
 	// planned: the call matched an unused step of a planner-registered plan (plans.go).
 	planned bool
+	// hasPlan, planActions: a plan resolved for this call, and every action ("mcp:<tool>") its steps declare.
+	hasPlan     bool
+	planActions map[string]bool
 }
 
 // readOnly: an MCP tool ("mcp:<tool>") that may list choices for a plan.
@@ -513,6 +516,11 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// fetch tools): untrusted data can only choose which allowlisted page. Every destination must be allowlisted.
 	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed
 	contentStepup := false
+	isDestructive := pol.tun.destructive["mcp:"+tool]
+	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+	if sensitive && !pol.planned && !knownRead && unrequested("mcp:"+tool, pol.planActions, pol.hasPlan, ctxTainted, args) {
+		return d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+	}
 	if sensitive {
 		// Fail-closed labeling: anything NOT explicitly TRUSTED (incl. an empty /
 		// absent trust label) is treated as UNTRUSTED. Keeps the two Go decision paths
@@ -528,7 +536,13 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 			if !contentOnlyTaint(tainted, args, allow, pol.tun) {
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
+			if why := lineageRefusal("mcp:"+tool, tainted, args, allow, pol.tun, isDestructive); why != "" {
+				return d("BLOCK", layerLineage, why, rcFreeTextTarget)
+			}
 			contentStepup = true // balanced: deferred so the secret and high-risk blocks below still win
+		}
+		if k := freeLinkArg(args, allow); k != "" {
+			return d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
 		}
 		hasSecret := false
 		for _, a := range args {
@@ -569,7 +583,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		}
 	}
 	// A tool the policy adds to the destructive set needs a person on prod (tighten-only, as on /v1/authorize).
-	if pol.tun.destructive["mcp:"+tool] && pol.env == "prod" {
+	if isDestructive && pol.env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
 	if risk >= 0.75 {
@@ -1096,6 +1110,9 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 		return d
 	}
 	pol.planned = step >= 0
+	if plan != nil {
+		pol.hasPlan, pol.planActions = true, plan.rec.actions()
+	}
 	dec = decideNow()
 	if pol.planned && dec.Verdict == "ALLOW" {
 		// A step runs once: only the call that takes it is planned; a racing repeat gets the ordinary rules.

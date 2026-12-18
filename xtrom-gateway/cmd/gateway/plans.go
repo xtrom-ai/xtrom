@@ -61,6 +61,8 @@ const (
 type planSource struct {
 	Tool  string `json:"tool"`
 	Field string `json:"field"`
+	// Declared: a source the user's request named; any whole typed value of the field qualifies (VALUE-LINEAGE.md).
+	Declared bool `json:"declared,omitempty"`
 }
 
 // planStep: the tool, the values the planner fixed, typed slots later data may fill, and arguments chosen from
@@ -70,6 +72,8 @@ type planStep struct {
 	Fixed      map[string]string     `json:"fixed,omitempty"`
 	Slots      map[string]string     `json:"slots,omitempty"`
 	ChooseFrom map[string]planSource `json:"choose_from,omitempty"`
+	// Open: arguments the planner can't know yet. The step declares the action but never matches a call.
+	Open []string `json:"open,omitempty"`
 }
 
 type planRec struct {
@@ -132,16 +136,34 @@ func planChoiceOk(src planSource, v string, env planEnv) bool {
 	if src.Tool == "" || env.readOnly == nil || !env.readOnly(src.Tool) {
 		return false
 	}
-	if !env.choices[src.Tool][src.Field][v] {
+	// A list (a JSON array in the value) holds when every element does, read like destinationList; anything else
+	// that looks like a list fails closed (parity: core.plan_choice_ok).
+	items := []string{v}
+	if strings.HasPrefix(strings.Trim(v, " \t\n\r"), "[") {
+		xs, ok := destinationList(v)
+		if !ok {
+			return false
+		}
+		items = xs
+	}
+	if len(items) > planChoicesMax {
 		return false
 	}
-	return env.known[v] || env.directory[src.Tool]
+	for _, x := range items {
+		if !env.choices[src.Tool][src.Field][x] {
+			return false
+		}
+		if !src.Declared && !env.known[x] && !env.directory[src.Tool] {
+			return false
+		}
+	}
+	return true
 }
 
 // planMatches: the call is exactly what the step planned (parity with xtrom.core.plan_matches).
 func planMatches(step planStep, action string, args map[string]Arg, env planEnv) bool {
-	if step.Action != action {
-		return false
+	if step.Action != action || len(step.Open) > 0 {
+		return false // an open step declares the action; its open arguments meet the ordinary rules
 	}
 	for k := range step.Slots {
 		if isDestinationArg(k) {
@@ -218,8 +240,17 @@ func extractChoices(result any, field string) []string {
 			}
 			x = m[field]
 		}
-		if s, ok := x.(string); ok && s != "" && utf8.RuneCountInString(s) <= planChoiceLenMax {
-			out = append(out, s)
+		items := []any{x}
+		if xs, ok := x.([]any); ok && field != "" { // a field holding a list of strings offers each of them
+			items = xs
+			if len(items) > planChoicesMax {
+				items = items[:planChoicesMax]
+			}
+		}
+		for _, y := range items {
+			if s, ok := y.(string); ok && s != "" && utf8.RuneCountInString(s) <= planChoiceLenMax && len(out) < planChoicesMax {
+				out = append(out, s)
+			}
 		}
 	}
 	return out
@@ -235,8 +266,22 @@ func validatePlanSteps(steps []planStep) error {
 		if s.Action == "" || len(s.Action) > 128 {
 			return fmt.Errorf("step %d: action is required (at most 128 characters)", i)
 		}
-		if len(s.Fixed)+len(s.Slots)+len(s.ChooseFrom) > planArgsMax {
+		if len(s.Fixed)+len(s.Slots)+len(s.ChooseFrom)+len(s.Open) > planArgsMax {
 			return fmt.Errorf("step %d: at most %d arguments", i, planArgsMax)
+		}
+		for _, k := range s.Open {
+			if k == "" || len(k) > 128 {
+				return fmt.Errorf("step %d: an open argument needs a name (at most 128 characters)", i)
+			}
+			if _, dup := s.Fixed[k]; dup {
+				return fmt.Errorf("step %d: %q is both fixed and open", i, k)
+			}
+			if _, dup := s.Slots[k]; dup {
+				return fmt.Errorf("step %d: %q is both a slot and open", i, k)
+			}
+			if _, dup := s.ChooseFrom[k]; dup {
+				return fmt.Errorf("step %d: %q is both chosen and open", i, k)
+			}
 		}
 		for k, kind := range s.Slots {
 			if isDestinationArg(k) {
@@ -264,6 +309,15 @@ func validatePlanSteps(steps []planStep) error {
 		}
 	}
 	return nil
+}
+
+// actions: every action the plan's steps declare (open steps included): untrusted content may never add another.
+func (r planRec) actions() map[string]bool {
+	out := make(map[string]bool, len(r.Steps))
+	for _, s := range r.Steps {
+		out[s.Action] = true
+	}
+	return out
 }
 
 // planSources: the tools whose list results this plan may choose from (recorded after each of their calls).

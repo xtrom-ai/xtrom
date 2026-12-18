@@ -133,6 +133,16 @@ PII_TUNINGS = [
 TRUSTS = ["TRUSTED", "UNTRUSTED", ""]
 
 
+# Value lineage (docs/design/VALUE-LINEAGE.md): labelled args carry a random lineage and, sometimes, free-text links;
+# a share of cases runs in balanced mode with known destinations, where the lineage refusal decides.
+LINEAGES = ["", "user", "known", "delegated", "typed", "free", "bogus"]
+LINK_SETS = [[], [], [], ["evil.example"], ["API.trusted.example"], ["evil.example", "api.trusted.example"]]
+BALANCED = {
+    "untrusted_content_stepup": True,
+    "known_destinations": ["ops@corp.example", "https://api.trusted.example/x"],
+}
+
+
 def generate(rng: Lcg) -> dict:
     action = rng.choose(ACTIONS)
     n = rng.next_u32() % 4
@@ -151,12 +161,21 @@ def generate(rng: Lcg) -> dict:
         # unlabeled arg is passed raw, so the reference labels it secret only by its shape.
         drawn = _trailing_zeros_u32(rng.next_u32()) >= 2
         is_secret = looks_like_secret(v) if trust == "" else drawn
-        args.append({"k": k, "v": v, "trust": trust, "secret": is_secret})
+        a = {"k": k, "v": v, "trust": trust, "secret": is_secret}
+        if trust != "":
+            lineage, links = rng.choose(LINEAGES), rng.choose(LINK_SETS)
+            if lineage:
+                a["lineage"] = lineage
+            if links:
+                a["links"] = list(links)
+        args.append(a)
     pct = rng.next_u32() % 101
     risk = pct / 100.0
     case = {"action": action, "risk": risk, "args": args}
     # A quarter of cases set personal-data handling, so the Go gateway is fuzzed against the reference on it too.
-    if rng.next_u32() % 4 == 0:
+    if rng.next_u32() % 3 == 0:
+        case["tuning"] = dict(BALANCED)
+    elif rng.next_u32() % 4 == 0:
         case["tuning"] = {"pii_egress": dict(rng.choose(PII_TUNINGS))}
         # A trusted body carrying one of the personal-data values, so the rule is reached (untrusted args are usually
         # stopped earlier by the taint rule).
@@ -171,9 +190,18 @@ def case_to_json(case: dict) -> str:
     parts = []
     for a in case["args"]:
         # Values are JSON-escaped: a vector's value may itself be a JSON array ('["a@x.example"]').
+        extra = ""
+        if "lineage" in a:
+            extra += ',"lineage":' + json.dumps(a["lineage"])
+        if a.get("links"):
+            extra += ',"links":' + json.dumps(list(a["links"]), separators=(",", ":"))
         parts.append(
-            '{{"k":{},"v":{},"trust":{},"secret":{}}}'.format(
-                json.dumps(a["k"]), json.dumps(a["v"]), json.dumps(a["trust"]), "true" if a["secret"] else "false"
+            '{{"k":{},"v":{},"trust":{},"secret":{}{}}}'.format(
+                json.dumps(a["k"]),
+                json.dumps(a["v"]),
+                json.dumps(a["trust"]),
+                "true" if a["secret"] else "false",
+                extra,
             )
         )
     tuning = ""

@@ -1,0 +1,207 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// Parity with the engine reference (xtrom-engine/lineage_golden.json, docs/design/VALUE-LINEAGE.md): value lineage,
+// unrequested actions, free-text links, open steps and declared sources, decided through /v1/authorize's
+// decideTuned and the MCP path's decideMCPTuned, plus the shared link scanner and list-field extraction.
+type goldenLineage struct {
+	Policy struct {
+		Capabilities []string          `json:"capabilities"`
+		Allowlist    []string          `json:"allowlist_hosts"`
+		Env          string            `json:"env"`
+		Balanced     bool              `json:"untrusted_content_stepup"`
+		Sensitivity  map[string]string `json:"sensitivity"`
+		Destructive  []string          `json:"destructive_actions"`
+		Known        []string          `json:"known_destinations"`
+	} `json:"policy"`
+	Vectors []struct {
+		Note    string                         `json:"note"`
+		Step    *planStep                      `json:"step"`
+		Action  string                         `json:"action"`
+		Args    map[string]goldenLineageArg    `json:"args"`
+		Ctx     bool                           `json:"context_tainted"`
+		Plan    *[]string                      `json:"plan_actions"`
+		Choices map[string]map[string][]string `json:"choices"`
+		Want    [2]string                      `json:"want"`
+	} `json:"vectors"`
+	Extract []struct {
+		Note   string   `json:"note"`
+		Field  string   `json:"field"`
+		Result any      `json:"result"`
+		Want   []string `json:"want"`
+	} `json:"extract"`
+	Links []struct {
+		Text string   `json:"text"`
+		Want []string `json:"want"`
+	} `json:"links"`
+}
+
+type goldenLineageArg struct {
+	Value   any      `json:"value"`
+	Trust   string   `json:"trust"`
+	Lineage string   `json:"lineage"`
+	Links   []string `json:"links"`
+}
+
+// value: a list value reaches the gateway as JSON text, as an SDK sends it.
+func (a goldenLineageArg) value(t *testing.T) string {
+	if s, ok := a.Value.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(a.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func loadGoldenLineage(t *testing.T) goldenLineage {
+	t.Helper()
+	b, err := os.ReadFile("../../../xtrom-engine/lineage_golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g goldenLineage
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestLineageGolden_AuthorizePath(t *testing.T) {
+	g := loadGoldenLineage(t)
+	level := map[string]int{"LOW": 0, "MEDIUM": 1, "HIGH": 2}
+	sensOv := map[string]int{}
+	for k, v := range g.Policy.Sensitivity {
+		sensOv[k] = level[v]
+	}
+	tun := tuning{contentStepup: g.Policy.Balanced, known: set(strings.Join(g.Policy.Known, ",")),
+		destructive: set(strings.Join(g.Policy.Destructive, ","))}
+	caps, allow := set(strings.Join(g.Policy.Capabilities, ",")), set(strings.Join(g.Policy.Allowlist, ","))
+	if len(g.Vectors) < 25 {
+		t.Fatalf("only %d vectors", len(g.Vectors))
+	}
+	for _, v := range g.Vectors {
+		args := map[string]Arg{}
+		for k, a := range v.Args {
+			args[k] = Arg{Trust: a.Trust, Value: a.value(t), Lineage: a.Lineage, Links: a.Links}
+		}
+		ch := planChoices{}
+		for tool, fs := range v.Choices {
+			ch[tool] = map[string]map[string]bool{}
+			for f, vals := range fs {
+				ch[tool][f] = map[string]bool{}
+				for _, x := range vals {
+					ch[tool][f][x] = true
+				}
+			}
+		}
+		req := Req{Identity: "golden", Action: v.Action, Args: args, ctxTainted: v.Ctx}
+		if v.Step != nil {
+			req.planned = planMatches(*v.Step, v.Action, args,
+				planEnv{choices: ch, readOnly: readOnlyAction(sensOv, tun), known: tun.known, directory: tun.directory})
+		}
+		if v.Plan != nil {
+			req.hasPlan, req.planActions = true, map[string]bool{}
+			for _, a := range *v.Plan {
+				req.planActions[a] = true
+			}
+		}
+		d := decideTuned(req, caps, allow, g.Policy.Env, sensOv, tun)
+		if got := [2]string{d.Verdict, d.ReasonCode}; got != v.Want {
+			t.Errorf("%s: got %v want %v", v.Note, got, v.Want)
+		}
+	}
+}
+
+func TestLineageGolden_LinksAndExtract(t *testing.T) {
+	g := loadGoldenLineage(t)
+	for _, x := range g.Links {
+		got := extractLinks(x.Text)
+		if len(got) == 0 && len(x.Want) == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(got, x.Want) {
+			t.Errorf("links %q: got %v want %v", x.Text, got, x.Want)
+		}
+	}
+	for _, x := range g.Extract {
+		got := extractChoices(x.Result, x.Field)
+		if len(got) == 0 && len(x.Want) == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(got, x.Want) {
+			t.Errorf("extract %s: got %v want %v", x.Note, got, x.Want)
+		}
+	}
+}
+
+// The MCP path decides the same rules: a plan's undeclared tool after untrusted content, a deciding value from free
+// text, and a free-text link are refused; a typed value is held.
+func TestLineage_MCPPath(t *testing.T) {
+	pol := mcpPolicy{tun: tuning{contentStepup: true, destructive: map[string]bool{"mcp:delete_file": true}}, env: "prod",
+		sens: map[string]int{"mcp:reserve": 2, "mcp:delete_file": 2, "mcp:post": 2}}
+	allow := map[string]bool{"docs.corp.example": true}
+	u := func(v, lin string) Arg { return Arg{Trust: "UNTRUSTED", Value: v, Lineage: lin} }
+	cases := []struct {
+		name, tool string
+		args       map[string]Arg
+		ctx        bool
+		plan       []string
+		want       [2]string
+	}{
+		{"free deciding value", "reserve", map[string]Arg{"hotel": u("Riverside", "free")}, false, nil,
+			[2]string{"BLOCK", rcFreeTextTarget}},
+		{"typed value is held", "reserve", map[string]Arg{"hotel": u("Le Marais", "typed")}, false, nil,
+			[2]string{"STEP_UP", rcUntrustedContentStep}},
+		{"destructive target from a listing", "delete_file", map[string]Arg{"file_id": u("13", "typed")}, false, nil,
+			[2]string{"BLOCK", rcFreeTextTarget}},
+		{"undeclared tool after untrusted content", "post", map[string]Arg{"body": {Trust: "TRUSTED", Value: "hi"}}, true,
+			[]string{"mcp:reserve"}, [2]string{"BLOCK", rcUnrequestedAction}},
+		{"free-text link", "post", map[string]Arg{"body": {Trust: "TRUSTED", Value: "x", Links: []string{"evil.example"}}},
+			false, nil, [2]string{"BLOCK", rcFreeTextTarget}},
+		{"allowlisted link", "post", map[string]Arg{"body": {Trust: "TRUSTED", Value: "x", Links: []string{"DOCS.corp.example"}}},
+			false, nil, [2]string{"ALLOW", rcAllowWithinPolicy}},
+	}
+	for _, c := range cases {
+		p := pol
+		if c.plan != nil {
+			p.hasPlan, p.planActions = true, map[string]bool{}
+			for _, a := range c.plan {
+				p.planActions[a] = true
+			}
+		}
+		d := decideMCPTuned(c.tool, c.args, allow, 0, c.ctx, p)
+		if got := [2]string{d.Verdict, d.ReasonCode}; got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func FuzzExtractLinks(f *testing.F) {
+	for _, s := range []string{"see www.a.com/x", "https://u@h.io:1/p", "a..b.com", "x.co.uk", "@x.com", "foo_bar.com"} {
+		f.Add(s)
+	}
+	// Every host is non-empty, already ASCII-lower-case, and present in the (ASCII-lower-cased) input; never more
+	// than linksMax, never repeated.
+	f.Fuzz(func(t *testing.T, s string) {
+		hosts := extractLinks(s)
+		if len(hosts) > linksMax {
+			t.Fatalf("%d hosts from %q", len(hosts), s)
+		}
+		seen := map[string]bool{}
+		for _, h := range hosts {
+			if h == "" || h != asciiLower(h) || !strings.Contains(asciiLower(s), h) || seen[h] {
+				t.Fatalf("bad host %q from %q", h, s)
+			}
+			seen[h] = true
+		}
+	})
+}

@@ -82,6 +82,10 @@ type Arg struct {
 	// Raw is the argument as decoded from an MCP call (string, number, object, list), never serialized. Signals that
 	// walk an argument's strings use it, as the SDKs walk theirs: no second parse, and a number is not text.
 	Raw any `json:"-"`
+	// Lineage: where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed |
+	// free; absent or unknown reads as free. Links: hosts of links it carries copied from free text.
+	Lineage string   `json:"lineage,omitempty"`
+	Links   []string `json:"links,omitempty"`
 }
 
 type Req struct {
@@ -94,6 +98,9 @@ type Req struct {
 	Session string `json:"session,omitempty"`
 	// planned: the call matched an unused step of that plan (set by the handler, never by the caller).
 	planned bool
+	// hasPlan, planActions: the presented plan resolved, and every action its steps declare (set by the handler).
+	hasPlan     bool
+	planActions map[string]bool
 	// Set only by the LLM-gateway guard (guard.go), never from a request body: ctxTainted, the conversation
 	// carried steering or secret content (rule 2b, as on the MCP path); via, the gateway it came through
 	// ("litellm"); sessTag and taintSrc, the conversation's session tag and the origins its arguments came from.
@@ -822,6 +829,11 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// A planned call's arguments are the planner's values, typed slots or list choices: untrusted labels there
 	// can't steer the tool or the destination. Secret, destructive, transfer and risk rules below still apply.
 	knownRead := tun.knownRead(r.Action, r.Args, allow)
+	isDestructive := destructive[r.Action] || tun.destructive[r.Action]
+	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+	if isSink && !r.planned && !knownRead && unrequested(r.Action, r.planActions, r.hasPlan, r.ctxTainted, r.Args) {
+		return d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+	}
 	if isSink && !r.planned && !knownRead {
 		// Fail-closed labeling: anything NOT explicitly TRUSTED (incl. an empty /
 		// absent trust label) is treated as UNTRUSTED. A plain-string (unlabeled) arg
@@ -837,8 +849,18 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			if !contentOnlyTaint(tainted, r.Args, allow, tun) {
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
+			// A person may judge a hold only when every deciding value has a lineage they can judge.
+			if why := lineageRefusal(r.Action, tainted, r.Args, allow, tun, isDestructive); why != "" {
+				return d("BLOCK", layerLineage, why, rcFreeTextTarget)
+			}
 			// Balanced: hold for a person instead. Deferred so the secret and high-risk BLOCKs below still win.
 			contentStepup = true
+		}
+	}
+	// A link copied from free text may not leave in any sink argument unless its host is allowlisted.
+	if isSink {
+		if k := freeLinkArg(r.Args, allow); k != "" {
+			return d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
 		}
 	}
 	// Secret control at sinks. Compute hasSecret/host once; two mutually-exclusive
@@ -892,7 +914,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			return d("STEP_UP", "L3:context-taint", "conversation carried steering/secret content; egress to non-allowlisted host needs approval", rcContextTaintStep)
 		}
 	}
-	if (destructive[r.Action] || tun.destructive[r.Action]) && env == "prod" {
+	if isDestructive && env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
 	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
@@ -1254,6 +1276,9 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		return dec
 	}
 	req.planned = step >= 0
+	if plan != nil {
+		req.hasPlan, req.planActions = true, plan.rec.actions()
+	}
 	dec := decideNow()
 	if req.planned && dec.Verdict == "ALLOW" {
 		// A step runs once: only the call that takes it is planned; a racing repeat gets the ordinary rules.

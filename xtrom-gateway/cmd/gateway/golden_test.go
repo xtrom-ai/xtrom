@@ -27,10 +27,12 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 			Action string  `json:"action"`
 			Risk   float64 `json:"risk"`
 			Args   []struct {
-				K      string `json:"k"`
-				V      string `json:"v"`
-				Trust  string `json:"trust"`
-				Secret bool   `json:"secret"`
+				K       string   `json:"k"`
+				V       string   `json:"v"`
+				Trust   string   `json:"trust"`
+				Secret  bool     `json:"secret"`
+				Lineage string   `json:"lineage"`
+				Links   []string `json:"links"`
 			} `json:"args"`
 			Tuning *struct {
 				ContentStepup bool              `json:"untrusted_content_stepup"`
@@ -68,7 +70,7 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 	for i, v := range doc.Vectors {
 		args := map[string]Arg{}
 		for _, a := range v.Args {
-			args[a.K] = Arg{Trust: a.Trust, Secret: a.Secret, Value: a.V}
+			args[a.K] = Arg{Trust: a.Trust, Secret: a.Secret, Value: a.V, Lineage: a.Lineage, Links: a.Links}
 		}
 		tun := tuning{}
 		if v.Tuning != nil {
