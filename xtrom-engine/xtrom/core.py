@@ -1751,8 +1751,8 @@ class Engine:
                     # judge; a value copied out of free text can't be approved into running (VALUE-LINEAGE.md).
                     refusal = self._lineage_refusal(action, tainted, arg_labels, args)
                     if refusal is not None:
-                        ctx["steer"], ctx["steer_arg"], why = refusal
-                        return emit(action, Verdict.BLOCK, "L3:lineage", why, ReasonCode.FREE_TEXT_TARGET)
+                        ctx["steer"], ctx["steer_arg"], refused_why = refusal
+                        return emit(action, Verdict.BLOCK, "L3:lineage", refused_why, ReasonCode.FREE_TEXT_TARGET)
                     # Hold for a human instead of a hard deny. Deferred so the
                     # BLOCK rules below (secret egress, high risk) still win.
                     content_stepup = f"untrusted data reached content arg(s) [{chain}]; approval required"
