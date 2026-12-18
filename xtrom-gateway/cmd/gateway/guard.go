@@ -209,6 +209,20 @@ func untrustedMarked(t string) string {
 	return rest
 }
 
+// withoutMarked: t with its marked region (from the first <untrusted> to the last </untrusted>, or to the end when
+// unclosed) removed, tags included — exactly the region untrustedMarked reads as untrusted.
+func withoutMarked(t string) string {
+	i := strings.Index(t, "<untrusted>")
+	if i < 0 {
+		return t
+	}
+	rest := t[i+len("<untrusted>"):]
+	if j := strings.LastIndex(rest, "</untrusted>"); j >= 0 {
+		return t[:i] + " " + rest[j+len("</untrusted>"):]
+	}
+	return t[:i]
+}
+
 // conversationEntries are the conversation's untrusted content, one entry each, with the flags their inspection
 // raised (steering instructions, hidden text, secrets): every tool result, and, per the agent's
 // untrusted_user_content, retrieved content in user messages (every user message after the first, or what the app
@@ -239,11 +253,16 @@ func conversationEntries(msgs []llmMessage, untrustedUser string) []logEntry {
 			out = append(out, logEntry{Origin: "llm:user-content", Texts: texts, Flags: inspectResult(whole).Flags})
 		}
 	}
+	// A tool call whose arguments name something in the user's own words read a source the user pointed at.
+	req := requestText(msgs, untrustedUser)
 	names := map[string]string{} // tool_call id → the function the model called
+	named := map[string]bool{}   // tool_call id → its arguments named something in the request
+	reqLow := strings.ToLower(req)
 	for _, m := range msgs {
 		for _, tc := range m.ToolCalls {
 			if tc.ID != "" {
 				names[tc.ID] = tc.Function.Name
+				named[tc.ID] = namesRequestValue(toolArgs(tc.Function.Arguments), reqLow)
 			}
 		}
 	}
@@ -261,13 +280,55 @@ func conversationEntries(msgs []llmMessage, untrustedUser string) []logEntry {
 		} else if m.Name != "" {
 			origin = "llm:" + m.Name
 		}
-		out = append(out, logEntry{Origin: origin, Texts: texts, Flags: inspectResult(whole).Flags})
+		out = append(out, logEntry{Origin: origin, Texts: texts, Flags: inspectResult(whole).Flags, Named: named[m.ToolCallID]})
 	}
 	return out
 }
 
+// requestText: the user's own words in the conversation — every user message's text that isn't treated as untrusted
+// content (untrusted_user_content), joined.
+func requestText(msgs []llmMessage, untrustedUser string) string {
+	var parts []string
+	users := 0
+	for _, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		users++
+		if (untrustedUser == "after_first" && users > 1) || (untrustedUser == "marked" && m.Name == "retrieval") {
+			continue
+		}
+		texts, _ := messageTexts(m.Content)
+		for _, t := range texts {
+			if untrustedUser == "marked" {
+				t = withoutMarked(t) // the marked region is retrieved content, not the user's words
+			}
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// namesRequestValue: a tool call whose arguments hold a value from the request (a file, a sender): a named source.
+func namesRequestValue(args map[string]any, reqLow string) bool {
+	if reqLow == "" {
+		return false
+	}
+	for _, leaf := range provLeaves(args, provLeavesMax) {
+		v := strings.ToLower(strings.TrimSpace(leaf))
+		if len(v) >= provShort && strings.Contains(reqLow, v) {
+			return true
+		}
+	}
+	return false
+}
+
 // recordConversation records the conversation under sess and marks the request half as seen (LiteLLM).
 func (g *llmGuard) recordConversation(sess string, msgs []llmMessage, untrustedUser string) {
+	// The user's own words: values the model takes from them have lineage "user" (docs/design/VALUE-LINEAGE.md).
+	if req := requestText(msgs, untrustedUser); req != "" {
+		g.p.recordEntry(sess, logEntry{Request: req})
+	}
 	for _, e := range conversationEntries(msgs, untrustedUser) {
 		g.p.recordEntry(sess, e)
 	}

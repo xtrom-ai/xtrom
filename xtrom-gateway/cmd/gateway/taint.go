@@ -336,8 +336,9 @@ type Tracker struct {
 	shorts  []shortRec // outputs too short to fingerprint
 	hosts   map[string]uint8
 	hostQ   []string
-	flags   []string // result flags the session has ingested (sorted, closed enum)
-	marks   []string // named events the session recorded (logEntry.Mark); a handful at most
+	flags   []string   // result flags the session has ingested (sorted, closed enum)
+	marks   []string   // named events the session recorded (logEntry.Mark); a handful at most
+	prov    provenance // value lineage (lineage_track.go)
 }
 
 // mark records a named event (idempotent, bounded).
@@ -459,13 +460,17 @@ func (t *Tracker) addHost(h string, o uint8) {
 }
 
 // recordFrom indexes an untrusted output under origin (e.g. "mcp:read_notes").
-func (t *Tracker) recordFrom(s, origin string) {
+func (t *Tracker) recordFrom(s, origin string) { t.recordFromNamed(s, origin, false) }
+
+// recordFromNamed records an output; named: it was read from a source the user's request named (lineage_track.go).
+func (t *Tracker) recordFromNamed(s, origin string, named bool) {
 	if strings.TrimSpace(s) == "" {
 		return
 	}
 	vs := views(s)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.prov.record(s, named)
 	if len(t.origins) == 0 {
 		t.origins = []string{"mcp"}
 	}

@@ -431,7 +431,11 @@ func buildArgs(arguments map[string]any, tr *Tracker) map[string]Arg {
 				host = strings.SplitN(host[i+3:], "/", 2)[0]
 			}
 		}
-		out[k] = Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v}
+		a := Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v, Links: tr.freeLinks(s)}
+		if a.Trust == "UNTRUSTED" {
+			a.Lineage = tr.valueLineage(v) // where it came from: refused if free text decides the call (lineage.go)
+		}
+		out[k] = a
 	}
 	return out
 }
