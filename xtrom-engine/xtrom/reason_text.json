@@ -30,6 +30,8 @@
     "local.browser_credentials": "Touched a site's cookies or storage",
     "local.browser_secret_entry": "Typed a secret into a web page",
     "local.browser_secret_upload": "Uploaded a credential file to a web page",
-    "context.tainted": "Sensitive action after untrusted input in this session"
+    "context.tainted": "Sensitive action after untrusted input in this session",
+    "ifc.free_text_value": "A value from untrusted text would decide this action — blocked",
+    "ifc.unrequested_action": "Untrusted content tried to add an action you didn't ask for — blocked"
   }
 }

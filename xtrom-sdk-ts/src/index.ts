@@ -1,12 +1,14 @@
 // Xtrom SDK (TypeScript) — public API.
 export { Session, BlockedError, StepUpRequired } from "./session.ts";
+export { steerFor, STEER, type Steer } from "./steer.ts";
 export type { Detector, GuardOpts, Reporter, SessionOpts } from "./session.ts";
 export {
   decide, defaultPolicy, looksLikeSecret, matchesSecretPattern, sensitivity, sinkClass, originTag, isDestinationArg,
   isKnownSecret, hostOf, trusted, untrusted, secret, Ingress, decisionSignals,
   ReasonCode, Sensitivity, DEFAULT_SENSITIVITY, DEFAULT_DESTINATION_ARGS, EGRESS_ACTIONS,
   DESTRUCTIVE_ACTIONS, SINK_ACTIONS, FINANCIAL_ACTIONS, CREDENTIAL_ACTIONS, SIGNALS_SCHEMA_VERSION,
-  planMatches, planSlotOk, planChoiceOk, extractChoices, PLAN_TEXT_MAX, PLAN_CHOICES_MAX, type PlanChoices, type PlanStep,
+  planMatches, planSlotOk, planChoiceOk, extractChoices, extractLinks, isContentArg, isCredentialArg, lineageOf,
+  LINEAGES, DEFAULT_CONTENT_ARGS, PLAN_TEXT_MAX, PLAN_CHOICES_MAX, type PlanChoices, type PlanStep,
   type Decision, type DecideOpts, type Policy, type Value, type Label, type Trust, type Verdict, type SinkClass,
 } from "./enforce.ts";
 export { DecisionReporter, attribution, decisionEvent, INGEST_PATH } from "./reporter.ts";

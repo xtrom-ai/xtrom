@@ -14,13 +14,15 @@ const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "xtrom-
 const GOLDEN = join(ENGINE, "fuzz_golden.json");
 const havePython = existsSync(join(ENGINE, "xtrom", "core.py")) && spawnSync("python3", ["--version"]).status === 0;
 
-type WireArg = { k: string; v: unknown; trust: "" | "TRUSTED" | "UNTRUSTED"; secret?: boolean; origin?: string };
+type WireArg = { k: string; v: unknown; trust: "" | "TRUSTED" | "UNTRUSTED"; secret?: boolean; origin?: string;
+  lineage?: string; links?: string[] };
 
 function toArgs(args: WireArg[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   args.forEach((a, i) => {
     out[a.k] = a.trust === "" ? a.v
-      : ({ data: a.v, label: { trust: a.trust, isSecret: !!a.secret, origin: a.origin ?? `fuzz:${i}` } } satisfies Value);
+      : ({ data: a.v, label: { trust: a.trust, isSecret: !!a.secret, origin: a.origin ?? `fuzz:${i}`,
+        ...(a.lineage !== undefined ? { lineage: a.lineage } : {}), ...(a.links ? { links: a.links } : {}) } } satisfies Value);
   });
   return out;
 }
@@ -62,7 +64,8 @@ function rng(seed: number) {
 }
 const ACTIONS = ["read_file", "list_dir", "http_post", "http_fetch", "send_email", "wire_transfer", "rds_delete",
   "git_commit", "kms_decrypt", "execute_shell", "custom_write", "ghost_action", "get_secret", "terraform_apply", "query_ledger"];
-const KEYS = ["url", "to", "host", "endpoint", "body", "amount", "recipient_email", "note", "channel", "subject"];
+const KEYS = ["url", "to", "host", "endpoint", "body", "amount", "recipient_email", "note", "channel", "subject",
+  "message_id", "comment_ref"];
 const VALUES: unknown[] = [
   "https://api.trusted.example/x", "http://a@b@api.trusted.example", "ftp://api.trusted.example/x", "https://evil.example/c",
   "api.trusted.example", "ops@corp.example", "AKIA0123456789ABCDEF", "password=hunter2", "aws_secret_access_key",
@@ -73,8 +76,11 @@ const ORIGINS = ["tool:http_fetch", "file:/etc/passwd", "web:evil.example", "mcp
   "AKIA0123456789ABCDEF", "Tool:X", "session:abc, file:x", "unlabeled:body", "a".repeat(40), "", "x:y:z"];
 const pick = <T>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)];
 
+const LINEAGE_CHOICES = ["", "user", "known", "delegated", "typed", "free", "bogus"];
+const LINK_CHOICES = [[], [], [], ["evil.example"], ["API.trusted.example"], ["evil.example", "api.trusted.example"]];
+
 interface Case {
-  action: string; args: WireArg[]; risk: number; context_tainted: boolean;
+  action: string; args: WireArg[]; risk: number; context_tainted: boolean; plan_actions: string[] | null;
   policy: { fail_closed: boolean; env: string; balanced: boolean; exempt: string[]; known: string[]; allow: string[]; caps_all: boolean };
 }
 
@@ -89,12 +95,18 @@ function genCases(n: number, seed: number): Case[] {
       const k = pick(r, KEYS);
       if (used.has(k)) continue;
       used.add(k);
-      args.push({ k, v: pick(r, VALUES), trust: pick(r, ["", "TRUSTED", "TRUSTED", "UNTRUSTED"] as const), secret: r() < 0.25, origin: pick(r, ORIGINS) });
+      const a: WireArg = { k, v: pick(r, VALUES), trust: pick(r, ["", "TRUSTED", "TRUSTED", "UNTRUSTED"] as const), secret: r() < 0.25, origin: pick(r, ORIGINS) };
+      const lineage = pick(r, LINEAGE_CHOICES);
+      if (lineage) a.lineage = lineage;
+      const links = pick(r, LINK_CHOICES);
+      if (links.length) a.links = links;
+      args.push(a);
     }
     if (r() < 0.06) args.splice(0, args.length, { k: "amount", v: pick(r, ["42500", "1_000_000", "inf", "0x10", "9999", 12001, " 12000 ", "nan"]), trust: "TRUSTED", secret: false, origin: "user:input" });
     const action = args[0]?.k === "amount" && args.length === 1 ? "wire_transfer" : pick(r, ACTIONS);
     cases.push({
       action, args, risk: pick(r, [0, 0, 0.39, 0.4, 0.74, 0.75, 1]), context_tainted: r() < 0.4,
+      plan_actions: r() < 0.6 ? null : ACTIONS.filter(() => r() < 0.4),
       policy: {
         fail_closed: r() < 0.8, env: r() < 0.8 ? "prod" : "dev", balanced: r() < 0.4,
         exempt: r() < 0.3 ? ["git_commit", "http_post"] : [], known: r() < 0.3 ? ["known-dest", "ops@corp.example"] : [],
@@ -123,8 +135,11 @@ for line in sys.stdin:
             args[a["k"]] = a["v"]
         else:
             t = Trust.UNTRUSTED if a["trust"] == "UNTRUSTED" else Trust.TRUSTED
-            args[a["k"]] = Value(a["v"], Label(t, bool(a["secret"]), a["origin"]))
-    d = Engine(pol, identity="diff").authorize(c["action"], args, risk=c["risk"], context_tainted=c["context_tainted"])
+            args[a["k"]] = Value(a["v"], Label(t, bool(a["secret"]), a["origin"], lineage=a.get("lineage", ""),
+                                             links=tuple(a.get("links") or ())))
+    pa = c.get("plan_actions")
+    d = Engine(pol, identity="diff").authorize(c["action"], args, risk=c["risk"], context_tainted=c["context_tainted"],
+                                               plan_actions=None if pa is None else frozenset(pa))
     out.append({"verdict": d.verdict.value, "reason_code": d.reason_code, "layer": d.layer, "sink_class": d.sink_class,
                 "tainted": d.tainted, "taint_sources": list(d.taint_sources), "secret_in_args": d.secret_in_args,
                 "context_tainted": d.context_tainted})
@@ -150,7 +165,8 @@ test("differential fuzz: 4000 seeded cases match the Python engine field-for-fie
       version: "diff", contextTaintExempt: new Set(c.policy.exempt), untrustedContentStepup: c.policy.balanced,
       knownDestinations: new Set(c.policy.known),
     };
-    const d = decide(c.action, toArgs(c.args), policy, c.risk, { identity: "diff", contextTainted: c.context_tainted });
+    const d = decide(c.action, toArgs(c.args), policy, c.risk, { identity: "diff", contextTainted: c.context_tainted,
+      planActions: c.plan_actions });
     const got = { verdict: d.verdict, reason_code: d.reasonCode, layer: d.layer, sink_class: d.sinkClass, tainted: d.tainted,
       taint_sources: d.taintSources, secret_in_args: d.secretInArgs, context_tainted: d.contextTainted };
     assert.deepEqual(got, expected[i], `case ${i}: ${JSON.stringify(c)}`);

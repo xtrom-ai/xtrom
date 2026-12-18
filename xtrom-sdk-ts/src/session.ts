@@ -11,10 +11,12 @@ import * as fs from "node:fs";
 import { homedir } from "node:os";
 import { DEFAULT_MEMORY_READ_ACTIONS, DEFAULT_MEMORY_WRITE_ACTIONS, FileMemoryProvenance, MemoryProvenance } from "./memory.ts";
 import {
-  decide, defaultPolicy, extractChoices, isKnownSecret, looksLikeSecret, planMatches, PLAN_CHOICES_MAX, type PlanChoices,
+  decide, defaultPolicy, extractChoices, extractLinks, isKnownSecret, looksLikeSecret, planMatches, PLAN_CHOICES_MAX,
+  readOnlyTool, type PlanChoices,
   type PlanStep,
   type Decision, type Label, type Policy, type Trust, type Value,
 } from "./enforce.ts";
+import { steerFor, type Steer } from "./steer.ts";
 import { heldAs, resolveWorkspaceMode, type WorkspaceMode, type WorkspaceSource } from "./workspace.ts";
 import { attribution, decisionEvent, DecisionReporter, type Attribution, type WireEvent } from "./reporter.ts";
 import { inspectResult, type ResultInspection } from "./inspect.ts";
@@ -29,10 +31,20 @@ const STEERING_FLAGS = new Set(["instruction", "hidden_unicode", "truncated"]);
 
 export class BlockedError extends Error {
   decision: Decision;
+  /** What the agent should do next after a value-lineage refusal (docs/design/VALUE-LINEAGE.md), else null. */
+  steer: Steer | null;
   constructor(decision: Decision) {
-    super(`BLOCKED [${decision.layer}] ${decision.action}: ${decision.reason}`);
+    const steer = steerFor(decision);
+    const base = `BLOCKED [${decision.layer}] ${decision.action}: ${decision.reason}`.trimEnd();
+    const stop = /[.!?)]$/.test(base) ? "" : ".";
+    super(steer ? `${base}${stop} Next: ${steer.next_step}` : base);
     this.name = "BlockedError";
     this.decision = decision;
+    this.steer = steer;
+  }
+  /** What the agent should do next after a value-lineage refusal ("" otherwise). */
+  get nextStep(): string {
+    return this.steer?.next_step ?? "";
   }
 }
 export class StepUpRequired extends Error {
@@ -98,19 +110,92 @@ function leavesOf(value: unknown): unknown[] | null {
   return out;
 }
 
+/** The whole scalar fields of a structured output (an object or list, or JSON text of one), lower-case.
+ *  Mirrors the Python SDK's _typed_fields. */
+function typedFields(value: unknown): Set<string> {
+  let v: unknown = value;
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!t.startsWith("[") && !t.startsWith("{")) return new Set();
+    try { v = JSON.parse(t); } catch { return new Set(); }
+  }
+  if (!isContainer(v)) return new Set();
+  const out = new Set<string>();
+  for (const x of leavesOf(v) ?? []) {
+    if (x === null || x === undefined) continue;
+    const t = String(x).trim().toLowerCase();
+    if (t) out.add(t);
+  }
+  return out;
+}
+
+const ALNUM = /[\p{L}\p{N}]/u;
+/** `v` occurs in `text` with no letter or digit on either side (Python: _whole_word). */
+function wholeWord(v: string, text: string): boolean {
+  let i = text.indexOf(v);
+  while (i !== -1) {
+    const before = i > 0 ? text[i - 1] : " ";
+    const after = i + v.length < text.length ? text[i + v.length] : " ";
+    if (!ALNUM.test(before) && !ALNUM.test(after)) return true;
+    i = text.indexOf(v, i + 1);
+  }
+  return false;
+}
+
+const LINEAGE_RANK: Record<string, number> = { user: 0, delegated: 1, typed: 2, free: 3 };
+
 class TaintTracker {
-  private recorded: Array<{ s: string; label: Label }> = [];
+  // Per output: its text and label, its lower-case text, its whole typed fields, and whether it was read from a
+  // source the user's request named (docs/design/VALUE-LINEAGE.md).
+  private recorded: Array<{ s: string; label: Label; low: string; typed: Set<string>; named: boolean }> = [];
   private chars = 0;
   private policy: Policy;
+  /** The user's request, lower-case: values in it have lineage "user". */
+  request = "";
+  /** Values this short appear in almost any text: they are traced as whole words, never as substrings. */
+  static readonly SHORT = 3;
   constructor(policy: Policy) { this.policy = policy; }
-  record(value: unknown, trust: Trust, origin: string) {
+  record(value: unknown, trust: Trust, origin: string, named = false) {
     const s = str(value);
     if (!s) return;
-    this.recorded.push({ s, label: { trust, isSecret: looksLikeSecret(s) || isKnownSecret(this.policy, s), origin } });
+    const typed = trust === "UNTRUSTED" ? typedFields(value) : new Set<string>();
+    this.recorded.push({ s, label: { trust, isSecret: looksLikeSecret(s) || isKnownSecret(this.policy, s), origin },
+      low: s.toLowerCase(), typed, named });
     this.chars += s.length;
     while (this.recorded.length > TRACKER_MAX_ENTRIES || (this.chars > TRACKER_MAX_CHARS && this.recorded.length > 1)) {
       this.chars -= this.recorded.shift()!.s.length;
     }
+  }
+  private found(v: string, low: string): boolean {
+    return v.length >= TaintTracker.SHORT ? low.includes(v) : wholeWord(v, low);
+  }
+  /** The least trusted lineage among the values in `texts` that some untrusted output carries (Python: lineage). */
+  lineage(texts: string[]): string {
+    let worst: string | null = null;
+    for (const raw of texts) {
+      const v = raw.trim().toLowerCase();
+      if (!v) continue;
+      const untrusted = this.recorded.filter((r) => r.label.trust === "UNTRUSTED" && this.found(v, r.low));
+      const typed = this.recorded.some((r) => r.label.trust === "UNTRUSTED" && r.typed.has(v));
+      if (!untrusted.length && !typed) continue;
+      // A whole-word match only: "1234" inside "1234 Elm Street" is not the user giving a password.
+      const lin = wholeWord(v, this.request) ? "user" : untrusted.some((r) => r.named) ? "delegated"
+        : typed ? "typed" : "free";
+      if (worst === null || LINEAGE_RANK[lin] > LINEAGE_RANK[worst]) worst = lin;
+    }
+    return worst ?? "free";
+  }
+  /** Hosts of links in `texts` copied from free untrusted text (not the request, not a named source). */
+  freeLinks(texts: string[]): string[] {
+    const free = this.recorded.filter((r) => r.label.trust === "UNTRUSTED" && !r.named).map((r) => r.low);
+    if (!free.length) return [];
+    const out: string[] = [];
+    for (const t of texts) {
+      for (const host of extractLinks(t)) {
+        if (!out.includes(host) && !this.request.includes(host) && free.some((low) => low.includes(host))) out.push(host);
+      }
+    }
+    return out;
   }
   get size(): { entries: number; chars: number } { return { entries: this.recorded.length, chars: this.chars }; }
   labelFor(value: unknown): Label {
@@ -123,7 +208,9 @@ class TaintTracker {
     if (isContainer(value)) {
       const leaves = leavesOf(value);
       if (leaves === null) { // deeper or larger than we read: anything recorded untrusted may be in it
-        if (this.recorded.some((r) => r.label.trust === "UNTRUSTED")) return { trust: "UNTRUSTED", isSecret, origin: "arg:unbounded" };
+        if (this.recorded.some((r) => r.label.trust === "UNTRUSTED")) {
+          return { trust: "UNTRUSTED", isSecret, origin: "arg:unbounded", lineage: "free" };
+        }
       } else {
         for (const x of leaves) {
           if (x === null || x === undefined) continue;
@@ -139,7 +226,12 @@ class TaintTracker {
         if (label.isSecret) isSecret = true;
       }
     }
-    return { trust, isSecret, origin };
+    const links = this.freeLinks(texts);
+    const extra = links.length ? { links } : {};
+    if (trust === "UNTRUSTED") {
+      return { trust, isSecret, origin, lineage: this.lineage(texts.length > 1 ? texts.slice(1) : texts), ...extra };
+    }
+    return { trust, isSecret, origin, ...extra };
   }
 }
 
@@ -178,6 +270,8 @@ export interface SessionOpts {
   /** Plan-then-execute: steps written from the user's request alone (never from tool output). A call
    *  matching an unused step may carry untrusted data in its slots; each step is used once. */
   plan?: PlanStep[];
+  /** The user's request for this task: values taken from it have lineage "user" (docs/design/VALUE-LINEAGE.md). */
+  request?: string;
   /** Memory provenance (docs/design/MEMORY-PROVENANCE.md). Default: a private file per agent under
    *  ~/.xtrom/memory, or this process only when there is no usable home. */
   memory?: MemoryProvenance;
@@ -213,6 +307,8 @@ export class Session {
   private memory: MemoryProvenance | undefined;
   private plan: PlanStep[] = [];
   private planUsed = new Set<number>();
+  /** A plan, once given (even empty), declares every write action the request implies. */
+  private planDeclared = false;
   /** List choices seen this session (docs/design/GATEWAY-PLANS.md), kept across setPlan(). */
   private choices: PlanChoices = {};
 
@@ -238,12 +334,40 @@ export class Session {
     this.clock = opts.clock ?? (() => Date.now() / 1000);
     this.memory = opts.memory;
     this.plan = [...(opts.plan ?? [])];
+    this.planDeclared = opts.plan !== undefined;
+    if (opts.request) this.setRequest(opts.request);
   }
 
-  /** Replace the plan (e.g. for a new user request). Never build a plan from tool output. */
-  setPlan(steps: PlanStep[]) {
+  /** The user's request for this task (Python: set_request). */
+  setRequest(text: string) {
+    this.tracker.request = String(text ?? "").toLowerCase();
+  }
+
+  /** Replace the plan (e.g. for a new user request). Never build a plan from tool output. Every write the request
+   *  implies needs a step: one whose destination the planner can't know yet has `open` arguments. */
+  setPlan(steps: PlanStep[], request?: string) {
     this.plan = [...(steps ?? [])];
     this.planUsed = new Set();
+    this.planDeclared = true;
+    if (request !== undefined) this.setRequest(request);
+  }
+
+  /** Every action the plan declares, or null when the session has no plan. */
+  get planActions(): Set<string> | null {
+    return this.planDeclared ? new Set(this.plan.map((s) => s.action)) : null;
+  }
+
+  /** A read whose arguments name something in the user's request: "pay the bill in bill-december.txt". */
+  private namedSource(action: string, args: Record<string, unknown>): boolean {
+    const req = this.tracker.request;
+    if (!req || !readOnlyTool(this.policy, action)) return false;
+    for (const v of Object.values(args ?? {})) {
+      for (const x of isContainer(v) ? leavesOf(v) ?? [] : [v]) {
+        const t = x === null || x === undefined ? "" : String(x).trim().toLowerCase();
+        if (t.length >= TaintTracker.SHORT && wholeWord(t, req)) return true;
+      }
+    }
+    return false;
   }
 
   private planStepFor(action: string, args: Record<string, unknown>): [number, PlanStep] | [null, null] {
@@ -367,6 +491,7 @@ export class Session {
       const [stepI, step] = this.planStepFor(action, argValues);
       let d = decide(action, argValues, this.policy, this.risk, {
         identity: this.identity, contextTainted: this.contextTainted, planStep: step, planChoices: this.choices,
+        planActions: this.planActions,
       });
       d = this.applyHold(d);
       const key = Session.callKey(action, args as Record<string, unknown>);
@@ -406,7 +531,8 @@ export class Session {
       this.memoryWrite(action, args as Record<string, unknown>, argValues);
       const recalledUntrusted = this.memoryRecallUntrusted(action, result);
       const inspection = await this.ingestResult(result, !!opts.source || recalledUntrusted,
-        recalledUntrusted ? "memory" : (opts.origin ?? `tool:${action}`));
+        recalledUntrusted ? "memory" : (opts.origin ?? `tool:${action}`),
+        this.namedSource(action, args as Record<string, unknown>));
       this.report(d, approved, !!opts.source, priorFlags, inspection);
       return result;
     };
@@ -450,12 +576,12 @@ export class Session {
     catch { return true; }   // could not be judged: fail closed
   }
 
-  private async ingestResult(result: unknown, source: boolean, origin: string): Promise<ResultInspection> {
+  private async ingestResult(result: unknown, source: boolean, origin: string, named = false): Promise<ResultInspection> {
     const inspection = inspectResult(result);
     for (const f of inspection.flags) this.contextFlags.add(f);
     const steering = inspection.flags.some((f) => STEERING_FLAGS.has(f));
     if (source || steering) {
-      this.tracker.record(result, "UNTRUSTED", origin);
+      this.tracker.record(result, "UNTRUSTED", origin, named);
       this.contextOrigin ??= origin;
       if (this.detector) {
         try {

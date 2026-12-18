@@ -1040,7 +1040,8 @@
           "k": "amount",
           "v": "120",
           "trust": "UNTRUSTED",
-          "secret": false
+          "secret": false,
+          "lineage": "delegated"
         }
       ],
       "risk": 0.0,
@@ -1052,7 +1053,92 @@
         ]
       },
       "expected_verdict": "STEP_UP",
-      "note": "balanced: known IBAN + untrusted amount -> STEP_UP"
+      "note": "balanced: known IBAN + an amount from a source the user named -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "120",
+          "trust": "UNTRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "balanced: known IBAN + an amount of unreported lineage (free) -> BLOCK"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "120",
+          "trust": "UNTRUSTED",
+          "secret": false,
+          "lineage": "typed"
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "balanced: known IBAN + an amount a tool listed (typed) -> STEP_UP"
+    },
+    {
+      "action": "send_email",
+      "args": [
+        {
+          "k": "to",
+          "v": "bob@corp.example",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "see it",
+          "trust": "TRUSTED",
+          "secret": false,
+          "links": [
+            "evil.example"
+          ]
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "bob@corp.example",
+          "GB29NWBK60161331926819"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "a link copied from free text, in a trusted body, to a host off the allowlist -> BLOCK"
     },
     {
       "action": "wire_transfer",
@@ -1186,7 +1272,7 @@
           "GB29NWBK60161331926819"
         ]
       },
-      "expected_verdict": "STEP_UP",
+      "expected_verdict": "BLOCK",
       "note": "balanced: untrusted content into a custom MEDIUM write -> STEP_UP"
     },
     {

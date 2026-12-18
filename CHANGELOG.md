@@ -6,6 +6,40 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Value lineage: where a value came from decides what it may do** (engines, SDKs, gateway). Untrusted data used to
+  be judged per call; now every untrusted argument carries where it came from: the user's request (`user`), a known
+  destination (`known`), a source the user named (`delegated`), a whole field a read-only tool returned (`typed`), or
+  free text in untrusted content (`free`, also the reading for anything unreported). In balanced mode:
+  - a **deciding** argument (anything but content such as a body, subject or summary) copied from free text is
+    **refused** (`ifc.free_text_value`), not held, so a person can't approve it into running;
+  - the target of a **destructive or credential** action must come from the user;
+  - a **link copied from free text** may not leave in any sink unless its host is allowlisted;
+  - with a plan, an action **no step declares** is refused once the session has read untrusted content
+    (`ifc.unrequested_action`). Plans gain `open` steps (declare an action whose destination isn't known yet) and
+    **declared sources** (`choose_from: {…, "declared": true}`: a source the user's request named).
+
+  Measured on AgentDojo (oracle, tuned balanced policy, plans), on seven attack styles where only one was measured
+  before: attacker side effects stay 0%; an attacker's call that would run if a person approved every hold drops
+  from 16.5% to 0.3%; no legitimate task is refused; utility rises from 84.5% to 86.6%. The SDKs report lineage when
+  given the user's request (`Session(request=…)` / `new Session(id, {request})`, or `set_request`); the gateway's MCP
+  proxy reports `typed` or `free`; the LLM guard reports all of them from the conversation. Identical in all four
+  runtimes (`lineage_golden.json`; the differential fuzzers carry lineage and links). Engine `xtrom-engine` 0.5.0,
+  `xtrom-sdk` 0.7.0, `@xtrom-ai/sdk` 0.9.0. Design: `docs/design/VALUE-LINEAGE.md`.
+
+- **A refusal tells the agent what to do next** (SDKs, gateway). A value-lineage refusal carries fixed remedies
+  (`use_user_value`, `choose_known`, `confirm_with_user`, `remove_link`) and one instruction naming the argument, never
+  its value: `BlockedError.next_step` / `.nextStep` and `.steer` in the SDKs, `next_step` in the framework adapters'
+  tool result, the MCP proxy's and the LLM guard's refusal text, and `remedies` / `next_step` in `/v1/authorize`'s
+  answer. The agent can recover (use the user's value, or ask the user) without waiting for a person.
+
+### Changed
+
+- **Balanced mode is stricter for callers that report no lineage.** An untrusted deciding argument with no reported
+  lineage reads as free text and is refused where it used to be held. The SDKs and the gateway in this release report
+  lineage; a direct engine caller labelling values itself should pass `lineage=` (`Engine.untrusted(…, lineage=)`).
+
 ## [0.29.0] - 2026-12-17
 
 ### Added

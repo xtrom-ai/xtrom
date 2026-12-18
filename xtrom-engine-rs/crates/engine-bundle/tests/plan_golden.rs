@@ -1,8 +1,8 @@
 //! Parity: planned calls reproduce every vector in `xtrom-engine/plan_golden.json`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use engine_core::{Engine, PlanChoices, PlanStep, Policy, ReasonCode, Value};
-use engine_taint::{Label, Sensitivity, Trust};
+use engine_core::{Engine, PlanChoices, PlanSource, PlanStep, Policy, ReasonCode, Value};
+use engine_taint::{Label, Sensitivity};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,6 +81,8 @@ fn wire(rc: ReasonCode) -> &'static str {
         ReasonCode::PlannedCall => "plan.planned_call",
         ReasonCode::UntrustedContentStepup => "ifc.untrusted_content_stepup",
         ReasonCode::AllowlistedRead => "ifc.allowlisted_read",
+        ReasonCode::FreeTextValue => "ifc.free_text_value",
+        ReasonCode::UnrequestedAction => "ifc.unrequested_action",
     }
 }
 
@@ -158,21 +160,14 @@ fn plan_golden_vectors() {
             .args
             .iter()
             .map(|(k, a)| {
-                let trust = if a.trust == "TRUSTED" {
-                    Trust::Trusted
+                let label = if a.trust == "TRUSTED" {
+                    Label::trusted()
                 } else {
-                    Trust::Untrusted
+                    Label::untrusted()
                 };
                 (
                     k.clone(),
-                    Value::new(
-                        &a.value,
-                        Label {
-                            trust,
-                            is_secret: a.value.contains(&g.secret),
-                            unlabeled: false,
-                        },
-                    ),
+                    Value::new(&a.value, label.with_secret(a.value.contains(&g.secret))),
                 )
             })
             .collect();
@@ -192,8 +187,18 @@ fn plan_golden_vectors() {
             choose_from: s
                 .choose_from
                 .iter()
-                .map(|(a, src)| (a.clone(), (src.tool.clone(), src.field.clone())))
+                .map(|(a, src)| {
+                    (
+                        a.clone(),
+                        PlanSource {
+                            tool: src.tool.clone(),
+                            field: src.field.clone(),
+                            declared: false,
+                        },
+                    )
+                })
                 .collect(),
+            open: Vec::new(),
         });
         let choices: PlanChoices = v
             .choices
