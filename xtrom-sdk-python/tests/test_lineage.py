@@ -2,7 +2,6 @@
 the session tells the engine the user's request and the actions its plan declares."""
 
 import pytest
-
 from xtrom.core import PlanStep, Policy, Sensitivity
 from xtrom_sdk.session import BlockedError, Session, StepUpRequired, _TaintTracker
 

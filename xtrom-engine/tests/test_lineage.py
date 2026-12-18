@@ -4,7 +4,6 @@ import json
 import os
 
 from gen_lineage_golden import run  # noqa: E402
-
 from xtrom.core import extract_choices, extract_links
 
 
