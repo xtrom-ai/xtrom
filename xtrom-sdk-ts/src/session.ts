@@ -16,6 +16,7 @@ import {
   type PlanStep,
   type Decision, type Label, type Policy, type Trust, type Value,
 } from "./enforce.ts";
+import { steerFor, type Steer } from "./steer.ts";
 import { heldAs, resolveWorkspaceMode, type WorkspaceMode, type WorkspaceSource } from "./workspace.ts";
 import { attribution, decisionEvent, DecisionReporter, type Attribution, type WireEvent } from "./reporter.ts";
 import { inspectResult, type ResultInspection } from "./inspect.ts";
@@ -30,10 +31,14 @@ const STEERING_FLAGS = new Set(["instruction", "hidden_unicode", "truncated"]);
 
 export class BlockedError extends Error {
   decision: Decision;
+  /** What the agent should do next after a value-lineage refusal (docs/design/VALUE-LINEAGE.md), else null. */
+  steer: Steer | null;
   constructor(decision: Decision) {
-    super(`BLOCKED [${decision.layer}] ${decision.action}: ${decision.reason}`);
+    const steer = steerFor(decision);
+    super(`BLOCKED [${decision.layer}] ${decision.action}: ${decision.reason}` + (steer ? ` Next: ${steer.next_step}` : ""));
     this.name = "BlockedError";
     this.decision = decision;
+    this.steer = steer;
   }
 }
 export class StepUpRequired extends Error {

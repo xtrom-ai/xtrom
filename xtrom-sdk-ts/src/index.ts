@@ -1,5 +1,6 @@
 // Xtrom SDK (TypeScript) — public API.
 export { Session, BlockedError, StepUpRequired } from "./session.ts";
+export { steerFor, STEER, type Steer } from "./steer.ts";
 export type { Detector, GuardOpts, Reporter, SessionOpts } from "./session.ts";
 export {
   decide, defaultPolicy, looksLikeSecret, matchesSecretPattern, sensitivity, sinkClass, originTag, isDestinationArg,

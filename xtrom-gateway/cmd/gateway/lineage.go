@@ -59,7 +59,7 @@ func isCredentialArg(name string) bool {
 // data; a deciding argument may not take a value copied from free text, and the deciding values of a destructive or
 // credential action must come from the user (or be known). destructive is the action's destructive class.
 func lineageRefusal(action string, tainted []string, args map[string]Arg, allow map[string]bool, tun tuning,
-	isDestructive bool) string {
+	isDestructive bool) (steer, arg, why string) {
 	strictTarget := isDestructive || credentialActions[action]
 	keys := append([]string(nil), tainted...)
 	sort.Strings(keys)
@@ -79,17 +79,17 @@ func lineageRefusal(action string, tainted []string, args map[string]Arg, allow 
 			lin = "known"
 		}
 		if lin == "free" {
-			return "'" + k + "' came from free text in untrusted content"
+			return "free_value", k, "'" + k + "' came from free text in untrusted content"
 		}
 		if (strictTarget || isCredentialArg(k)) && lin != "user" && lin != "known" {
 			kind := "credential"
 			if isDestructive {
 				kind = "destructive"
 			}
-			return "'" + k + "' of a " + kind + " action did not come from the user"
+			return "strict_target", k, "'" + k + "' of a " + kind + " action did not come from the user"
 		}
 	}
-	return ""
+	return "", "", ""
 }
 
 // freeLinkArg: the first argument (in name order) carrying a link copied from free text to a host off the allowlist.

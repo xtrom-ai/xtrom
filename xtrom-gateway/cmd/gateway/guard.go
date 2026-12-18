@@ -418,7 +418,7 @@ func guardBlockLine(tool string, d Decision) string {
 			"an approval of this exact call covers only the same arguments, so if the model may word the call differently, "+
 			"approve its destination for a while where Xtrom offers that", tool, d.Layer, why, d.ID)
 	}
-	return fmt.Sprintf("Xtrom blocked tool call %s [%s]: %s (decision %s)", tool, d.Layer, why, d.ID)
+	return withNextStep(fmt.Sprintf("Xtrom blocked tool call %s [%s]: %s (decision %s)", tool, d.Layer, why, d.ID), d)
 }
 
 // guardFailClosed turns a panic into an audited block answered in the guardrail's own terms: the shared

@@ -733,6 +733,10 @@ class Decision:
     # raw destination, path or argument values.
     target: dict = field(default_factory=dict)
     planned: bool = False  # the call matched a step of a plan written from the user's request
+    # Value lineage (docs/design/VALUE-LINEAGE.md): which refusal decided (free_value | strict_target | free_link |
+    # unrequested_action) and the argument it names. What the agent is told to do next (steer.json); never a value.
+    steer: str = ""
+    arg: str = ""
 
 
 # ─────────────────────────── plan-then-execute (planned calls) ───────────────────────────
@@ -1617,10 +1621,13 @@ class Engine:
                 return False
         return True
 
-    def _lineage_refusal(self, action: str, tainted: list[str], labels: dict[str, Label], args: dict) -> str | None:
+    def _lineage_refusal(
+        self, action: str, tainted: list[str], labels: dict[str, Label], args: dict
+    ) -> tuple[str, str, str] | None:
         """Why a balanced-mode hold must instead be refused, or None. Content arguments may carry untrusted data;
         a DECIDING argument (any other: who, where, which, how much) may not take a value copied from free text,
-        and the deciding values of a destructive or credential action must come from the user (or be known)."""
+        and the deciding values of a destructive or credential action must come from the user (or be known).
+        Returns (steer, argument, reason)."""
         p = self.policy
         strict_target = p.is_destructive(action) or action in CREDENTIAL_ACTIONS
         for k in sorted(tainted):
@@ -1631,10 +1638,10 @@ class Engine:
             known = self._known_destination(v) or (items is not None and all(self._known_destination(x) for x in items))
             lin = "known" if known else lineage_of(labels[k])
             if lin == "free":
-                return f"'{k}' came from free text in untrusted content [{labels[k].origin}]"
+                return "free_value", k, f"'{k}' came from free text in untrusted content [{labels[k].origin}]"
             if (strict_target or is_credential_arg(k)) and lin not in ("user", "known"):
                 kind = "destructive" if p.is_destructive(action) else "credential"
-                return f"'{k}' of a {kind} action did not come from the user [{labels[k].origin}]"
+                return "strict_target", k, f"'{k}' of a {kind} action did not come from the user [{labels[k].origin}]"
         return None
 
     def _known_destination(self, v) -> bool:
@@ -1721,6 +1728,7 @@ class Engine:
             and action not in plan_actions
             and (ctx.get("context_tainted") or untrusted_labels)
         ):
+            ctx["steer"] = "unrequested_action"
             return emit(
                 action,
                 Verdict.BLOCK,
@@ -1743,7 +1751,8 @@ class Engine:
                     # judge; a value copied out of free text can't be approved into running (VALUE-LINEAGE.md).
                     refusal = self._lineage_refusal(action, tainted, arg_labels, args)
                     if refusal is not None:
-                        return emit(action, Verdict.BLOCK, "L3:lineage", refusal, ReasonCode.FREE_TEXT_TARGET)
+                        ctx["steer"], ctx["steer_arg"], why = refusal
+                        return emit(action, Verdict.BLOCK, "L3:lineage", why, ReasonCode.FREE_TEXT_TARGET)
                     # Hold for a human instead of a hard deny. Deferred so the
                     # BLOCK rules below (secret egress, high risk) still win.
                     content_stepup = f"untrusted data reached content arg(s) [{chain}]; approval required"
@@ -1762,6 +1771,7 @@ class Engine:
             for k in sorted(arg_labels):
                 off = [h for h in arg_labels[k].links if _ascii_lower(str(h)) not in self.policy.allowlist_hosts]
                 if off:
+                    ctx["steer"], ctx["steer_arg"] = "free_link", k
                     return emit(
                         action,
                         Verdict.BLOCK,
@@ -1967,6 +1977,8 @@ class Engine:
             latency_us=int(latency_us),
             target=dict(ctx.get("target") or {}),
             planned=bool(ctx.get("planned", False)),
+            steer=str(ctx.get("steer", "")),
+            arg=str(ctx.get("steer_arg", "")),
         )
         event = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

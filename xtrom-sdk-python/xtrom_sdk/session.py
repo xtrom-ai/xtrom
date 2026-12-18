@@ -32,6 +32,15 @@ import warnings
 from collections.abc import Callable
 
 from xtrom import allowances as _allowances
+
+try:
+    from xtrom.steer import steer_for as _steer_for
+except ImportError:  # an older engine has no remedies to give
+
+    def _steer_for(_decision):  # type: ignore[misc]
+        return None
+
+
 from xtrom.core import (
     PLAN_CHOICES_MAX,
     Engine,
@@ -62,11 +71,16 @@ _STEERING_FLAGS = frozenset({"instruction", "hidden_unicode", "truncated"})
 
 
 class BlockedError(Exception):
-    """Raised in enforce mode when the engine BLOCKs a tool call."""
+    """Raised in enforce mode when the engine BLOCKs a tool call. `steer` is what the agent should do next after a
+    value-lineage refusal ({"steer", "remedies", "next_step"}, docs/design/VALUE-LINEAGE.md), else None."""
 
     def __init__(self, decision):
         self.decision = decision
-        super().__init__(f"BLOCKED [{decision.layer}] {decision.action}: {decision.reason}")
+        self.steer = _steer_for(decision)
+        msg = f"BLOCKED [{decision.layer}] {decision.action}: {decision.reason}"
+        if self.steer:
+            msg += " Next: " + self.steer["next_step"]
+        super().__init__(msg)
 
 
 class StepUpRequired(Exception):

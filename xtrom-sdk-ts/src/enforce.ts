@@ -53,6 +53,10 @@ export interface Decision {
   target?: TargetSignals;
   /** The call matched a step of a plan written from the user's request. */
   planned?: boolean;
+  /** Which value-lineage refusal decided (free_value | strict_target | free_link | unrequested_action) and the
+   *  argument it names: what the agent is told to do next (steer.ts). Never a value. */
+  steer?: string;
+  arg?: string;
 }
 
 /** `s` without trailing `ch` characters. A linear scan: `/x+$/` backtracks quadratically on a long run of `x`. */
@@ -574,7 +578,7 @@ export function extractLinks(text: string): string[] {
     const at = link.indexOf("://");
     let rest = at >= 0 ? link.slice(at + 3) : link;
     for (const sep of ["/", "\\", "?", "#"]) rest = rest.split(sep, 1)[0];
-    rest = rest.slice(rest.lastIndexOf("@") + 1).split(":", 1)[0].replace(/\.+$/, "");
+    rest = trimEnd(rest.slice(rest.lastIndexOf("@") + 1).split(":", 1)[0], ".");
     const host = asciiLower(rest);
     if (host && !out.includes(host)) out.push(host);
     i = end;
@@ -957,6 +961,8 @@ interface Ctx {
   planChoices?: PlanChoices | null;
   planActions?: Iterable<string> | null;
   planned?: boolean;
+  steer?: string;
+  steerArg?: string;
   sinkClass: SinkClass | "";
   tainted: boolean;
   taintSources: string[];
@@ -1171,6 +1177,7 @@ function emit(action: string, identity: string, policy: Policy | undefined, ctx:
     latencyUs: Math.max(0, Math.floor((performance.now() - ctx.t0) * 1000)),
     ...(ctx.target ? { target: ctx.target } : {}),
     ...(ctx.planned ? { planned: true } : {}),
+    ...(ctx.steer ? { steer: ctx.steer, arg: ctx.steerArg ?? "" } : {}),
   };
 }
 
@@ -1192,7 +1199,7 @@ function contentOnlyTaint(tainted: string[], labels: Record<string, Label>, args
 
 /** Why a balanced-mode hold must instead be refused, or null (parity: core.Engine._lineage_refusal). */
 function lineageRefusal(action: string, tainted: string[], labels: Record<string, Label>, args: Record<string, unknown>,
-                        p: Policy): string | null {
+                        p: Policy): { steer: string; arg: string; why: string } | null {
   const strictTarget = isDestructive(action, p) || CREDENTIAL_ACTIONS.has(action);
   for (const k of [...tainted].sort()) {
     if (isContentArg(k, p.contentArgs ?? DEFAULT_CONTENT_ARGS)) continue;
@@ -1200,10 +1207,10 @@ function lineageRefusal(action: string, tainted: string[], labels: Record<string
     const items = destinationList(v);
     const known = knownDestination(v, p) || (items !== null && items.every((x) => knownDestination(x, p)));
     const lin = known ? "known" : lineageOf(labels[k]);
-    if (lin === "free") return `'${k}' came from free text in untrusted content [${labels[k].origin}]`;
+    if (lin === "free") return { steer: "free_value", arg: k, why: `'${k}' came from free text in untrusted content [${labels[k].origin}]` };
     if ((strictTarget || isCredentialArg(k)) && lin !== "user" && lin !== "known") {
       const kind = isDestructive(action, p) ? "destructive" : "credential";
-      return `'${k}' of a ${kind} action did not come from the user [${labels[k].origin}]`;
+      return { steer: "strict_target", arg: k, why: `'${k}' of a ${kind} action did not come from the user [${labels[k].origin}]` };
     }
   }
   return null;
@@ -1263,6 +1270,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   const planActions = ctx.planActions == null ? null : new Set([...ctx.planActions].map((a) => safeStr(a)));
   if (isSink && !planned && !knownRead && planActions !== null && !planActions.has(action)
       && (ctx.contextTainted || untrustedLabels.length > 0)) {
+    ctx.steer = "unrequested_action";
     return out("BLOCK", "L3:lineage",
       `'${action}' is not an action the user's plan declares, and the session read untrusted content`,
       ReasonCode.UNREQUESTED_ACTION);
@@ -1274,7 +1282,10 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
       if (contentOnlyTaint(taintedArgs, labels, args, policy)) {
         // A person may judge a hold only when every deciding value has a lineage they can judge.
         const refusal = lineageRefusal(action, taintedArgs, labels, args, policy);
-        if (refusal !== null) return out("BLOCK", "L3:lineage", refusal, ReasonCode.FREE_TEXT_TARGET);
+        if (refusal !== null) {
+          [ctx.steer, ctx.steerArg] = [refusal.steer, refusal.arg];
+          return out("BLOCK", "L3:lineage", refusal.why, ReasonCode.FREE_TEXT_TARGET);
+        }
         contentStepup = `untrusted data reached content arg(s) [${chain}]; approval required`;
       } else {
         return out("BLOCK", "L3:taint/IFC", `untrusted data reached sensitive arg(s) [${chain}]`, ReasonCode.IFC_UNTRUSTED_TO_SINK);
@@ -1287,6 +1298,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
     for (const k of Object.keys(labels).sort()) {
       const off = (labels[k].links ?? []).filter((h) => !policy.allowlistHosts.has(asciiLower(safeStr(h))));
       if (off.length) {
+        [ctx.steer, ctx.steerArg] = ["free_link", k];
         return out("BLOCK", "L3:lineage",
           `'${k}' carries a link copied from free text in untrusted content to a host off the allowlist`,
           ReasonCode.FREE_TEXT_TARGET);

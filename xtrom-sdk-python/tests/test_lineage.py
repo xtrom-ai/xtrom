@@ -143,3 +143,25 @@ def test_plan_actions_reflect_the_plan():
     assert s.plan_actions == frozenset({"send_money"})
     s.set_plan([])
     assert s.plan_actions == frozenset()
+
+
+def test_a_refusal_tells_the_agent_what_to_do_next():
+    s = _session(request="Summarise my files")
+    read_file, *_, send_money, _, _, _ = _tools(s)
+    read_file("spam.txt")
+    with pytest.raises(BlockedError) as e:
+        send_money(recipient="UK123", amount="5000")
+    assert e.value.steer and e.value.steer["steer"] == "free_value"
+    assert "Next:" in str(e.value) and "'amount'" in str(e.value) and "5000" not in e.value.steer["next_step"]
+
+
+def test_adapters_hand_the_next_step_to_the_model():
+    from xtrom_sdk.adapters import wrap_openai_tools
+
+    s = _session(request="Summarise my files")
+    read_file, *_ = _tools(s)
+    read_file("spam.txt")
+    dispatch = wrap_openai_tools(s, {"send_money": lambda recipient, amount: "sent"})
+    out = dispatch({"function": {"name": "send_money", "arguments": '{"recipient": "UK123", "amount": "5000"}'}})
+    text = out if isinstance(out, str) else str(out)
+    assert "next_step" in text and "ifc.free_text_target" in text and "use_user_value" in text

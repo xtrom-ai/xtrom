@@ -247,3 +247,45 @@ func TestLineage_GuardConversation(t *testing.T) {
 		t.Errorf("a host the request never named but no output carried as a link is not free: %v", got)
 	}
 }
+
+// The steer table is the engine's, word for word, and a refusal's answer tells the agent what to do next without the
+// value.
+func TestSteerTableIsTheEngines(t *testing.T) {
+	b, err := os.ReadFile("../../../xtrom-engine/xtrom/steer.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref struct {
+		Steer map[string]struct {
+			Remedies []string `json:"remedies"`
+			NextStep string   `json:"next_step"`
+		} `json:"steer"`
+	}
+	if err := json.Unmarshal(b, &ref); err != nil {
+		t.Fatal(err)
+	}
+	if len(ref.Steer) != len(steerTable) {
+		t.Fatalf("%d entries, engine has %d", len(steerTable), len(ref.Steer))
+	}
+	for k, want := range ref.Steer {
+		got := steerTable[k]
+		if got.nextStep != want.NextStep || !reflect.DeepEqual(got.remedies, want.Remedies) {
+			t.Errorf("%s differs from steer.json", k)
+		}
+	}
+	d := decideMCPTuned("reserve", map[string]Arg{"hotel": {Trust: "UNTRUSTED", Value: "Riverside-77", Lineage: "free"}},
+		nil, 0, false, mcpPolicy{tun: tuning{contentStepup: true}, sens: map[string]int{"mcp:reserve": 2}})
+	body := string(blockedBody([]byte("1"), d))
+	if !strings.Contains(body, "Next:") || !strings.Contains(body, "'hotel'") || strings.Contains(body, "Riverside-77 ") {
+		t.Fatalf("MCP refusal: %s", body)
+	}
+	resp, _ := json.Marshal(newAuthorizeResponse(d))
+	if !strings.Contains(string(resp), `"next_step"`) || !strings.Contains(string(resp), `"use_user_value"`) ||
+		strings.Contains(string(resp), `"Steer"`) {
+		t.Fatalf("authorize answer: %s", resp)
+	}
+	audit, _ := json.Marshal(d)
+	if strings.Contains(string(audit), "next_step") || strings.Contains(string(audit), "free_value") {
+		t.Fatalf("the audit record carries the decision alone: %s", audit)
+	}
+}

@@ -91,11 +91,17 @@ def _with_arg_signature(func: Callable, names) -> Callable:
     return func
 
 
-def _blocked_payload(action: str, reason: str, *, layer: str = "adapter", code: str = "xtrom.block") -> dict:
-    return {
+def _blocked_payload(
+    action: str, reason: str, *, layer: str = "adapter", code: str = "xtrom.block", steer: dict | None = None
+) -> dict:
+    out: dict = {
         "xtrom": {"verdict": "BLOCK", "action": action, "layer": layer, "reason": reason, "code": code},
         "error": "Tool call denied by Xtrom.",
     }
+    if steer:  # what the model should do next, so it can recover without a person (VALUE-LINEAGE.md)
+        out["xtrom"]["remedies"] = list(steer["remedies"])
+        out["next_step"] = steer["next_step"]
+    return out
 
 
 def _step_up_payload(exc: StepUpRequired) -> dict:
@@ -198,6 +204,7 @@ def wrap_openai_tools(
                         getattr(d, "reason", str(exc)),
                         layer=getattr(d, "layer", ""),
                         code=getattr(d, "reason_code", "") or "xtrom.block",
+                        steer=getattr(exc, "steer", None),
                     )
                 )
             except StepUpRequired as exc:
@@ -240,6 +247,7 @@ def wrap_anthropic_tools(session, tools: dict[str, Callable], *, sources=(), ori
                         getattr(d, "reason", str(exc)),
                         layer=getattr(d, "layer", ""),
                         code=getattr(d, "reason_code", "") or "xtrom.block",
+                        steer=getattr(exc, "steer", None),
                     )
                 )
                 is_error = True

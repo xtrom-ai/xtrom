@@ -131,6 +131,10 @@ func (r Req) annotate(d Decision) Decision {
 }
 
 type Decision struct {
+	// Steer, SteerArg: which value-lineage refusal decided and the argument it names (steer.go); in the answer to the
+	// caller only, never in the audit or ingest record.
+	Steer         string `json:"-"`
+	SteerArg      string `json:"-"`
 	ID            string `json:"id"`
 	Ts            string `json:"ts"`
 	Tenant        string `json:"tenant"`
@@ -832,7 +836,9 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	isDestructive := destructive[r.Action] || tun.destructive[r.Action]
 	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
 	if isSink && !r.planned && !knownRead && unrequested(r.Action, r.planActions, r.hasPlan, r.ctxTainted, r.Args) {
-		return d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+		dec.Steer = "unrequested_action"
+		return dec
 	}
 	if isSink && !r.planned && !knownRead {
 		// Fail-closed labeling: anything NOT explicitly TRUSTED (incl. an empty /
@@ -850,8 +856,10 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
 			// A person may judge a hold only when every deciding value has a lineage they can judge.
-			if why := lineageRefusal(r.Action, tainted, r.Args, allow, tun, isDestructive); why != "" {
-				return d("BLOCK", layerLineage, why, rcFreeTextTarget)
+			if steer, arg, why := lineageRefusal(r.Action, tainted, r.Args, allow, tun, isDestructive); why != "" {
+				dec := d("BLOCK", layerLineage, why, rcFreeTextTarget)
+				dec.Steer, dec.SteerArg = steer, arg
+				return dec
 			}
 			// Balanced: hold for a person instead. Deferred so the secret and high-risk BLOCKs below still win.
 			contentStepup = true
@@ -860,7 +868,9 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// A link copied from free text may not leave in any sink argument unless its host is allowlisted.
 	if isSink {
 		if k := freeLinkArg(r.Args, allow); k != "" {
-			return d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
+			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
+			dec.Steer, dec.SteerArg = "free_link", k
+			return dec
 		}
 	}
 	// Secret control at sinks. Compute hasSecret/host once; two mutually-exclusive
@@ -1108,7 +1118,7 @@ func newAuthorizeHandler(base authzDeps) http.HandlerFunc {
 		if out.retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(out.retryAfter))
 		}
-		writeJSON(w, out.status, out.dec)
+		writeJSON(w, out.status, newAuthorizeResponse(out.dec))
 	})
 }
 

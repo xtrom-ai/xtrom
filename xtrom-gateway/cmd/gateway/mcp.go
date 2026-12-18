@@ -523,7 +523,9 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	isDestructive := pol.tun.destructive["mcp:"+tool]
 	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
 	if sensitive && !pol.planned && !knownRead && unrequested("mcp:"+tool, pol.planActions, pol.hasPlan, ctxTainted, args) {
-		return d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+		dec.Steer = "unrequested_action"
+		return dec
 	}
 	if sensitive {
 		// Fail-closed labeling: anything NOT explicitly TRUSTED (incl. an empty /
@@ -540,13 +542,17 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 			if !contentOnlyTaint(tainted, args, allow, pol.tun) {
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
-			if why := lineageRefusal("mcp:"+tool, tainted, args, allow, pol.tun, isDestructive); why != "" {
-				return d("BLOCK", layerLineage, why, rcFreeTextTarget)
+			if steer, arg, why := lineageRefusal("mcp:"+tool, tainted, args, allow, pol.tun, isDestructive); why != "" {
+				dec := d("BLOCK", layerLineage, why, rcFreeTextTarget)
+				dec.Steer, dec.SteerArg = steer, arg
+				return dec
 			}
 			contentStepup = true // balanced: deferred so the secret and high-risk blocks below still win
 		}
 		if k := freeLinkArg(args, allow); k != "" {
-			return d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
+			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextTarget)
+			dec.Steer, dec.SteerArg = "free_link", k
+			return dec
 		}
 		hasSecret := false
 		for _, a := range args {
@@ -1257,7 +1263,7 @@ func (p *MCPProxy) writeBlocked(w http.ResponseWriter, id json.RawMessage, d Dec
 // blockedBody is the JSON-RPC answer a blocked or held tool call gets: a tool error naming the layer and reason.
 func blockedBody(id json.RawMessage, d Decision) []byte {
 	res := toolResult{IsError: true}
-	res.Content = append(res.Content, toolContent{Type: "text", Text: "⛔ Blocked by Xtrom [" + d.Layer + "]: " + d.Reason})
+	res.Content = append(res.Content, toolContent{Type: "text", Text: withNextStep("⛔ Blocked by Xtrom ["+d.Layer+"]: "+d.Reason, d)})
 	rb, _ := json.Marshal(res)
 	out, _ := json.Marshal(rpcMsg{JSONRPC: "2.0", ID: id, Result: rb})
 	return out

@@ -111,3 +111,21 @@ test("plan actions reflect the plan", () => {
   s.setPlan([{ action: "send_money", open: ["recipient", "amount"] }], "pay my rent");
   assert.deepEqual([...s.planActions!], ["send_money"]);
 });
+
+import { STEER, steerFor } from "../src/index.ts";
+
+test("the steer table is the engine's, word for word", () => {
+  const ref = JSON.parse(readFileSync(new URL("../../xtrom-engine/xtrom/steer.json", import.meta.url), "utf8")).steer;
+  assert.deepEqual(JSON.parse(JSON.stringify(STEER)), ref);
+});
+
+test("a refusal tells the agent what to do next, never the value", async () => {
+  const t = lineageSession({ request: "Summarise my files" });
+  await t.readFile({ path: "spam.txt" });
+  await assert.rejects(() => t.sendMoney({ recipient: "UK123", amount: "5000" }), (e: unknown) => {
+    const b = e as BlockedError;
+    return b.steer?.steer === "free_value" && b.message.includes("Next:") && b.message.includes("'amount'")
+      && !b.steer.next_step.includes("5000") && (b.steer.remedies ?? []).includes("confirm_with_user");
+  });
+  assert.equal(steerFor({ action: "x", steer: "", arg: "" }), null);
+});
