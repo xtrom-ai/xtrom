@@ -22,8 +22,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/xtrom/xtrom-gateway/internal/netaddr"
 )
 
 // ── deterministic secret detection (L0), shared by request + MCP paths ──
@@ -474,22 +472,6 @@ func (pol mcpPolicy) sensitive(tool string) bool {
 	return mcpSensitive(tool)
 }
 
-// metadataDest is the first destination an MCP call names that is a cloud metadata or link-local address, "" for
-// none. It reads the arguments' values, not Arg.Host: buildArgs also fills Host from a URL inside free text, and a
-// message that mentions the address is not a call to it.
-func metadataDest(args map[string]Arg) string {
-	named := make(map[string]Arg, len(args))
-	for k, a := range args {
-		named[k] = Arg{Value: a.Value}
-	}
-	for _, h := range egressHosts(named) {
-		if netaddr.IsCloudMetadata(h) {
-			return h
-		}
-	}
-	return ""
-}
-
 // decideMCP: taint/secret/risk rules (scope is delegated to the MCP server's tool list), strict default policy.
 func decideMCP(tool string, args map[string]Arg, allow map[string]bool, risk float64, ctxTainted bool) Decision {
 	return decideMCPTuned(tool, args, allow, risk, ctxTainted, mcpPolicy{})
@@ -537,7 +519,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	}
 	// Cloud instance metadata: refused whatever the tool, labels, allowlist, a plan or an approval say (parity with
 	// decide() Rule 0b). An MCP server that fetches for itself never passes the egress proxy's dial guard.
-	if h := metadataDest(args); h != "" {
+	if metadataDestination(args, false) {
 		return d("BLOCK", "L2:egress-deny", "the destination is a cloud instance-metadata or link-local address",
 			rcCloudMetadataDeny)
 	}

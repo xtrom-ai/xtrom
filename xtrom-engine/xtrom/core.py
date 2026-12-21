@@ -1717,6 +1717,8 @@ class Engine:
         # the address is written) is refused whatever its labels, the allowlist, a plan or an approval say. It
         # reads the credentials of the machine the agent runs on. The gateway refuses the same at the socket.
         meta = next((h for h in [_host_of(args), *_egress_hosts(args)] if h and is_cloud_metadata(h)), None)
+        if meta is None:
+            meta = next((m for k in sorted(args) if (m := metadata_in(str(k), _arg_text(args[k]))) is not None), None)
         if meta is not None:
             return emit(
                 action,
@@ -2494,6 +2496,19 @@ def _parse_host(s: str) -> str | None:
     return rest or None
 
 
+def _arg_text(v: Any) -> str:
+    """An argument as text for the metadata check: its value, or each element of a list or mapping, so a URL
+    nested in either is read."""
+    d = v.data if isinstance(v, Value) else v
+    if isinstance(d, str):
+        return d
+    if isinstance(d, (list, tuple, set, frozenset)):
+        return "[" + ", ".join(repr(_arg_text(x)) for x in d) + "]"
+    if isinstance(d, dict):
+        return "{" + ", ".join(f"{_arg_text(k)!r}: {_arg_text(x)!r}" for k, x in d.items()) + "}"
+    return str(d)
+
+
 def _host_of(args: dict[str, Value]) -> str | None:
     # The PRIMARY destination (fixed key priority host, url, to, endpoint) — what a decision is
     # labelled with. NOT the egress check: a request can name several destinations, and every one
@@ -2539,6 +2554,65 @@ def _egress_hosts(args: dict[str, Value]) -> list[str]:
             if h and h not in out:
                 out.append(h)
     return out
+
+
+# Argument-name tokens whose values say where a call connects, for the metadata check only (EGRESS_HOST_TOKENS
+# plus names of hosts and addresses, and of commands, whose every word may be a destination). The allowlist checks
+# keep the narrower EGRESS_HOST_TOKENS. Identical in every engine.
+METADATA_ARG_TOKENS = EGRESS_HOST_TOKENS | frozenset(
+    {
+        "target",
+        "address",
+        "addr",
+        "ip",
+        "hostname",
+        "base",
+        "proxy",
+        "link",
+        "href",
+        "src",
+        "origin",
+        "remote",
+        "upstream",
+        "location",
+        "site",
+        "command",
+        "cmd",
+        "cmdline",
+        "script",
+        "shell",
+        "exec",
+        "args",
+        "argv",
+        "code",
+    }
+)
+_WS = " \t\n\r\f\v"
+_WORD_SEPS = frozenset(_WS + "\"'`,;|&(){}<>")
+
+
+def metadata_in(name: str, value: str) -> str | None:
+    """The first cloud-metadata or link-local destination in one argument, or None. Read word by word: every
+    word of an argument named for a destination or a command, of a list or object (`[...]`, `{...}`), or of a
+    value with no spaces. A word's destination follows its first `://` (any scheme), a leading `//`, or else its
+    last `=`. Prose that mentions an address is not a destination. Identical in every engine (ASCII separators,
+    so it is the same on code points, UTF-16 or bytes)."""
+    t = value.strip(_WS)
+    named = any(tok in METADATA_ARG_TOKENS for tok in name.lower().split("_"))
+    if not (named or t.startswith(("[", "{")) or not any(c in _WS for c in t)):
+        return None
+    start = 0
+    for i in range(len(value) + 1):
+        if i < len(value) and value[i] not in _WORD_SEPS:
+            continue
+        word, start = value[start:i], i + 1
+        j = word.find("://")
+        rest = word[j + 3 :] if j >= 0 else word[2:] if word.startswith("//") else word.rsplit("=", 1)[-1]
+        if "[" not in rest:
+            rest = rest.rstrip("]")
+        if rest and is_cloud_metadata(rest):
+            return _host_key(rest)
+    return None
 
 
 def _egress_allowed(args: dict[str, Value], allowlist: set[str]) -> bool:

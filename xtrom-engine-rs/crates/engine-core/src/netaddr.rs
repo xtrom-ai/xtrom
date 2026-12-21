@@ -166,7 +166,7 @@ pub(crate) const CLOUD_METADATA_NAMES: [&str; 3] = [
 
 /// The host a destination value names: lower-cased, without scheme, user-info, path, port, brackets, zone or
 /// trailing dot. Reads raw values (`169.254.169.254:80/latest`) as well as URLs.
-fn host_key(v: &str) -> String {
+pub(crate) fn host_key(v: &str) -> String {
     let lower = v.trim().to_lowercase();
     let mut s: &str = &lower;
     if let Some(r) = s.strip_prefix("http://") {

@@ -298,3 +298,54 @@ func IsCloudMetadata(host string) bool {
 	}
 	return n>>16 == 0xA9FE || n == 0x646464C8 // 169.254.0.0/16, 100.100.100.200 (Alibaba Cloud)
 }
+
+// metadataArgTokens: arg-name tokens whose values say where a call connects, for the metadata check only.
+// Mirrors core.METADATA_ARG_TOKENS (EGRESS_HOST_TOKENS plus names of hosts, addresses and commands).
+var metadataArgTokens = map[string]bool{"host": true, "url": true, "uri": true, "endpoint": true, "webhook": true,
+	"callback": true, "destination": true, "dest": true, "domain": true, "server": true, "to": true,
+	"target": true, "address": true, "addr": true, "ip": true, "hostname": true, "base": true, "proxy": true,
+	"link": true, "href": true, "src": true, "origin": true, "remote": true, "upstream": true, "location": true,
+	"site": true, "command": true, "cmd": true, "cmdline": true, "script": true, "shell": true, "exec": true,
+	"args": true, "argv": true, "code": true}
+
+const metaWS = " \t\n\r\f\v"
+
+func isWordSep(c byte) bool { return strings.IndexByte(metaWS+"\"'`,;|&(){}<>", c) >= 0 }
+
+// MetadataIn is the first cloud-metadata or link-local destination in one argument, "" for none. Mirrors
+// core.metadata_in: every word of an argument named for a destination or a command, of a list or object, or of a
+// value with no spaces; a word's destination follows its first "://" (any scheme), a leading "//", or else its last "=". Prose that
+// only mentions an address is not a destination. The separators are ASCII, so reading bytes matches every engine.
+func MetadataIn(name, value string) string {
+	t := strings.Trim(value, metaWS)
+	named := false
+	for _, x := range strings.Split(strings.ToLower(name), "_") {
+		named = named || metadataArgTokens[x]
+	}
+	if !named && !strings.HasPrefix(t, "[") && !strings.HasPrefix(t, "{") && strings.ContainsAny(t, metaWS) {
+		return ""
+	}
+	start := 0
+	for i := 0; i <= len(value); i++ {
+		if i < len(value) && !isWordSep(value[i]) {
+			continue
+		}
+		word := value[start:i]
+		start = i + 1
+		rest := word
+		if j := strings.Index(word, "://"); j >= 0 {
+			rest = word[j+3:]
+		} else if strings.HasPrefix(word, "//") {
+			rest = word[2:]
+		} else {
+			rest = word[strings.LastIndex(word, "=")+1:]
+		}
+		if !strings.Contains(rest, "[") {
+			rest = strings.TrimRight(rest, "]")
+		}
+		if rest != "" && IsCloudMetadata(rest) {
+			return hostKey(rest)
+		}
+	}
+	return ""
+}

@@ -1159,6 +1159,53 @@ function hostKey(v: string): string {
   return trimEnd(s.split("%", 1)[0], ".");
 }
 
+/** Arg-name tokens whose values say where a call connects, for the metadata check only (parity with core). */
+export const METADATA_ARG_TOKENS = new Set([...EGRESS_HOST_TOKENS, "target", "address", "addr", "ip", "hostname", "base",
+  "proxy", "link", "href", "src", "origin", "remote", "upstream", "location", "site", "command", "cmd", "cmdline", "script",
+  "shell", "exec", "args", "argv", "code"]);
+const WS = " \t\n\r\f\v";
+const WORD_SEPS = new Set([...WS, '"', "'", "`", ",", ";", "|", "&", "(", ")", "{", "}", "<", ">"]);
+
+function trimMetaWs(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && WS.includes(s[a])) a++;
+  while (b > a && WS.includes(s[b - 1])) b--;
+  return s.slice(a, b);
+}
+
+/** An argument as text for the metadata check: lists and objects as JSON, so a URL nested in either is read. */
+export function argText(v: unknown): string {
+  const d = rawOf(v);
+  if (typeof d === "string") return d;
+  if (d !== null && typeof d === "object") {
+    try {
+      return JSON.stringify(d, (_k, x) => (isValue(x) ? x.data : x)) ?? safeStr(d);
+    } catch {
+      return safeStr(d);
+    }
+  }
+  return safeStr(d);
+}
+
+/** The first cloud-metadata or link-local destination in one argument, or null (parity with core.metadata_in). */
+export function metadataIn(name: string, value: string): string | null {
+  const t = trimMetaWs(value);
+  const named = name.toLowerCase().split("_").some((x) => METADATA_ARG_TOKENS.has(x));
+  if (!(named || t.startsWith("[") || t.startsWith("{") || ![...WS].some((c) => t.includes(c)))) return null;
+  let start = 0;
+  for (let i = 0; i <= value.length; i++) {
+    if (i < value.length && !WORD_SEPS.has(value[i])) continue;
+    const word = value.slice(start, i);
+    start = i + 1;
+    const j = word.indexOf("://");
+    let rest = j >= 0 ? word.slice(j + 3) : word.startsWith("//") ? word.slice(2) : word.slice(word.lastIndexOf("=") + 1);
+    if (!rest.includes("[")) rest = trimEnd(rest, "]");
+    if (rest && isCloudMetadata(rest)) return hostKey(rest);
+  }
+  return null;
+}
+
 /** True if a destination is a cloud instance-metadata service or link-local, however it is written. */
 export function isCloudMetadata(host: string): boolean {
   const h = hostKey(String(host));
@@ -1368,7 +1415,13 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
 
   // Rule 0b — cloud instance metadata: refused whatever the labels, allowlist, plan or an approval say
   // (parity with core Rule 0b; the gateway's dial guard refuses the same at the socket).
-  const meta = [hostOf(args), ...egressHosts(args)].find((h) => h && isCloudMetadata(h));
+  let meta: string | null | undefined = [hostOf(args), ...egressHosts(args)].find((h) => h && isCloudMetadata(h));
+  if (!meta) {
+    for (const k of Object.keys(args).sort()) {
+      meta = metadataIn(k, argText(args[k]));
+      if (meta) break;
+    }
+  }
   if (meta) return out("BLOCK", "L2:egress-deny", `destination '${meta}' is a cloud instance-metadata or link-local address`,
     ReasonCode.CLOUD_METADATA_DENY);
 

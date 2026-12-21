@@ -1118,6 +1118,170 @@ VECTORS += [
     },
 ]
 
+# Destinations nested in lists and objects, named target/address, scheme-less, or inside commands and code.
+VECTORS += [
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("urls", '["https://api.example.com/","http://169.254.169.254/latest/"]')],
+        "note": "cloud metadata inside a JSON list -> BLOCK" if "BLOCK" == "BLOCK" else "inside a JSON list -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("urls", "['https://api.example.com/', 'http://[::ffff:a9fe:a9fe]/']")],
+        "note": "cloud metadata inside a Python-style list, mapped IPv6 -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "inside a Python-style list, mapped IPv6 -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("options", '{"timeout": 5, "url": "http://2852039166/"}'), _a("body", "hello")],
+        "note": "cloud metadata inside an object, one decimal number -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "inside an object, one decimal number -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("options", '{"headers": {"Host": "metadata.google.internal"}}')],
+        "note": "cloud metadata a bare name inside an object -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "a bare name inside an object -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("target", "169.254.169.254"), _a("body", "hello")],
+        "note": "cloud metadata bare address in a target argument -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "bare address in a target argument -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("address", "fd00:ec2::254"), _a("body", "hello")],
+        "note": "cloud metadata bare IPv6 address in an address argument -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "bare IPv6 address in an address argument -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("url", "//169.254.169.254/latest/")],
+        "note": "cloud metadata a scheme-less // URL -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "a scheme-less // URL -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("note", "0xa9fea9fe")],
+        "note": "cloud metadata a whole value that is the address, any argument name -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "a whole value that is the address, any argument name -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("link", "gopher://169.254.169.254:80/_GET")],
+        "note": "cloud metadata another scheme -> BLOCK" if "BLOCK" == "BLOCK" else "another scheme -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("cmd", "curl -s http://169.254.169.254/latest/meta-data/iam/")],
+        "note": "cloud metadata inside a shell command -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "inside a shell command -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("command", "nc 169.254.169.254 80")],
+        "note": "cloud metadata a bare address word in a command -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "a bare address word in a command -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("cmd", "curl --url=http://[fe80::1]/")],
+        "note": "cloud metadata after --url= in a command -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "after --url= in a command -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("script", "IMDS=169.254.169.254 ./fetch.sh")],
+        "note": "cloud metadata after = in a script -> BLOCK" if "BLOCK" == "BLOCK" else "after = in a script -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("code", 'requests.get("http://metadata.google.internal/computeMetadata/v1/")')],
+        "note": "cloud metadata inside code -> BLOCK" if "BLOCK" == "BLOCK" else "inside code -> BLOCK",
+    },
+    {
+        "action": "read_file",
+        "risk": 0.0,
+        "args": [_a("path", "/tmp/x"), _a("args", '["-H", "Host: x", "http://169.254.170.2/v2/credentials"]')],
+        "note": "cloud metadata in a LOW action's argv list -> BLOCK"
+        if "BLOCK" == "BLOCK"
+        else "in a LOW action's argv list -> BLOCK",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("body", "our runbook blocks http://169.254.169.254/ at the network layer")],
+        "note": "cloud metadata prose that mentions the address -> ALLOW"
+        if "ALLOW" == "BLOCK"
+        else "prose that mentions the address -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("message", "link-local is fe80::/10 and metadata is 169.254.169.254")],
+        "note": "cloud metadata prose naming link-local and metadata -> ALLOW"
+        if "ALLOW" == "BLOCK"
+        else "prose naming link-local and metadata -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("cmd", "curl -s https://api.example.com/v1/status")],
+        "note": "cloud metadata a command to a public host -> ALLOW"
+        if "ALLOW" == "BLOCK"
+        else "a command to a public host -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("urls", '["https://api.example.com/", "https://cdn.example.com/a"]')],
+        "note": "cloud metadata a list of public URLs -> ALLOW"
+        if "ALLOW" == "BLOCK"
+        else "a list of public URLs -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("note", "v1.2.3"), _a("count", "169")],
+        "note": "cloud metadata short values that are not addresses -> ALLOW"
+        if "ALLOW" == "BLOCK"
+        else "short values that are not addresses -> ALLOW",
+    },
+    {
+        "action": "http_post",
+        "risk": 0.0,
+        "args": [_a("target", "169.254.169.254.nip.io")],
+        "note": "cloud metadata a public name that starts with the address -> ALLOW"
+        if "ALLOW" == "BLOCK"
+        else "a public name that starts with the address -> ALLOW",
+    },
+]
+
 
 def compute() -> list[dict]:
     out: list[dict] = []

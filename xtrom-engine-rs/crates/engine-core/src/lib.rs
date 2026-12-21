@@ -489,6 +489,11 @@ impl<'p> Engine<'p> {
             .into_iter()
             .chain(egress_hosts(args))
             .find(|h| !h.is_empty() && is_cloud_metadata(h))
+            .or_else(|| {
+                let mut sorted: Vec<&(&str, &Value<'_>)> = args.iter().collect();
+                sorted.sort_by(|a, b| a.0.cmp(b.0));
+                sorted.into_iter().find_map(|(k, v)| metadata_in(k, v.data))
+            })
         {
             return Decision {
                 verdict: Verdict::Block,
@@ -1515,6 +1520,54 @@ fn egress_hosts(args: &[(&str, &Value<'_>)]) -> Vec<String> {
     out
 }
 
+/// Arg-name tokens whose values say where a call connects, for the metadata check only. Mirrors
+/// `core.METADATA_ARG_TOKENS` (`EGRESS_HOST_TOKENS` plus these).
+const METADATA_EXTRA_TOKENS: [&str; 24] = [
+    "target", "address", "addr", "ip", "hostname", "base", "proxy", "link", "href", "src",
+    "origin", "remote", "upstream", "location", "site", "command", "cmd", "cmdline", "script",
+    "shell", "exec", "args", "argv", "code",
+];
+const META_WS: [char; 6] = [' ', '\t', '\n', '\r', '\x0c', '\x0b'];
+
+fn is_word_sep(c: char) -> bool {
+    META_WS.contains(&c) || "\"'`,;|&(){}<>".contains(c)
+}
+
+/// The first cloud-metadata or link-local destination in one argument, or `None`. Mirrors
+/// `core.metadata_in`: every word of an argument named for a destination or a command, of a list or
+/// object, or of a value with no spaces; a word's destination follows its first `://`, a leading `//`,
+/// or else its last `=`.
+#[must_use]
+pub fn metadata_in(name: &str, value: &str) -> Option<String> {
+    let t = value.trim_matches(|c| META_WS.contains(&c));
+    let lower = name.to_lowercase();
+    let named = lower
+        .split('_')
+        .any(|x| EGRESS_HOST_TOKENS.contains(&x) || METADATA_EXTRA_TOKENS.contains(&x));
+    if !(named
+        || t.starts_with('[')
+        || t.starts_with('{')
+        || !t.chars().any(|c| META_WS.contains(&c)))
+    {
+        return None;
+    }
+    for word in value.split(is_word_sep) {
+        let mut rest = match word.find("://") {
+            Some(j) => &word[j + 3..],
+            None => word
+                .strip_prefix("//")
+                .unwrap_or_else(|| word.rsplit('=').next().unwrap_or(word)),
+        };
+        if !rest.contains('[') {
+            rest = rest.trim_end_matches(']');
+        }
+        if !rest.is_empty() && is_cloud_metadata(rest) {
+            return Some(netaddr::host_key(rest));
+        }
+    }
+    None
+}
+
 /// The primary destination is allowlisted AND so is every other destination — closes the decoy-host
 /// evasion (an allowlisted `url` covering an attacker `webhook`). Mirrors `core._egress_allowed`.
 fn egress_allowed(args: &[(&str, &Value<'_>)], allowlist: &[String]) -> bool {
@@ -1800,6 +1853,28 @@ mod tests {
 
     // GHSA-m6mv-vw65-x5h7: a money action whose amount can't be read, or has none, asks a person. It used to be
     // allowed ("rule4_malformed_amount_ignored"), so "1,000,000" skipped the transfer hold.
+    #[test]
+    fn metadata_in_reads_lists_commands_and_bare_addresses_not_prose() {
+        assert!(metadata_in(
+            "urls",
+            r#"["https://a.example/","http://169.254.169.254/"]"#
+        )
+        .is_some());
+        assert!(metadata_in("cmd", "curl -s http://[fd00:ec2::254]/latest").is_some());
+        assert!(metadata_in("target", "169.254.169.254").is_some());
+        assert!(metadata_in("script", "IMDS=169.254.169.254 ./run").is_some());
+        assert!(metadata_in(
+            "body",
+            "our runbook blocks http://169.254.169.254/ at the network"
+        )
+        .is_none());
+        assert!(metadata_in(
+            "url",
+            "https://api.example.com/?next=http://169.254.169.254/"
+        )
+        .is_none());
+    }
+
     #[test]
     fn rule4_malformed_amount_held() {
         let p = policy();

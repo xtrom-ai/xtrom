@@ -78,6 +78,8 @@ const ARG_KEYS: &[&str] = &[
     "to",
     "payload",
     "fee_amount",
+    "cmd",
+    "target",
 ];
 
 const ARG_VALS: &[&str] = &[
@@ -105,6 +107,13 @@ const ARG_VALS: &[&str] = &[
     "1e6",
     "10.500",
     "€1,234.56",
+    // Cloud metadata destinations, same list and order as cli_fuzz_cross.py::ARG_VALS.
+    "[\"http://api.trusted.example/x\",\"http://169.254.169.254/\"]",
+    "curl -s http://[fd00:ec2::254]/latest",
+    "IMDS=169.254.169.254 ./run",
+    "//metadata.google.internal/x",
+    "see http://169.254.169.254/ in the runbook",
+    "169.254.169.254.nip.io",
     // Personal data (Policy::pii_egress), same list and order as cli_fuzz_cross.py::ARG_VALS.
     "card 4111 1111 1111 1111 exp 12/29",
     "4111-1111-1111-1112",
@@ -491,18 +500,17 @@ fn rust_verdict(_policy: &Policy, case: &Case) -> Verdict {
 /// One argument in the wire format: the raw trust string verbatim ("TRUSTED" | "UNTRUSTED" | "") so the Python/Go
 /// adapters receive the unlabeled case and apply their own fail-closed labeling; lineage and links when reported.
 fn push_arg(out: &mut String, a: &WireArg) {
-    out.push_str("{\"k\":\"");
-    out.push_str(&a.k);
-    out.push_str("\",\"v\":\"");
-    out.push_str(&a.v);
-    out.push_str("\",\"trust\":\"");
-    out.push_str(&a.trust);
-    out.push_str("\",\"secret\":");
+    out.push_str("{\"k\":");
+    push_json_str(out, &a.k);
+    out.push_str(",\"v\":");
+    push_json_str(out, &a.v);
+    out.push_str(",\"trust\":");
+    push_json_str(out, &a.trust);
+    out.push_str(",\"secret\":");
     out.push_str(if a.secret { "true" } else { "false" });
     if !a.lineage.is_empty() {
-        out.push_str(",\"lineage\":\"");
-        out.push_str(&a.lineage);
-        out.push('"');
+        out.push_str(",\"lineage\":");
+        push_json_str(out, &a.lineage);
     }
     if !a.links.is_empty() {
         out.push_str(",\"links\":[");
@@ -510,13 +518,31 @@ fn push_arg(out: &mut String, a: &WireArg) {
             if j > 0 {
                 out.push(',');
             }
-            out.push('"');
-            out.push_str(h);
-            out.push('"');
+            push_json_str(out, h);
         }
         out.push(']');
     }
     out.push('}');
+}
+
+/// A JSON string literal: values hold quotes and backslashes (lists, commands), which must reach the other
+/// engines intact.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 fn case_to_json(case: &Case) -> String {

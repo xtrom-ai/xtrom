@@ -1,7 +1,7 @@
 """Unit tests for the deterministic enforcement guarantee."""
 
 from xtrom import Engine, Policy, Verdict, looks_like_secret
-from xtrom.core import SINK_ACTIONS, Label, PlanStep, ReasonCode, Sensitivity, Trust
+from xtrom.core import SINK_ACTIONS, Label, PlanStep, ReasonCode, Sensitivity, Trust, Value
 
 
 def _eng():
@@ -1078,3 +1078,23 @@ def test_git_push_is_classed_egress_for_reporting_without_changing_decisions():
     assert sink_class("git_push") == "egress"
     assert "git_push" not in EGRESS_ACTIONS and "git_push" not in SINK_ACTIONS
     assert sink_class("write_file") == "write" and sink_class("git_commit") == "write"
+
+
+def test_cloud_metadata_destinations_wherever_the_call_names_them():
+    from xtrom.core import metadata_in
+
+    e = Engine(policy=Policy(capabilities={"fetch"}, allowlist_hosts={"169.254.169.254"}), identity="t")
+    trusted = lambda d: Value(d, Label(Trust.TRUSTED, False, "test"))  # noqa: E731
+    for args in (
+        {"urls": trusted(["https://api.example.com/", "http://169.254.169.254/"])},
+        {"options": trusted({"retries": 2, "request": {"url": "http://2852039166/"}})},
+        {"target": trusted("169.254.169.254")},
+        {"cmd": trusted("curl -s http://[fd00:ec2::254]/latest")},
+        {"url": trusted("//metadata.google.internal/computeMetadata/v1/")},
+    ):
+        d = e.authorize("fetch", args)
+        assert (d.verdict, d.reason_code) == (Verdict.BLOCK, ReasonCode.CLOUD_METADATA_DENY), args
+    # Prose that mentions an address is not a call to it; a URL carrying it as a query value goes elsewhere.
+    assert metadata_in("body", "our runbook blocks http://169.254.169.254/ at the network") is None
+    assert metadata_in("url", "https://api.example.com/?next=http://169.254.169.254/") is None
+    assert metadata_in("message", "link-local is fe80::/10") is None
