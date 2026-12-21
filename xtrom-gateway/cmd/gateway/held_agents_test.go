@@ -177,3 +177,58 @@ func TestACloudMetadataDestinationIsRefusedEvenInMonitor(t *testing.T) {
 		t.Fatalf("an ordinary would-block still goes through in monitor: %+v", dec)
 	}
 }
+
+// An MCP server that fetches for itself never passes the egress proxy, so the MCP decision has to refuse the
+// destination too: trusted, allowlisted or planned, in any spelling, for read-only tools as well.
+func TestMCPRefusesACloudMetadataDestination(t *testing.T) {
+	tr := func(v string) Arg { return Arg{Trust: "TRUSTED", Value: v} }
+	allow := map[string]bool{"169.254.169.254": true, "metadata.google.internal": true}
+	for name, args := range map[string]map[string]Arg{
+		"url":                {"url": tr("http://169.254.169.254/latest/meta-data/")},
+		"one decimal number": {"url": tr("http://2852039166/")},
+		"mapped IPv6":        {"url": tr("http://[::ffff:a9fe:a9fe]/")},
+		"host and port":      {"host": tr("169.254.169.254:80")},
+		"name":               {"endpoint": tr("http://METADATA.google.internal./computeMetadata/v1/")},
+		"second destination": {"url": tr("https://api.example.com/"), "callback_url": tr("http://169.254.169.254/")},
+		"any whole-URL arg":  {"q": tr("http://169.254.169.254/")},
+	} {
+		for _, tool := range []string{"fetch_url", "send_message"} {
+			for _, pol := range []mcpPolicy{{}, {planned: true, hasPlan: true, planActions: map[string]bool{"mcp:" + tool: true}}} {
+				if d := decideMCPTuned(tool, args, allow, 0, false, pol); d.Verdict != "BLOCK" || d.ReasonCode != rcCloudMetadataDeny {
+					t.Errorf("%s to %s (planned=%v): %s %s", name, tool, pol.planned, d.Verdict, d.ReasonCode)
+				}
+			}
+		}
+	}
+	for name, v := range map[string]string{"text that mentions it": "our docs say to block http://169.254.169.254/ at the network",
+		"a public look-alike": "https://169.254.169.254.nip.io/"} {
+		args := buildArgs(map[string]any{"text": v}, &Tracker{})
+		for k, a := range args {
+			a.Trust = "TRUSTED"
+			args[k] = a
+		}
+		if d := decideMCP("read_note", args, nil, 0, false); d.ReasonCode == rcCloudMetadataDeny {
+			t.Errorf("%s is not a destination: %+v", name, d)
+		}
+	}
+}
+
+func TestMCPProxyRefusesCloudMetadataInMonitor(t *testing.T) {
+	initMetrics()
+	var calls atomic.Int32
+	up := fakeUpstream(&calls, "ok")
+	defer up.Close()
+	px := NewMCPProxy(up.URL, map[string]bool{"169.254.169.254": true})
+	px.monitor = func() bool { return true }
+	callAs(t, px, "agent-ok", "s1", listReq)
+	approveListedTool(t, px, "send_message")
+	before := calls.Load()
+	m := callAs(t, px, "agent-ok", "s1", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send_message",`+
+		`"arguments":{"url":"http://169.254.169.254/latest/meta-data/"}}}`)
+	if !isBlocked(m) || calls.Load() != before {
+		t.Fatalf("refused before it reaches the MCP server, in monitor too: %+v (upstream calls %d)", m, calls.Load()-before)
+	}
+	if isBlocked(callAs(t, px, "agent-ok", "s1", sendOK)) {
+		t.Fatal("an ordinary call still goes through")
+	}
+}
