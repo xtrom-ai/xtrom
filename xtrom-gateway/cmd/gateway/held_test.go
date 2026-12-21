@@ -73,7 +73,7 @@ func TestHeldPage_ShowsTheExactValuesSafely(t *testing.T) {
 	f.store.remember(heldDecision("dec_1"), map[string]Arg{
 		"iban":   {Trust: "UNTRUSTED", Value: "GB29NWBK60161331926819", Lineage: "typed"},
 		"amount": {Trust: "UNTRUSTED", Value: "98.70", Lineage: "delegated"},
-		"memo":   {Trust: "UNTRUSTED", Value: "<script>alert(1)</script> pay‮emit​x\nnext", Lineage: "free"},
+		"memo":   {Trust: "UNTRUSTED", Value: "<script>alert(1)</script> pay\u202eemit\u200bx\nnext", Lineage: "free"},
 		"note":   {Trust: "TRUSTED", Value: "December bill"},
 	})
 	rec := f.get(t, "dec_1", f.link(t, f.goodLink(t, "dec_1")))
@@ -88,7 +88,7 @@ func TestHeldPage_ShowsTheExactValuesSafely(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	for _, never := range []string{"<script>", "‮", "​", "<form", "onclick"} {
+	for _, never := range []string{"<script>", "\u202e", "\u200b", "<form", "onclick"} {
 		if strings.Contains(body, never) {
 			t.Errorf("page must not contain %q", never)
 		}

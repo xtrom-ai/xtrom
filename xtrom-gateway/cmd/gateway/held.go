@@ -303,7 +303,7 @@ var heldCSSHash = func() string {
 
 var heldPage = template.Must(template.New("held").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<title>{{.Title}} · Xtrom</title><style>{{.CSS}}</style></head><body>
+<title>{{.Title}} · Xtrom</title><style>` + heldCSS + `</style></head><body>
 <h1>{{.Title}}</h1><p class="sub">{{.Sub}}</p>
 {{if .Call}}
 <p>Xtrom is holding <strong>{{.Call.Action}}</strong> for agent <strong>{{.Call.Agent}}</strong>: {{.Reason}}</p>
@@ -329,7 +329,7 @@ func renderHeld(w http.ResponseWriter, status int, title, sub string, h *heldCal
 	w.Header().Set("x-frame-options", "DENY")
 	w.Header().Set("content-security-policy",
 		"default-src 'none'; style-src '"+heldCSSHash+"'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	data := map[string]any{"Title": title, "Sub": sub, "CSS": template.CSS(heldCSS)}
+	data := map[string]any{"Title": title, "Sub": sub} // the stylesheet is a constant in the template source
 	if h != nil {
 		var args []heldViewArg
 		for _, a := range h.Args {
