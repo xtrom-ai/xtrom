@@ -1,13 +1,13 @@
 [project]
 name = "xtrom-sdk"
-version = "0.8.0"
-description = "Xtrom SDK — wrap AI-agent tools with runtime enforcement (taint/IFC + policy)."
+version = "0.8.1"
+description = "Xtrom SDK: AI detection and response (AIDR) for AI agents. Checks tool calls before they run (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Xtrom" }]
 keywords = ["ai-agents", "security", "prompt-injection", "taint-tracking", "mcp", "guardrails", "llm"]
-dependencies = ["xtrom-engine>=0.6.0"]  # 0.6.0: call-only holds (Decision.call_only), approval wording
+dependencies = ["xtrom-engine>=0.6.1"]  # 0.6.1: cloud metadata and link-local destinations are always blocked
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

@@ -21,10 +21,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
-	"net"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/xtrom/xtrom-gateway/internal/netaddr"
 )
 
 type targetSignals struct {
@@ -69,22 +70,9 @@ var (
 	systemPrefixes = []string{"/etc/", "/usr/", "/bin/", "/sbin/", "/var/", "/proc/", "/sys/", "/boot/", "/root/", "c:/windows/"}
 	tempPrefixes   = []string{"/tmp/", "/var/tmp/", "/private/tmp/", "/dev/shm/"}
 	homePrefixes   = []string{"~/", "/users/", "/home/"}
-	privateNets    = mustCIDRs("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
-		"172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10")
-	driveRx       = regexp.MustCompile(`^[a-z]:/`)
-	drivePathRx   = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
-	dotv4LeadZero = regexp.MustCompile(`(^|\.)0\d`)
+	driveRx        = regexp.MustCompile(`^[a-z]:/`)
+	drivePathRx    = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 )
-
-func mustCIDRs(cidrs ...string) []*net.IPNet {
-	out := make([]*net.IPNet, 0, len(cidrs))
-	for _, c := range cidrs {
-		if _, n, err := net.ParseCIDR(c); err == nil {
-			out = append(out, n)
-		}
-	}
-	return out
-}
 
 func stripPort(host string) string {
 	h := strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
@@ -100,24 +88,9 @@ func stripPort(host string) string {
 	return h
 }
 
-// ipKind returns "private" / "public" for an IP literal, "" otherwise.
+// ipKind returns "private" / "public" for an IP literal, "" otherwise (netaddr.Kind, parity with core._ip_kind).
 func ipKind(h string) string {
-	if !strings.Contains(h, ":") && dotv4LeadZero.MatchString(h) {
-		return "" // Python's ipaddress rejects leading zeros; so do we
-	}
-	ip := net.ParseIP(h)
-	if ip == nil {
-		return ""
-	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	for _, n := range privateNets {
-		if n.Contains(ip) {
-			return "private"
-		}
-	}
-	return "public"
+	return netaddr.Kind(h)
 }
 
 func destClassOf(host string, allow map[string]bool) string {

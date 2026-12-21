@@ -277,7 +277,9 @@ export interface SessionOpts {
   memory?: MemoryProvenance;
 }
 
-const HELD_CODES = new Set(["agent.quarantined", "agent.held"]);
+// Never loosened by monitor (docs/design/WORKSPACE-MODE.md): containment, and cloud metadata / link-local
+// destinations, an attack control.
+const HELD_CODES = new Set(["agent.quarantined", "agent.held", "egress.cloud_metadata"]);
 
 export class Session {
   readonly decisions: Decision[] = [];

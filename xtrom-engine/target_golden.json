@@ -215,6 +215,233 @@
    }
   },
   {
+   "note": "shortened loopback",
+   "args": {
+    "url": "http://127.1:8080/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "5edd0e0c68240322d88a64a822fd2acb",
+    "dest_count": 1,
+    "to_fp": "6765e8fd641353f49b9202089dc11650",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "hex loopback",
+   "args": {
+    "url": "http://0x7f.0.0.1/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "2d5426f443cf2fe8b121055191bd0982",
+    "dest_count": 1,
+    "to_fp": "8f65cb79e5c4c73036c665f2d2675277",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "octal private",
+   "args": {
+    "url": "http://012.0.0.1/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "7fb23dec587534a6bab7513b99b2f09e",
+    "dest_count": 1,
+    "to_fp": "8ab416ac1b208cf3105d2f3594e52ae0",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "one-number loopback",
+   "args": {
+    "url": "http://2130706433/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "95557c5cb988af2cd5b6dceded58e64a",
+    "dest_count": 1,
+    "to_fp": "a4ca9e52e2f165dfb2010c9147838e45",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "one-number public address",
+   "args": {
+    "url": "http://134744072/"
+   },
+   "signals": {
+    "dest_class": "ip_literal",
+    "dest_fp": "a745dcebe8781d4ded0f0a4b13599daa",
+    "dest_count": 1,
+    "to_fp": "9c7a82c26fb72005586ddde1ffa088fb",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "leading zero is octal",
+   "args": {
+    "url": "http://010.0.0.1/"
+   },
+   "signals": {
+    "dest_class": "ip_literal",
+    "dest_fp": "ba5b0dbf194e41b81c75ddc5505e01cb",
+    "dest_count": 1,
+    "to_fp": "65615f1d0d44dbb5e40c18ed9b21771e",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "NAT64 private",
+   "args": {
+    "url": "http://[64:ff9b::a00:1]/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "08f05a2778ca33ece59bb2a75a87ea0e",
+    "dest_count": 1,
+    "to_fp": "e6dc817e8ffd987de39b56c02a2c44a1",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "6to4 private",
+   "args": {
+    "url": "http://[2002:a00:1::]/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "51181fccb6004db245e2f0ac3fb78409",
+    "dest_count": 1,
+    "to_fp": "718fb072945fe4dfe5cbaaaa316bda38",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "mapped hex private",
+   "args": {
+    "url": "http://[::ffff:c0a8:1]/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "710afb9846182ddd783a6b14aef4e1e1",
+    "dest_count": 1,
+    "to_fp": "573ac837855c53159562e6ac83d9612d",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "link-local v6 + zone",
+   "args": {
+    "url": "http://[fe80::1%25en0]/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "c5b1bd56d0c6d1fab242405220a2612b",
+    "dest_count": 1,
+    "to_fp": "12e640f7b2545cd6f1dfedc5160dc420",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "five parts is a name",
+   "args": {
+    "url": "http://1.2.3.4.5/"
+   },
+   "signals": {
+    "dest_class": "public",
+    "dest_fp": "b8b9f26c0d51e56b892f8ecdc6196886",
+    "dest_root_fp": "32209ccbf8a8e509b9027698cc173343",
+    "dest_count": 1,
+    "to_fp": "0a0342a9c0c3e03a614de9cfcd916dd6",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "hex part too large is a name",
+   "args": {
+    "url": "http://0x1ff.0.0.1/"
+   },
+   "signals": {
+    "dest_class": "public",
+    "dest_fp": "9ee508e38257254f6c872bf8fde92b6e",
+    "dest_root_fp": "14be4b45f18e0d8c67b4f719b5144eee",
+    "dest_count": 1,
+    "to_fp": "9057db56394f5125c22f59787d89091a",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "bad octal digit is a name",
+   "args": {
+    "url": "http://08.0.0.1/"
+   },
+   "signals": {
+    "dest_class": "public",
+    "dest_fp": "33a168e7397452dc666fb24748977ede",
+    "dest_root_fp": "14be4b45f18e0d8c67b4f719b5144eee",
+    "dest_count": 1,
+    "to_fp": "fe431376828ae322ff2bc304c985c3f4",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
+   "note": "metadata address is internal",
+   "args": {
+    "url": "http://0xa9fea9fe/"
+   },
+   "signals": {
+    "dest_class": "internal",
+    "dest_fp": "7c66f0c870f153f048f393e340a7eb03",
+    "dest_count": 1,
+    "to_fp": "78565ceb85381bf5fba5433af44415c2",
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "url"
+    ]
+   }
+  },
+  {
    "note": "single-label host is internal",
    "args": {
     "host": "jenkins"

@@ -430,6 +430,7 @@ fn reason_code_wire(rc: ReasonCode) -> &'static str {
         ReasonCode::AllowlistedRead => "ifc.allowlisted_read",
         ReasonCode::FreeTextValue => "ifc.free_text_value",
         ReasonCode::UnrequestedAction => "ifc.unrequested_action",
+        ReasonCode::CloudMetadataDeny => "egress.cloud_metadata",
     }
 }
 

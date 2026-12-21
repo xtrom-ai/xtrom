@@ -211,3 +211,29 @@ def test_an_unverifiable_answer_never_releases_a_hold():
         assert W.held_as(rep.workspace_mode()[0], "svc-a", NOW) == ""
     finally:
         rep.close()
+
+
+def test_a_cloud_metadata_destination_is_refused_even_in_monitor():
+    """Monitor is for policy rollout; a cloud metadata or link-local destination is an attack control, refused in
+    monitor too (docs/design/WORKSPACE-MODE.md). Other would-blocks still go through in monitor."""
+    from xtrom import Policy
+    from xtrom_sdk import BlockedError, Session
+
+    s = Session("svc-a", policy=Policy(capabilities={"http_post"}), mode="monitor", clock=lambda: NOW)
+
+    @s.guard()
+    def http_post(url, body):
+        return "sent"
+
+    try:
+        http_post("http://169.254.169.254/latest/meta-data/", "x")
+        raise AssertionError("a metadata destination must be refused in monitor")
+    except BlockedError as e:
+        assert e.decision.reason_code == "egress.cloud_metadata"
+
+    @s.guard()
+    def delete_repo(name):
+        return "deleted"
+
+    assert delete_repo("x") == "deleted"  # an ordinary would-block (out of scope) is observed, not refused
+    assert s.decisions[-1].verdict.name == "BLOCK"

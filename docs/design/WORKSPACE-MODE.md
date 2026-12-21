@@ -50,7 +50,8 @@ read, no new endpoint, no new polling).
 the decision entirely and stays a separate 24-hour emergency control).
 
 **What monitor never relaxes** (security review, 2026-11-12): fail-closed refusals (a stale policy), the
-gateway's cloud-metadata dial guard, and MCP tool integrity (a rug-pulled or poisoned tool stays
+gateway's cloud-metadata dial guard and the engine's refusal of cloud metadata and link-local destinations
+(`egress.cloud_metadata`), and MCP tool integrity (a rug-pulled or poisoned tool stays
 quarantined). Monitor is for policy rollout; those are attack controls, and only the kill switch relaxes
 tool integrity.
 

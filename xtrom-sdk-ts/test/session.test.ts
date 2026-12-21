@@ -267,3 +267,17 @@ test("the enrollment token never follows a redirect: postEvents asks for manual 
   assert.equal(init?.redirect, "manual");
   assert.equal(result, "pause");
 });
+
+test("monitor never loosens a cloud metadata destination; an ordinary would-block is observed", async () => {
+  const p = defaultPolicy();
+  p.capabilities = new Set(["http_post"]);
+  const s = new Session("svc", { policy: p, mode: "monitor" });
+  const post = s.guard("http_post", async () => "sent");
+  await assert.rejects(() => post({ url: "http://169.254.169.254/latest/meta-data/", body: "x" }), (e: unknown) => {
+    assert.ok(e instanceof BlockedError);
+    assert.equal(e.decision.reasonCode, "egress.cloud_metadata");
+    return true;
+  });
+  const del = s.guard("delete_repo", async () => "deleted");
+  assert.equal(await del({ name: "x" }), "deleted"); // out of scope: recorded as a would-block, not refused
+});

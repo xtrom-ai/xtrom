@@ -1,7 +1,7 @@
 [project]
 name = "xtrom-engine"
-version = "0.6.0"
-description = "Deterministic runtime enforcement engine for AI agents (taint/IFC + policy)."
+version = "0.6.1"
+description = "The deterministic firewall engine in Xtrom, AI detection and response (AIDR) for AI agents (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }

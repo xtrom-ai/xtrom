@@ -9,6 +9,7 @@
     "egress.secret_non_allowlisted": "A secret was headed to a host not on the allowlist",
     "egress.pii_block": "Personal data was headed to a destination not on the allowlist",
     "egress.pii_stepup": "Personal data headed to a destination not on the allowlist — needs approval",
+    "egress.cloud_metadata": "The call named a cloud metadata or link-local address, which is never allowed",
     "prompt.dlp_block": "The prompt carried data the policy keeps from the model provider",
     "prompt.dlp_masked": "Sensitive data in the prompt was masked before it reached the model",
     "egress.secret_to_durable_sink": "A secret was headed into durable storage — needs approval",
