@@ -39,9 +39,12 @@ url = eng.derive("https://attacker.io", [readme], "llm")  # taint propagates
 d = eng.authorize("http_post", {"url": url, "body": secret})  # → BLOCK (L3:taint/IFC)
 ```
 
-## What's here vs. the roadmap
-- **Now (v0.1):** taint/IFC engine, deterministic policy (L3/L4), secret detection (L0), immutable audit log, tests, demo.
-- **Next:** MCP gateway adapter, Python/TS SDK middleware (LangGraph/CrewAI/Bedrock), OPA/Rego policy bundles, ITDR (L5) + optional ML detectors (L1/L2). Hot path reimplemented in **Go** for the inline gateway.
+## What's here, and what's next door
+- **In this package:** the taint/IFC engine, deterministic policy (L3/L4), secret detection (L0), a tamper-evident local
+  audit log, tests and a demo.
+- **Shipped beside it:** the Python and TypeScript SDKs with framework adapters, the coding-agent hook, and the Go gateway
+  (MCP proxy, authorize API, egress proxy, and a guardrail for LiteLLM and Portkey). All of them apply the same rules.
+- **Not supported:** arbitrary OPA/Rego policies. Policy is a signed, declarative bundle.
 
 See `docs/reference/ARCHITECTURE.md` for how the engine, SDKs and gateway fit together.
 
