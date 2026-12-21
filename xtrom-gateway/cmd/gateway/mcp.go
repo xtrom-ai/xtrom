@@ -538,7 +538,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// Cloud instance metadata: refused whatever the tool, labels, allowlist, a plan or an approval say (parity with
 	// decide() Rule 0b). An MCP server that fetches for itself never passes the egress proxy's dial guard.
 	if h := metadataDest(args); h != "" {
-		return d("BLOCK", "L2:egress-deny", "destination '"+h+"' is a cloud instance-metadata or link-local address",
+		return d("BLOCK", "L2:egress-deny", "the destination is a cloud instance-metadata or link-local address",
 			rcCloudMetadataDeny)
 	}
 	sensitive := pol.sensitive(tool)

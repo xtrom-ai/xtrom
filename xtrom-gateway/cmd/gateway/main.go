@@ -835,7 +835,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// core Rule 0b; the egress proxy's dial guard refuses the same addresses at the socket).
 	for _, h := range append([]string{hostOf(r.Args)}, egressHosts(r.Args)...) {
 		if h != "" && netaddr.IsCloudMetadata(h) {
-			return d("BLOCK", "L2:egress-deny", "destination '"+h+"' is a cloud instance-metadata or link-local address",
+			return d("BLOCK", "L2:egress-deny", "the destination is a cloud instance-metadata or link-local address",
 				rcCloudMetadataDeny)
 		}
 	}
