@@ -19,7 +19,6 @@ The market moved the other way in 2026:
 - MCP's **Enterprise-Managed Authorization** (Okta Cross App Access, IETF ID-JAG) is a stable MCP extension;
   the official SDKs ship it. The company's IdP decides which agent may reach which MCP server.
 - Entra Agent ID and Okta for AI Agents give each agent a first-class identity with OAuth client credentials.
-- Palo Alto ships system-issued agent IDs with OAuth 2.1 client credentials.
 
 A buyer will ask: "our agents already have Entra identities; why do we need your tokens?"
 
