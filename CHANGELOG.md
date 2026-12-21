@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-21
+
 ### Changed
 
 - **The READMEs and package descriptions say what Xtrom is, and what has shipped.** Xtrom is AI detection and response
