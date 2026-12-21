@@ -29,6 +29,8 @@ export interface Hold {
   call_fp?: string;
   tainted?: boolean;
   context_tainted?: boolean;
+  /** An untrusted deciding value other than the destination: only an approval of this exact call covers it. */
+  call_only?: boolean;
 }
 
 export const COVERABLE: Readonly<Record<string, readonly Scope[]>> = Object.freeze({
@@ -62,6 +64,7 @@ export function matchAllowance(allowances: readonly Allowance[], hold: Hold, now
   for (const a of sorted) {
     if (a.revoked_at || !(Number(a.expires_at) > now)) continue;
     if (a.action !== hold.action || !scopes.includes(a.scope)) continue;
+    if (hold.call_only !== undefined && hold.call_only !== false && a.scope !== "call") continue; // fail closed
     if (!(a.data in DATA_RANK) || DATA_RANK[a.data] < cond) continue;     // same or cleaner data only
     if (a.scope === "call") {
       if (hold.call_fp && a.call_fp === hold.call_fp && !spent.has(a.id) && (a.uses_left ?? 1) > 0) return a;

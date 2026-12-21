@@ -22,11 +22,18 @@ type logEntry struct {
 	Flags  []string `json:"f,omitempty"`
 	// Mark: a named event in the session, carrying no content (the LLM guard's "request half seen", guard.go).
 	Mark string `json:"m,omitempty"`
+	// Named: the texts were read from a source the user's request named; Request: the user's own words (the LLM
+	// guard), so values taken from them have lineage "user" (docs/design/VALUE-LINEAGE.md).
+	Named   bool   `json:"n,omitempty"`
+	Request string `json:"r,omitempty"`
 }
 
 func (e logEntry) applyTo(tr *Tracker) {
+	if e.Request != "" {
+		tr.setRequest(e.Request)
+	}
 	for _, t := range e.Texts {
-		tr.recordFrom(t, e.Origin)
+		tr.recordFromNamed(t, e.Origin, e.Named)
 	}
 	if len(e.Flags) > 0 {
 		tr.addResultFlags(e.Flags)

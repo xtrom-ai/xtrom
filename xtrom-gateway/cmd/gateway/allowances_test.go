@@ -257,6 +257,7 @@ type goldenHold struct {
 	CallFp         string `json:"call_fp"`
 	Tainted        bool   `json:"tainted"`
 	ContextTainted bool   `json:"context_tainted"`
+	CallOnly       bool   `json:"call_only"`
 }
 
 func (g goldenHold) hold() hold {

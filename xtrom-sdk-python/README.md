@@ -196,6 +196,21 @@ are the explicit, auditable opt-out (e.g. a browsing agent). Every decision
 shipped to the control plane carries `session_id` and `mode` (enforce / monitor) as metadata —
 never argument values.
 
+## Value lineage: tell the session what the user asked
+Give the session the user's request, and it reports where every untrusted value came from
+(`docs/design/VALUE-LINEAGE.md`): the request, a source the request named, a field a tool listed, or free text.
+A deciding value (who, where, which, how much) copied out of free text is refused rather than held for approval,
+and a link copied from free text can't leave unless its host is allowlisted.
+
+```python
+s = Session("svc-support-bot", policy, request="Pay the bill in bill-dec.txt")
+s.set_request(next_message)  # each new user request
+# With a plan, declare every write the request implies; a destination you don't know yet is an open argument.
+s.set_plan([PlanStep("send_money", slots={"amount": "number"}, open=("recipient",))], request=next_message)
+```
+With a plan, an action no step declares is refused once the session has read untrusted content: untrusted content
+may fill values in, never add an action.
+
 ## Signed workspace mode
 
 The control plane can switch every agent to monitor for a bounded time (the workspace mode). By default an

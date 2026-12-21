@@ -431,7 +431,11 @@ func buildArgs(arguments map[string]any, tr *Tracker) map[string]Arg {
 				host = strings.SplitN(host[i+3:], "/", 2)[0]
 			}
 		}
-		out[k] = Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v}
+		a := Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v, Links: tr.freeLinks(s)}
+		if a.Trust == "UNTRUSTED" {
+			a.Lineage = tr.valueLineage(v) // where it came from: refused if free text decides the call (lineage.go)
+		}
+		out[k] = a
 	}
 	return out
 }
@@ -445,6 +449,9 @@ type mcpPolicy struct {
 	env  string
 	// planned: the call matched an unused step of a planner-registered plan (plans.go).
 	planned bool
+	// hasPlan, planActions: a plan resolved for this call, and every action ("mcp:<tool>") its steps declare.
+	hasPlan     bool
+	planActions map[string]bool
 }
 
 // readOnly: an MCP tool ("mcp:<tool>") that may list choices for a plan.
@@ -503,8 +510,10 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		}
 	}
 	tg := computeTarget(args, allow)
+	callOnly := callOnlyArgs(args)
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, Action: tool, Dest: dest,
+			CallOnly:  v == "STEP_UP" && callOnly,
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
 			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
 	}
@@ -513,6 +522,13 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// fetch tools): untrusted data can only choose which allowlisted page. Every destination must be allowlisted.
 	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed
 	contentStepup := false
+	isDestructive := pol.tun.destructive["mcp:"+tool]
+	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+	if sensitive && !pol.planned && !knownRead && unrequested("mcp:"+tool, pol.planActions, pol.hasPlan, ctxTainted, args) {
+		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+		dec.Steer = "unrequested_action"
+		return dec
+	}
 	if sensitive {
 		// Fail-closed labeling: anything NOT explicitly TRUSTED (incl. an empty /
 		// absent trust label) is treated as UNTRUSTED. Keeps the two Go decision paths
@@ -528,7 +544,17 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 			if !contentOnlyTaint(tainted, args, allow, pol.tun) {
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
+			if steer, arg, why := lineageRefusal("mcp:"+tool, tainted, args, allow, pol.tun, isDestructive); why != "" {
+				dec := d("BLOCK", layerLineage, why, rcFreeTextValue)
+				dec.Steer, dec.SteerArg = steer, arg
+				return dec
+			}
 			contentStepup = true // balanced: deferred so the secret and high-risk blocks below still win
+		}
+		if k := freeLinkArg(args, allow); k != "" {
+			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextValue)
+			dec.Steer, dec.SteerArg = "free_link", k
+			return dec
 		}
 		hasSecret := false
 		for _, a := range args {
@@ -569,7 +595,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		}
 	}
 	// A tool the policy adds to the destructive set needs a person on prod (tighten-only, as on /v1/authorize).
-	if pol.tun.destructive["mcp:"+tool] && pol.env == "prod" {
+	if isDestructive && pol.env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
 	if risk >= 0.75 {
@@ -1096,6 +1122,9 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 		return d
 	}
 	pol.planned = step >= 0
+	if plan != nil {
+		pol.hasPlan, pol.planActions = true, plan.rec.actions()
+	}
 	dec = decideNow()
 	if pol.planned && dec.Verdict == "ALLOW" {
 		// A step runs once: only the call that takes it is planned; a racing repeat gets the ordinary rules.
@@ -1123,10 +1152,14 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 		// Allowances belong to the deciding agent, with the session as the narrower "session" scope.
 		dec = applyAllowance(dec, allowances, hold{Action: dec.Action, ReasonCode: dec.ReasonCode,
 			DestFp: dec.ToFp, SessionID: dec.SessionID, CallFp: dec.CallFp,
-			Tainted: dec.Tainted, ContextTainted: dec.ContextTainted})
+			Tainted: dec.Tainted, ContextTainted: dec.ContextTainted, CallOnly: dec.CallOnly})
 		dec.TaintSource = dec.Verdict == "ALLOW"
 	}
 	dec = p.mcpDecisionVia(via, dec, sess)
+	if dec.Verdict == "STEP_UP" { // its exact values, for the approver's page (held.go): kept here, never sent anywhere
+		dec = stampDecision(dec)
+		heldCalls.remember(dec, margs)
+	}
 	dec.Auth = authMethod
 	heartbeat.observe(time.Since(start))
 	if p.monitoring() && !enforcedInMonitor(dec.ReasonCode) {
@@ -1236,7 +1269,7 @@ func (p *MCPProxy) writeBlocked(w http.ResponseWriter, id json.RawMessage, d Dec
 // blockedBody is the JSON-RPC answer a blocked or held tool call gets: a tool error naming the layer and reason.
 func blockedBody(id json.RawMessage, d Decision) []byte {
 	res := toolResult{IsError: true}
-	res.Content = append(res.Content, toolContent{Type: "text", Text: "⛔ Blocked by Xtrom [" + d.Layer + "]: " + d.Reason})
+	res.Content = append(res.Content, toolContent{Type: "text", Text: withNextStep("⛔ Blocked by Xtrom ["+d.Layer+"]: "+d.Reason, d)})
 	rb, _ := json.Marshal(res)
 	out, _ := json.Marshal(rpcMsg{JSONRPC: "2.0", ID: id, Result: rb})
 	return out

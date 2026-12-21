@@ -12,8 +12,8 @@ installed there. Neither reaches the console. A security lead can see what hooke
 - which servers carry risk in their setup: a remote endpoint, credentials in the config, an unpinned
   package pulled at launch.
 
-Falcon Guardian, Noma and Prisma AIRS (through Koi) all show this. It is also the inventory that a later
-"which agents may run here" control needs.
+A security team needs this view before it can decide what to protect first. It is also the inventory that a
+later "which agents may run here" control needs.
 
 ## The journey
 

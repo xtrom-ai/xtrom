@@ -84,6 +84,10 @@ type Arg struct {
 	// Raw is the argument as decoded from an MCP call (string, number, object, list), never serialized. Signals that
 	// walk an argument's strings use it, as the SDKs walk theirs: no second parse, and a number is not text.
 	Raw any `json:"-"`
+	// Lineage: where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed |
+	// free; absent or unknown reads as free. Links: hosts of links it carries copied from free text.
+	Lineage string   `json:"lineage,omitempty"`
+	Links   []string `json:"links,omitempty"`
 }
 
 type Req struct {
@@ -96,6 +100,9 @@ type Req struct {
 	Session string `json:"session,omitempty"`
 	// planned: the call matched an unused step of that plan (set by the handler, never by the caller).
 	planned bool
+	// hasPlan, planActions: the presented plan resolved, and every action its steps declare (set by the handler).
+	hasPlan     bool
+	planActions map[string]bool
 	// Set only by the LLM-gateway guard (guard.go), never from a request body: ctxTainted, the conversation
 	// carried steering or secret content (rule 2b, as on the MCP path); via, the gateway it came through
 	// ("litellm"); sessTag and taintSrc, the conversation's session tag and the origins its arguments came from.
@@ -126,6 +133,10 @@ func (r Req) annotate(d Decision) Decision {
 }
 
 type Decision struct {
+	// Steer, SteerArg: which value-lineage refusal decided and the argument it names (steer.go); in the answer to the
+	// caller only, never in the audit or ingest record.
+	Steer         string `json:"-"`
+	SteerArg      string `json:"-"`
 	ID            string `json:"id"`
 	Ts            string `json:"ts"`
 	Tenant        string `json:"tenant"`
@@ -201,7 +212,9 @@ type Decision struct {
 	AllowanceID    string `json:"allowance_id,omitempty"`
 	// Plans (plans.go): the call matched a step of a planner-registered plan; the plan it presented; and,
 	// when that plan was not applied, why (plan.unknown | plan.other_agent | plan.foreign_session | plan.unavailable).
-	Planned  bool   `json:"planned,omitempty"`
+	Planned bool `json:"planned,omitempty"`
+	// CallOnly: a hold only an approval of this exact call may cover (docs/design/APPROVAL-INTEGRITY.md).
+	CallOnly bool   `json:"call_only,omitempty"`
 	PlanID   string `json:"plan_id,omitempty"`
 	PlanNote string `json:"plan_note,omitempty"`
 	Planner  string `json:"planner,omitempty"` // who registered the plan a planned call matched (attribution)
@@ -808,8 +821,9 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// host-bearing arg is present → emitted as omitempty, treated as unknown-destination downstream.
 	dest := hostOf(r.Args)
 	tg := computeTarget(r.Args, allow)
+	callOnly := callOnlyArgs(r.Args)
 	d := func(v, l, reason, code string) Decision {
-		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code,
+		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, CallOnly: v == "STEP_UP" && callOnly,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
 			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
@@ -833,6 +847,13 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// A planned call's arguments are the planner's values, typed slots or list choices: untrusted labels there
 	// can't steer the tool or the destination. Secret, destructive, transfer and risk rules below still apply.
 	knownRead := tun.knownRead(r.Action, r.Args, allow)
+	isDestructive := destructive[r.Action] || tun.destructive[r.Action]
+	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+	if isSink && !r.planned && !knownRead && unrequested(r.Action, r.planActions, r.hasPlan, r.ctxTainted, r.Args) {
+		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
+		dec.Steer = "unrequested_action"
+		return dec
+	}
 	if isSink && !r.planned && !knownRead {
 		// Fail-closed labeling: anything NOT explicitly TRUSTED (incl. an empty /
 		// absent trust label) is treated as UNTRUSTED. A plain-string (unlabeled) arg
@@ -848,8 +869,22 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			if !contentOnlyTaint(tainted, r.Args, allow, tun) {
 				return d("BLOCK", "L3:taint/IFC", "untrusted data in sensitive arg: "+tainted[0], rcIFCUntrustedToSink)
 			}
+			// A person may judge a hold only when every deciding value has a lineage they can judge.
+			if steer, arg, why := lineageRefusal(r.Action, tainted, r.Args, allow, tun, isDestructive); why != "" {
+				dec := d("BLOCK", layerLineage, why, rcFreeTextValue)
+				dec.Steer, dec.SteerArg = steer, arg
+				return dec
+			}
 			// Balanced: hold for a person instead. Deferred so the secret and high-risk BLOCKs below still win.
 			contentStepup = true
+		}
+	}
+	// A link copied from free text may not leave in any sink argument unless its host is allowlisted.
+	if isSink {
+		if k := freeLinkArg(r.Args, allow); k != "" {
+			dec := d("BLOCK", layerLineage, "'"+k+"' carries a link copied from free text to a host off the allowlist", rcFreeTextValue)
+			dec.Steer, dec.SteerArg = "free_link", k
+			return dec
 		}
 	}
 	// Secret control at sinks. Compute hasSecret/host once; two mutually-exclusive
@@ -903,7 +938,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			return d("STEP_UP", "L3:context-taint", "conversation carried steering/secret content; egress to non-allowlisted host needs approval", rcContextTaintStep)
 		}
 	}
-	if (destructive[r.Action] || tun.destructive[r.Action]) && env == "prod" {
+	if isDestructive && env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
 	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
@@ -1097,7 +1132,7 @@ func newAuthorizeHandler(base authzDeps) http.HandlerFunc {
 		if out.retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(out.retryAfter))
 		}
-		writeJSON(w, out.status, out.dec)
+		writeJSON(w, out.status, newAuthorizeResponse(out.dec))
 	})
 }
 
@@ -1265,6 +1300,9 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		return dec
 	}
 	req.planned = step >= 0
+	if plan != nil {
+		req.hasPlan, req.planActions = true, plan.rec.actions()
+	}
 	dec := decideNow()
 	if req.planned && dec.Verdict == "ALLOW" {
 		// A step runs once: only the call that takes it is planned; a racing repeat gets the ordinary rules.
@@ -1278,8 +1316,13 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 	dec.PlanID, dec.PlanNote = req.PlanID, planNote
 	if dec.Verdict == "STEP_UP" {
 		dec.CallFp = callFP(req.Action, req.Args)
+		if !req.dry { // its exact values, for the approver's page (held.go): kept here, never sent anywhere
+			dec = stampDecision(dec)
+			heldCalls.remember(dec, req.Args)
+		}
 		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
-			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted}
+			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted,
+				CallOnly: dec.CallOnly}
 			switch {
 			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
 			case req.dry:
@@ -1629,6 +1672,7 @@ func main() {
 			log.Fatalf("session store: %v — refusing to start", err)
 		}
 		shared = newSharedState(rs, c)
+		heldCalls.shared = shared // held-call values for the approver's page, encrypted like session state
 		go shared.watch(stopRefresh)
 		log.Printf("session state → shared store (healthy=%v); sessions fail closed while it is unreachable", shared.ready())
 		// Rate limits become the fleet's; while the store is down each task enforces its share.
@@ -1803,6 +1847,9 @@ func main() {
 	d.plans = plans
 	mux.Handle("/v1/plans", requireInbound(inbound, plans.handler(tenant)))
 	mux.Handle("/v1/authorize", requireInbound(inbound, newAuthorizeHandler(d)))
+	// An approver's view of a held call's exact values (held.go). Not behind agent sign-in: a link signed by the
+	// control plane for one approver, one call and 15 minutes is the credential; without a policy key, no page.
+	mux.Handle("/v1/held/", newHeldHandler(heldCalls, func() policyVerifier { return policyKey }, tenant))
 
 	// wireMCP gives an MCP decision point the same live policy, kill switch, monitor mode, approvals and
 	// tool-integrity reporting as /v1/authorize (the /mcp proxy and the AgentCore hook).
@@ -1950,7 +1997,7 @@ func main() {
 		loop := &dataPlaneLoop{sink: ingest, cpURL: getenv("XTROM_CONTROL_PLANE_URL", ""),
 			token: getenv("XTROM_ENROLLMENT_TOKEN", ""), every: heartbeatInterval(),
 			instance: newInstanceID(), client: newCPClient(5 * time.Second), forced: forcedEgress,
-			inboundAuth: inboundMode}
+			inboundAuth: inboundMode, heldView: heldViewURL(getenv("XTROM_PUBLIC_URL", ""), policyKey != nil)}
 		dpLoop = loop
 		loop.mode = effectiveMode
 		if pcache != nil {

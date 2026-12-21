@@ -6,6 +6,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The READMEs and package descriptions say what Xtrom is, and what has shipped.** Xtrom is AI detection and response
+  (AIDR) for AI agents; this repository is its deterministic firewall. The engine README listed the MCP gateway and the
+  SDKs as future work long after they shipped. Text only: package descriptions change with each package's next release.
+
 ### Security
 
 - **Cloud metadata and link-local destinations are always refused** (engine, SDKs, gateway). A tool call that names
@@ -15,12 +21,78 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   known destination, a plan or an approval, the same rule as the gateway's dial guard. It is read however the
   address is written: decimal, hex or octal IPv4 (`2852039166`, `0xa9fea9fe`, `0251.0376.0251.0376`, `169.254.43518`),
   IPv4-mapped, NAT64, 6to4 and Teredo IPv6, a zone index, a trailing dot. Monitor mode never loosens it, like the
-  dial guard and quarantine. Previously the SDKs allowed a trusted call to the metadata address.
+  dial guard and quarantine. Previously the SDKs, and the gateway's MCP proxy for servers that fetch for themselves,
+  allowed a trusted call to the metadata address.
 - **Private-address classification reads every IPv4 form** (Python engine, TypeScript SDK, gateway): `127.1`,
   `0x7f.0.0.1`, `2130706433` and private IPv4 inside mapped, NAT64, 6to4 and Teredo IPv6 now count as internal
   destinations, identically in each runtime. All four engines share hand-written address readers, pinned by new
   `fuzz_golden.json` and `target_golden.json` vectors; no earlier vector changed.
-- `xtrom-engine` 0.4.10, `xtrom-sdk` and `xtrom` 0.6.5, `@xtrom-ai/sdk` 0.8.12.
+- `xtrom-engine` 0.6.1, `xtrom-sdk` and `xtrom` 0.8.1, `@xtrom-ai/sdk` 0.10.1.
+
+## [0.31.0] - 2026-12-21
+
+### Added
+
+- **Approvers see the exact values, without them leaving your environment** (gateway). The gateway keeps each held
+  call's arguments (memory, or the encrypted shared store with several replicas; at most 24 hours; never logged or sent
+  to Xtrom) and serves them at `/v1/held/<decision id>` to an approver holding a link Xtrom signed for them, that call
+  and at most 15 minutes, verified with the gateway's policy key. The page shows each value, where it came from, and
+  the call code Xtrom shows on the approval. Invisible and direction-changing characters are made visible. The page
+  has no scripts or forms; the decision is made in Xtrom. Set `publicUrl` (Helm) / `XTROM_PUBLIC_URL` to the address
+  approvers' browsers use; the heartbeat reports it so the console can link there.
+  Design: `docs/design/APPROVAL-INTEGRITY.md`.
+
+### Security
+
+- **A call that changes while it waits for approval does not run** (SDKs). The call is fingerprinted before the person
+  is asked and checked again before the tool runs. If an argument object was changed in between, the call is blocked
+  (`approval.changed`) instead of running under the approval: the "approve A, run B" substitution researchers
+  reproduced in other agent frameworks.
+- **A wider approval never covers a value nobody saw** (engines, SDKs, gateway). A hold whose untrusted deciding value
+  is not its destination (a hotel picked from a listing, an amount read from a bill) is marked `call_only`. Only an
+  approval of that exact call covers it, never a session or window approval, and SDK inheritance covers only its
+  exact repeat. Identical in every allowance matcher (`allowance_golden.json`).
+- Plain wording, in the one source, for reason codes that had none: agent holds and quarantine, threat-intelligence
+  destinations, destinations off the allowlist, and the five MCP tool-integrity checks.
+
+`xtrom-engine` 0.6.0, `xtrom-sdk` 0.8.0 (needs engine 0.6.0), `@xtrom-ai/sdk` 0.10.0.
+
+
+## [0.30.0] - 2026-12-18
+
+### Added
+
+- **Value lineage: where a value came from decides what it may do** (engines, SDKs, gateway). Untrusted data used to
+  be judged per call; now every untrusted argument carries where it came from: the user's request (`user`), a known
+  destination (`known`), a source the user named (`delegated`), a whole field a read-only tool returned (`typed`), or
+  free text in untrusted content (`free`, also the reading for anything unreported). In balanced mode:
+  - a **deciding** argument (anything but content such as a body, subject or summary) copied from free text is
+    **refused** (`ifc.free_text_value`), not held, so a person can't approve it into running;
+  - the target of a **destructive or credential** action must come from the user;
+  - a **link copied from free text** may not leave in any sink unless its host is allowlisted;
+  - with a plan, an action **no step declares** is refused once the session has read untrusted content
+    (`ifc.unrequested_action`). Plans gain `open` steps (declare an action whose destination isn't known yet) and
+    **declared sources** (`choose_from: {…, "declared": true}`: a source the user's request named).
+
+  Measured on AgentDojo (oracle, tuned balanced policy, plans), on seven attack styles where only one was measured
+  before: attacker side effects stay 0%; an attacker's call that would run if a person approved every hold drops
+  from 16.5% to 0.3%; no legitimate task is refused; utility rises from 84.5% to 86.6%. The SDKs report lineage when
+  given the user's request (`Session(request=…)` / `new Session(id, {request})`, or `set_request`); the gateway's MCP
+  proxy reports `typed` or `free`; the LLM guard reports all of them from the conversation. Identical in all four
+  runtimes (`lineage_golden.json`; the differential fuzzers carry lineage and links). Engine `xtrom-engine` 0.5.0,
+  `xtrom-sdk` 0.7.0, `@xtrom-ai/sdk` 0.9.0. Design: `docs/design/VALUE-LINEAGE.md`.
+
+- **A refusal tells the agent what to do next** (SDKs, gateway). A value-lineage refusal carries fixed remedies
+  (`use_user_value`, `choose_known`, `confirm_with_user`, `remove_link`) and one instruction naming the argument, never
+  its value: `BlockedError.next_step` / `.nextStep` and `.steer` in the SDKs, `next_step` in the framework adapters'
+  tool result, the MCP proxy's and the LLM guard's refusal text, and `remedies` / `next_step` in `/v1/authorize`'s
+  answer. The agent can recover (use the user's value, or ask the user) without waiting for a person.
+
+### Changed
+
+- **Balanced mode is stricter for callers that report no lineage.** An untrusted deciding argument with no reported
+  lineage reads as free text and is refused where it used to be held. The SDKs and the gateway in this release report
+  lineage; a direct engine caller labelling values itself should pass `lineage=` (`Engine.untrusted(…, lineage=)`).
 
 ## [0.29.0] - 2026-12-17
 

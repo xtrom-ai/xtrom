@@ -83,6 +83,9 @@ type allowancePayload struct {
 type hold struct {
 	Action, ReasonCode, DestFp, SessionID, CallFp string
 	Tainted, ContextTainted                       bool
+	// CallOnly: an untrusted deciding value other than the destination (docs/design/APPROVAL-INTEGRITY.md): only an
+	// approval of this exact call covers it, never a session or window approval.
+	CallOnly bool
 }
 
 func dataCondition(h hold) string {
@@ -115,6 +118,9 @@ func matchAllowance(list []allowance, h hold, now time.Time, spent map[string]bo
 	for i := range sorted {
 		a := &sorted[i]
 		if a.RevokedAt != 0 || a.ExpiresAt <= nowF || a.Action != h.Action || !scopes[a.Scope] {
+			continue
+		}
+		if h.CallOnly && a.Scope != "call" {
 			continue
 		}
 		rank, known := dataRank[a.Data]

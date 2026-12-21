@@ -35,6 +35,24 @@ def H(reason=CTX, action="send_email", dest=FA, **kw):
 
 VECTORS = [
     {
+        "note": "a call-only hold is never covered by a window",
+        "hold": H(tainted=True, reason="ifc.untrusted_content_stepup", call_only=True),
+        "allowances": [A("w", "window")],
+        "want": None,
+    },
+    {
+        "note": "a call-only hold is never covered by a session",
+        "hold": H(tainted=True, reason="ifc.untrusted_content_stepup", call_only=True, session_id="s1"),
+        "allowances": [A("s", "session", session_id="s1")],
+        "want": None,
+    },
+    {
+        "note": "a call-only hold is covered by an approval of that exact call",
+        "hold": H(tainted=True, reason="ifc.untrusted_content_stepup", call_only=True, call_fp=CALL),
+        "allowances": [A("w", "window"), A("c", "call", call_fp=CALL)],
+        "want": "c",
+    },
+    {
         "note": "window covers same tool+destination",
         "hold": H(context_tainted=True),
         "allowances": [A("w", "window")],

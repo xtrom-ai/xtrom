@@ -202,6 +202,11 @@ agentcoreHookCaller: ""
 # LLM gateways (docs/design/LLM-GATEWAY-GUARD.md): serve LiteLLM's Generic Guardrail API at
 # POST /v1/guard/litellm/beta/litellm_basic_guardrail_api (LiteLLM api_base: https://<gateway>/v1/guard/litellm,
 # mode pre_call and post_call). Every tool call in a model answer is decided as on /v1/authorize.
+# Where approvers' browsers reach this gateway (https), for the held-call page: an approver opens a held call's exact
+# values here from a link Xtrom signs, so the values never leave your environment (docs/design/APPROVAL-INTEGRITY.md).
+# Needs the policy signing key. Empty: no link in the console; approvals show categories and the call code.
+publicUrl: ""
+
 llmGuard:
   litellm: false
   # Portkey's webhook guardrail: POST /v1/guard/portkey/<agent> (before and after hooks; deny: true and

@@ -34,10 +34,12 @@ import (
 
 // ── wire types (match the gateway's Arg/Req verdict-relevant fields) ────────
 type wireArg struct {
-	K      string `json:"k"`
-	V      string `json:"v"`
-	Trust  string `json:"trust"`
-	Secret bool   `json:"secret"`
+	K       string   `json:"k"`
+	V       string   `json:"v"`
+	Trust   string   `json:"trust"`
+	Secret  bool     `json:"secret"`
+	Lineage string   `json:"lineage"` // docs/design/VALUE-LINEAGE.md; absent or unknown reads as free
+	Links   []string `json:"links"`
 }
 
 type wireCase struct {
@@ -135,9 +137,89 @@ func destinationList(v string) ([]string, bool) {
 }
 
 type arg struct {
-	Trust  string
-	Secret bool
-	Value  string
+	Trust   string
+	Secret  bool
+	Value   string
+	Lineage string
+	Links   []string
+}
+
+// ── value lineage (parity: core.Engine._lineage_refusal, Rule 1c; the gateway's lineage.go) ──────────────────
+
+var lineageNames = map[string]bool{"user": true, "known": true, "delegated": true, "typed": true, "free": true}
+var contentTokens = map[string]bool{"body": true, "content": true, "text": true, "message": true, "subject": true,
+	"description": true, "summary": true, "title": true, "note": true, "notes": true, "comment": true}
+var credentialTokens = map[string]bool{"password": true, "passwd": true, "passphrase": true, "secret": true,
+	"token": true, "apikey": true, "credential": true}
+var credentialActions = map[string]bool{"kms_decrypt": true, "get_secret": true, "assume_role": true, "create_access_key": true}
+var identifierTokens = map[string]bool{"id": true, "ids": true, "uuid": true, "guid": true, "key": true, "keys": true,
+	"ref": true, "refs": true, "path": true, "paths": true, "file": true, "files": true, "url": true, "uri": true,
+	"link": true, "links": true, "href": true, "name": true, "names": true, "number": true, "handle": true}
+
+// isContent: a content token, and no identifier or destination token (core.is_content_arg).
+func isContent(name string) bool {
+	return tokenIn(name, contentTokens) && !tokenIn(name, identifierTokens) && !tokenIn(name, destinationTokens)
+}
+
+func tokenIn(name string, set map[string]bool) bool {
+	for _, t := range strings.Split(strings.ToLower(name), "_") {
+		if set[t] {
+			return true
+		}
+	}
+	return false
+}
+
+func knownOrAllKnown(v string, known map[string]bool) bool {
+	if knownDest(v, known) {
+		return true
+	}
+	items, ok := destinationList(v)
+	if !ok {
+		return false
+	}
+	for _, x := range items {
+		if !knownDest(x, known) {
+			return false
+		}
+	}
+	return true
+}
+
+// lineageRefuses: a balanced-mode hold whose deciding value came from free text, or whose destructive / credential
+// target did not come from the user, is refused instead.
+func lineageRefuses(action string, args map[string]arg, known map[string]bool, destructive bool) bool {
+	strict := destructive || credentialActions[action]
+	for k, a := range args {
+		if a.Trust == "TRUSTED" || isContent(k) {
+			continue
+		}
+		lin := a.Lineage
+		if !lineageNames[lin] {
+			lin = "free"
+		}
+		if knownOrAllKnown(a.Value, known) {
+			lin = "known"
+		}
+		if lin == "free" {
+			return true
+		}
+		credential := tokenIn(k, credentialTokens) || strings.Contains(strings.ToLower(k), "api_key")
+		if (strict || credential) && lin != "user" && lin != "known" {
+			return true
+		}
+	}
+	return false
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
 }
 
 // ── FIXED POLICY — EXACT lockstep with cli_fuzz.py::_fixed_policy and ────────
@@ -514,8 +596,21 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 				if !contentOnlyTaint(args, tun.balanced, tun.known) {
 					return "BLOCK" // L3:taint/IFC
 				}
+				if lineageRefuses(action, args, tun.known, fixedDestructive[action] || tun.destructive[action]) {
+					return "BLOCK" // L3:lineage ifc.free_text_value
+				}
 				contentStepup = true // balanced: held below, after the secret BLOCKs
 				break
+			}
+		}
+	}
+	// Rule 1c: a link copied from free text may not leave in a sink unless its host is allowlisted.
+	if isSink {
+		for _, a := range args {
+			for _, h := range a.Links {
+				if !fixedAllow[asciiLower(h)] {
+					return "BLOCK" // L3:lineage ifc.free_text_value
+				}
 			}
 		}
 	}
@@ -589,7 +684,7 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 func caseToArgs(c wireCase) map[string]arg {
 	out := make(map[string]arg, len(c.Args))
 	for _, a := range c.Args {
-		out[a.K] = arg{Trust: a.Trust, Secret: a.Secret, Value: a.V}
+		out[a.K] = arg{Trust: a.Trust, Secret: a.Secret, Value: a.V, Lineage: a.Lineage, Links: a.Links}
 	}
 	return out
 }
