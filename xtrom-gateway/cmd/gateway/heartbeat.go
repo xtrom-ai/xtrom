@@ -171,6 +171,7 @@ type dataPlaneLoop struct {
 	tools       *ToolIntegrity
 	forced      *forcedEgressPosture
 	inboundAuth string // "token" or "off": whether callers authenticate (design/GATEWAY-INBOUND-AUTH.md)
+	heldView    string // where approvers open a held call's values (held.go): "" when not served
 	client      *http.Client
 	beats       int
 	dropped     int64 // cumulative sink drops at the previous beat
@@ -201,6 +202,9 @@ func (l *dataPlaneLoop) beatWithStatus(status string) {
 	}
 	if l.inboundAuth != "" {
 		ev["inbound_auth"] = l.inboundAuth
+	}
+	if l.heldView != "" {
+		ev["held_view_url"] = l.heldView
 	}
 	if l.policyState != nil {
 		if s, until := l.policyState(); s != "" {

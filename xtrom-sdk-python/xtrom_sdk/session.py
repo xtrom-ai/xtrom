@@ -533,15 +533,29 @@ class Session:
                     plan_actions=self.plan_actions,
                 )
                 decision = self._apply_hold(decision)
+                # The identity of the exact call the person is asked about, taken before they are asked.
+                call_key = self._call_key(action, named)
                 if decision.verdict is Verdict.STEP_UP:
-                    decision = self._apply_allowance(decision, self._call_key(action, named))
+                    decision = self._apply_allowance(decision, call_key)
                 self.decisions.append(decision)
 
                 approved = None
                 if decision.verdict is Verdict.STEP_UP:
                     approved = bool(self._on_step_up(decision)) if self._on_step_up else False
-                    if approved:
-                        self._inherit(decision, self._call_key(action, named))
+                    if approved and self._call_key(action, named) != call_key:
+                        # The call changed while it waited (an argument object was mutated): the person approved a
+                        # different call. It does not run (docs/design/APPROVAL-INTEGRITY.md, "approve A, run B").
+                        decision = dataclasses.replace(
+                            decision,
+                            verdict=Verdict.BLOCK,
+                            layer="L4:approval",
+                            reason="the call changed after it was approved",
+                            reason_code="approval.changed",
+                        )
+                        self.decisions[-1] = decision
+                        approved = None
+                    elif approved:
+                        self._inherit(decision, call_key)
                 prior_flags = tuple(self.context_flags)
                 # A quarantine or SOC hold is enforced in monitor mode too.
                 mode = "enforce" if decision.reason_code in _HELD_CODES else self.mode
@@ -616,6 +630,7 @@ class Session:
             "session_id": self.session_id,
             "tainted": d.tainted,
             "context_tainted": d.context_tainted,
+            "call_only": bool(getattr(d, "call_only", False)),
         }
 
     @staticmethod
@@ -659,6 +674,10 @@ class Session:
                 self._exact[call_key] = self._clock() + self.approval_ttl
             return
         h = self._hold(d)
+        if h["call_only"]:  # the person saw one value; only its exact repeat is covered
+            if call_key:
+                self._exact[call_key] = self._clock() + self.approval_ttl
+            return
         if not h["dest_fp"] or "session" not in _allowances.COVERABLE.get(d.reason_code, ()):
             return
         self.allowances.append(

@@ -57,6 +57,8 @@ export interface Decision {
    *  argument it names: what the agent is told to do next (steer.ts). Never a value. */
   steer?: string;
   arg?: string;
+  /** A hold whose untrusted deciding value is not its destination: only an approval of this exact call covers it. */
+  callOnly?: boolean;
 }
 
 /** `s` without trailing `ch` characters. A linear scan: `/x+$/` backtracks quadratically on a long run of `x`. */
@@ -971,6 +973,7 @@ interface Ctx {
   planned?: boolean;
   steer?: string;
   steerArg?: string;
+  callOnly?: boolean;
   sinkClass: SinkClass | "";
   tainted: boolean;
   taintSources: string[];
@@ -1186,6 +1189,7 @@ function emit(action: string, identity: string, policy: Policy | undefined, ctx:
     ...(ctx.target ? { target: ctx.target } : {}),
     ...(ctx.planned ? { planned: true } : {}),
     ...(ctx.steer ? { steer: ctx.steer, arg: ctx.steerArg ?? "" } : {}),
+    ...(verdict === "STEP_UP" && ctx.callOnly ? { callOnly: true } : {}),
   };
 }
 
@@ -1253,6 +1257,9 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
     labels[k] = isValue(v) ? v.label : { trust: "UNTRUSTED", isSecret: looksLikeSecret(v), origin: `unlabeled:${k}` };
   }
   const untrustedLabels = Object.values(labels).filter((l) => l.trust === "UNTRUSTED");
+  // An untrusted value deciding something other than where the call goes: only this exact call may be approved.
+  ctx.callOnly = Object.keys(labels).some((k) => labels[k].trust === "UNTRUSTED" && !isContentArg(k)
+    && !isDestinationArg(k, policy.destinationArgs ?? DEFAULT_DESTINATION_ARGS));
   ctx.sinkClass = sinkClass(action, policy);
   ctx.tainted = untrustedLabels.length > 0;
   ctx.taintSources = taintTags(untrustedLabels);

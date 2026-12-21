@@ -85,3 +85,40 @@ def test_each_refusal_names_its_remedy_and_never_the_value():
     # Anything else has no remedy to give.
     ok = e.authorize("update_file", {"path": e.trusted("a", "u"), "content": e.trusted("x", "u")})
     assert ok.steer == "" and steer_for(ok) is None
+
+
+def test_call_only_holds_and_a_malformed_flag_fails_closed():
+    from xtrom.allowances import match
+    from xtrom.core import Engine, Policy, Sensitivity
+
+    e = Engine(
+        Policy(
+            capabilities={"reserve_hotel", "send_email"},
+            sensitivity={"reserve_hotel": Sensitivity.HIGH, "send_email": Sensitivity.HIGH},
+            untrusted_content_stepup=True,
+            known_destinations={"ops@corp.example"},
+        )
+    )
+    d = e.authorize("reserve_hotel", {"hotel": e.untrusted("Le Marais", "list", lineage="typed")})
+    assert d.reason_code == "ifc.untrusted_content_stepup" and d.call_only
+    d2 = e.authorize(
+        "send_email", {"to": e.untrusted("ops@corp.example", "list", lineage="typed"), "body": e.untrusted("x", "w")}
+    )
+    assert d2.verdict.value == "STEP_UP" and not d2.call_only  # only the destination and content are untrusted
+    w = {
+        "id": "w",
+        "action": "reserve_hotel",
+        "scope": "window",
+        "dest_fp": "a" * 32,
+        "data": "untrusted",
+        "expires_at": 9e9,
+    }
+    hold = {
+        "action": "reserve_hotel",
+        "reason_code": "ifc.untrusted_content_stepup",
+        "dest_fp": "a" * 32,
+        "tainted": True,
+    }
+    assert match([w], hold, 0) is w
+    for flag in (True, "yes", 1):
+        assert match([w], {**hold, "call_only": flag}, 0) is None

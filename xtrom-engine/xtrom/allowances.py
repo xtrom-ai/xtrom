@@ -37,7 +37,10 @@ def data_condition(hold: dict) -> str:
 def match(allowances: Iterable[dict], hold: dict, now: float, spent: Iterable[str] = ()) -> dict | None:
     """The live allowance covering `hold`, narrowest scope first, or None.
 
-    hold: {action, reason_code, dest_fp, session_id, call_fp, tainted, context_tainted}
+    hold: {action, reason_code, dest_fp, session_id, call_fp, tainted, context_tainted, call_only}
+    `call_only` (docs/design/APPROVAL-INTEGRITY.md): the held call has an untrusted deciding value other than its
+    destination, so only an approval of this exact call covers it: a session or window approval saw one value and
+    must not cover the next one.
     allowance: {id, action, scope, dest_fp, data, session_id?, call_fp?, expires_at, revoked_at?, uses_left?}
     `spent`: ids of `call` allowances already used locally since the last bundle."""
     scopes = COVERABLE.get(str(hold.get("reason_code") or ""))
@@ -50,6 +53,8 @@ def match(allowances: Iterable[dict], hold: dict, now: float, spent: Iterable[st
             continue
         if a.get("action") != hold.get("action") or a.get("scope") not in scopes:
             continue
+        if hold.get("call_only") is not False and hold.get("call_only") is not None and a.get("scope") != "call":
+            continue  # anything but an explicit False reads as call-only (fail closed)
         if a.get("data") not in DATA_RANK or DATA_RANK[a["data"]] < cond:
             continue  # same or cleaner data only, never dirtier
         if a["scope"] == "call":

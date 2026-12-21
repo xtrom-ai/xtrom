@@ -210,7 +210,9 @@ type Decision struct {
 	AllowanceID    string `json:"allowance_id,omitempty"`
 	// Plans (plans.go): the call matched a step of a planner-registered plan; the plan it presented; and,
 	// when that plan was not applied, why (plan.unknown | plan.other_agent | plan.foreign_session | plan.unavailable).
-	Planned  bool   `json:"planned,omitempty"`
+	Planned bool `json:"planned,omitempty"`
+	// CallOnly: a hold only an approval of this exact call may cover (docs/design/APPROVAL-INTEGRITY.md).
+	CallOnly bool   `json:"call_only,omitempty"`
 	PlanID   string `json:"plan_id,omitempty"`
 	PlanNote string `json:"plan_note,omitempty"`
 	Planner  string `json:"planner,omitempty"` // who registered the plan a planned call matched (attribution)
@@ -816,8 +818,9 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// host-bearing arg is present → emitted as omitempty, treated as unknown-destination downstream.
 	dest := hostOf(r.Args)
 	tg := computeTarget(r.Args, allow)
+	callOnly := callOnlyArgs(r.Args)
 	d := func(v, l, reason, code string) Decision {
-		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code,
+		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, CallOnly: v == "STEP_UP" && callOnly,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
 			DestClass: tg.DestClass, DestFp: tg.DestFp, DestRootFp: tg.DestRootFp, DestCount: tg.DestCount, ToFp: tg.ToFp, PathClass: tg.PathClass, ArgBytes: tg.ArgBytes,
 			AmountBand: tg.AmountBand, ArgData: tg.ArgData, ArgNames: tg.ArgNames}
@@ -1302,8 +1305,13 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 	dec.PlanID, dec.PlanNote = req.PlanID, planNote
 	if dec.Verdict == "STEP_UP" {
 		dec.CallFp = callFP(req.Action, req.Args)
+		if !req.dry { // its exact values, for the approver's page (held.go): kept here, never sent anywhere
+			dec = stampDecision(dec)
+			heldCalls.remember(dec, req.Args)
+		}
 		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
-			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted}
+			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted,
+				CallOnly: dec.CallOnly}
 			switch {
 			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
 			case req.dry:
@@ -1647,6 +1655,7 @@ func main() {
 			log.Fatalf("session store: %v — refusing to start", err)
 		}
 		shared = newSharedState(rs, c)
+		heldCalls.shared = shared // held-call values for the approver's page, encrypted like session state
 		go shared.watch(stopRefresh)
 		log.Printf("session state → shared store (healthy=%v); sessions fail closed while it is unreachable", shared.ready())
 		// Rate limits become the fleet's; while the store is down each task enforces its share.
@@ -1821,6 +1830,9 @@ func main() {
 	d.plans = plans
 	mux.Handle("/v1/plans", requireInbound(inbound, plans.handler(tenant)))
 	mux.Handle("/v1/authorize", requireInbound(inbound, newAuthorizeHandler(d)))
+	// An approver's view of a held call's exact values (held.go). Not behind agent sign-in: a link signed by the
+	// control plane for one approver, one call and 15 minutes is the credential; without a policy key, no page.
+	mux.Handle("/v1/held/", newHeldHandler(heldCalls, func() policyVerifier { return policyKey }, tenant))
 
 	// wireMCP gives an MCP decision point the same live policy, kill switch, monitor mode, approvals and
 	// tool-integrity reporting as /v1/authorize (the /mcp proxy and the AgentCore hook).
@@ -1968,7 +1980,7 @@ func main() {
 		loop := &dataPlaneLoop{sink: ingest, cpURL: getenv("XTROM_CONTROL_PLANE_URL", ""),
 			token: getenv("XTROM_ENROLLMENT_TOKEN", ""), every: heartbeatInterval(),
 			instance: newInstanceID(), client: newCPClient(5 * time.Second), forced: forcedEgress,
-			inboundAuth: inboundMode}
+			inboundAuth: inboundMode, heldView: heldViewURL(getenv("XTROM_PUBLIC_URL", ""), policyKey != nil)}
 		dpLoop = loop
 		loop.mode = effectiveMode
 		if pcache != nil {

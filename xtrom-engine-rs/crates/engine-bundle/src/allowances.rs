@@ -51,6 +51,10 @@ pub struct Hold {
     pub tainted: bool,
     #[serde(default)]
     pub context_tainted: bool,
+    /// An untrusted deciding value other than the destination (docs/design/APPROVAL-INTEGRITY.md): only an approval
+    /// of this exact call covers it, never a session or window approval.
+    #[serde(default)]
+    pub call_only: bool,
 }
 
 /// The scopes an allowance may take for a hold's reason; empty when it can't be covered (a
@@ -123,6 +127,9 @@ pub fn match_allowance<'a>(
             continue;
         }
         if a.action != hold.action || !scopes.contains(&a.scope.as_str()) {
+            continue;
+        }
+        if hold.call_only && a.scope != "call" {
             continue;
         }
         match data_rank(&a.data) {

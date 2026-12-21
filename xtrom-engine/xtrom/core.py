@@ -737,6 +737,9 @@ class Decision:
     # unrequested_action) and the argument it names. What the agent is told to do next (steer.json); never a value.
     steer: str = ""
     arg: str = ""
+    # A hold whose untrusted deciding value is not its destination (docs/design/APPROVAL-INTEGRITY.md): only an approval
+    # of this exact call may cover it, never a session or window approval.
+    call_only: bool = False
 
 
 # ─────────────────────────── plan-then-execute (planned calls) ───────────────────────────
@@ -1683,6 +1686,14 @@ class Engine:
                     derived_from=(),
                 )
         untrusted_labels = [lab for lab in arg_labels.values() if lab.trust is Trust.UNTRUSTED]
+        # An untrusted value deciding something other than where the call goes: a wider approval would cover the next
+        # value unseen, so a hold of this call can only be approved for this exact call.
+        ctx["call_only"] = any(
+            lab.trust is Trust.UNTRUSTED
+            and not is_content_arg(k)
+            and not is_destination_arg(k, self.policy.destination_args)
+            for k, lab in arg_labels.items()
+        )
         ctx.update(
             sink_class=sink_class(action, self.policy),
             tainted=bool(untrusted_labels),
@@ -1991,6 +2002,7 @@ class Engine:
             planned=bool(ctx.get("planned", False)),
             steer=str(ctx.get("steer", "")),
             arg=str(ctx.get("steer_arg", "")),
+            call_only=verdict is Verdict.STEP_UP and bool(ctx.get("call_only", False)),
         )
         event = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
