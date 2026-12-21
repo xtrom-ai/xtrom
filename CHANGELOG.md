@@ -6,6 +6,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The READMEs and package descriptions say what Xtrom is, and what has shipped.** Xtrom is AI detection and response
+  (AIDR) for AI agents; this repository is its deterministic firewall. The engine README listed the MCP gateway and the
+  SDKs as future work long after they shipped. Text only: package descriptions change with each package's next release.
+
 ## [0.31.0] - 2026-12-21
 
 ### Added

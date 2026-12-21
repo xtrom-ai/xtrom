@@ -7,10 +7,15 @@
 [![npm](https://img.shields.io/npm/v/@xtrom-ai/sdk?label=npm)](https://www.npmjs.com/package/@xtrom-ai/sdk)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Deterministic runtime enforcement for AI agents. Xtrom decides every tool call before it runs: untrusted data
+Xtrom is AI detection and response (AIDR) for AI agents, with a deterministic firewall at its core. This repository is
+that firewall: it decides every tool call routed through it before the call runs. Untrusted data
 (web pages, files, tool output, other agents) can't steer a sensitive action, and secrets can't leave to a
 destination you didn't allow, however the request is worded. No model makes the decision, so a cleverer prompt
 can't talk its way past it.
+
+It covers the agents you build, coding agents on a laptop, MCP servers and HTTP tools, and LLM gateways (LiteLLM and
+Portkey). Fleet inventory, detections, incidents and response are in the hosted console, which is a separate product:
+[what the whole platform covers](https://xtrom.ai/aidr).
 
 This repository holds everything that runs next to your agents: the engine (Python and Rust), the Python and
 TypeScript SDKs with the hook for coding agents, and the gateway for MCP and HTTP tools. The same rules run in all

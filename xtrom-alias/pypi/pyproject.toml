@@ -1,7 +1,7 @@
 [project]
 name = "xtrom"
 version = "0.8.0"   # always equal to xtrom-sdk's version (scripts/check_packages.py)
-description = "Xtrom: deterministic runtime firewall for AI coding agents. Installs xtrom-sdk and its `xtrom` command."
+description = "Xtrom: AI detection and response (AIDR) for AI agents, with a deterministic firewall for tool calls. Installs xtrom-sdk and its `xtrom` command."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
