@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-21
+
 ### Security
 
 - **Cloud metadata and link-local destinations are found wherever a call names them** (engine 0.6.2, `xtrom-sdk` and
