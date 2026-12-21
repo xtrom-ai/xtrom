@@ -586,6 +586,16 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 			return "BLOCK" // L2:egress-deny
 		}
 	}
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if netaddr.MetadataIn(k, args[k].Value) != "" {
+			return "BLOCK" // L2:egress-deny
+		}
+	}
 	// Structural sink default: sens>=MEDIUM OR explicit sink set.
 	isSink := sens(action) >= 1 || fixedSinks[action] || tun.destructive[action] || tun.financial[action]
 	contentStepup := false

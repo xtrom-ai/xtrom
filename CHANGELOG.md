@@ -6,6 +6,13 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Cloud metadata and link-local destinations are found wherever a call names them** (engine 0.6.2, `xtrom-sdk` and
+  `xtrom` 0.8.2, `@xtrom-ai/sdk` 0.10.2, gateway including MCP). The check from 0.32.0 read only destination-named
+  and URL-valued arguments; it now reads every argument that can carry a destination, in all four engines, and
+  prose that only mentions an address is still allowed. Please update.
+
 ## [0.32.0] - 2026-12-21
 
 ### Changed

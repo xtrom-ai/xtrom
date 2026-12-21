@@ -200,6 +200,22 @@ func TestMCPRefusesACloudMetadataDestination(t *testing.T) {
 			}
 		}
 	}
+	// As MCP clients send them: nested in lists and objects, a bare address, a command.
+	for name, raw := range map[string]map[string]any{
+		"in a list":          {"urls": []any{"https://api.example.com/", "http://169.254.169.254/"}},
+		"in an object":       {"options": map[string]any{"timeout": 5, "request": map[string]any{"url": "//169.254.169.254/x"}}},
+		"bare in target":     {"target": "fd00:ec2::254"},
+		"in a shell command": {"command": "curl -s http://metadata.google.internal/computeMetadata/v1/"},
+	} {
+		args := buildArgs(raw, &Tracker{})
+		for k, a := range args {
+			a.Trust = "TRUSTED"
+			args[k] = a
+		}
+		if d := decideMCPTuned("fetch_url", args, allow, 0, false, mcpPolicy{}); d.Verdict != "BLOCK" || d.ReasonCode != rcCloudMetadataDeny {
+			t.Errorf("%s: %s %s", name, d.Verdict, d.ReasonCode)
+		}
+	}
 	for name, v := range map[string]string{"text that mentions it": "our docs say to block http://169.254.169.254/ at the network",
 		"a public look-alike": "https://169.254.169.254.nip.io/"} {
 		args := buildArgs(map[string]any{"text": v}, &Tracker{})

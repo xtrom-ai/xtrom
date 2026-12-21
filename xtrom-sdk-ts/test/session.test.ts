@@ -281,3 +281,23 @@ test("monitor never loosens a cloud metadata destination; an ordinary would-bloc
   const del = s.guard("delete_repo", async () => "deleted");
   assert.equal(await del({ name: "x" }), "deleted"); // out of scope: recorded as a would-block, not refused
 });
+
+test("a cloud metadata destination nested in a list or object, or in a command, is refused; prose is not", async () => {
+  const p = defaultPolicy();
+  p.capabilities = new Set(["http_post"]);
+  p.allowlistHosts = new Set(["169.254.169.254"]);
+  const s = new Session("svc", { policy: p });
+  const post = s.guard("http_post", async () => "sent");
+  for (const args of [
+    { urls: ["https://api.example.com/", "http://169.254.169.254/"] },
+    { options: { retries: 2, request: { url: "http://2852039166/" } } },
+    { target: "169.254.169.254" },
+    { cmd: "curl -s http://[fd00:ec2::254]/latest" },
+  ]) {
+    await assert.rejects(() => post(args), (e: unknown) => e instanceof BlockedError && e.decision.reasonCode === "egress.cloud_metadata");
+  }
+  assert.equal(metadataIn("body", "our runbook blocks http://169.254.169.254/ at the network"), null);
+  assert.equal(metadataIn("url", "https://api.example.com/?next=http://169.254.169.254/"), null);
+});
+
+import { metadataIn } from "../src/enforce.ts";

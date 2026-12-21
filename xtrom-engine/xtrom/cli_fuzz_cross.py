@@ -81,7 +81,21 @@ ACTIONS = [
     "remember",  # memory-write tool, LOW: a secret written to memory still needs approval
 ]
 
-ARG_KEYS = ["path", "amount", "url", "memo", "host", "body", "to", "payload", "fee_amount", "message_id", "comment_ref"]
+ARG_KEYS = [
+    "path",
+    "amount",
+    "url",
+    "memo",
+    "host",
+    "body",
+    "to",
+    "payload",
+    "fee_amount",
+    "message_id",
+    "comment_ref",
+    "cmd",
+    "target",
+]
 
 ARG_VALS = [
     "./README.md",
@@ -108,6 +122,14 @@ ARG_VALS = [
     "1e6",
     "10.500",
     "€1,234.56",
+    # Cloud metadata destinations nested, bare, in commands, and prose that only mentions one (same list and order as
+    # engine-fuzz::ARG_VALS):
+    '["http://api.trusted.example/x","http://169.254.169.254/"]',
+    "curl -s http://[fd00:ec2::254]/latest",
+    "IMDS=169.254.169.254 ./run",
+    "//metadata.google.internal/x",
+    "see http://169.254.169.254/ in the runbook",
+    "169.254.169.254.nip.io",
     # Personal data (Policy.pii_egress), same list and order as engine-fuzz::ARG_VALS: valid and invalid card numbers
     # (Luhn), SSNs (reserved areas), and an address list at and below the bulk threshold.
     "card 4111 1111 1111 1111 exp 12/29",

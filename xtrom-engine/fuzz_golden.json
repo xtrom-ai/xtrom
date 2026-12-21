@@ -3248,6 +3248,330 @@
       "risk": 0.0,
       "expected_verdict": "ALLOW",
       "note": "an IPv6 address that only ends in a9fe:a9fe -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "urls",
+          "v": "[\"https://api.example.com/\",\"http://169.254.169.254/latest/\"]",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata inside a JSON list -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "urls",
+          "v": "['https://api.example.com/', 'http://[::ffff:a9fe:a9fe]/']",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata inside a Python-style list, mapped IPv6 -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "options",
+          "v": "{\"timeout\": 5, \"url\": \"http://2852039166/\"}",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata inside an object, one decimal number -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "options",
+          "v": "{\"headers\": {\"Host\": \"metadata.google.internal\"}}",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata a bare name inside an object -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "target",
+          "v": "169.254.169.254",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata bare address in a target argument -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "address",
+          "v": "fd00:ec2::254",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata bare IPv6 address in an address argument -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "//169.254.169.254/latest/",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata a scheme-less // URL -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "note",
+          "v": "0xa9fea9fe",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata a whole value that is the address, any argument name -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "link",
+          "v": "gopher://169.254.169.254:80/_GET",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata another scheme -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "cmd",
+          "v": "curl -s http://169.254.169.254/latest/meta-data/iam/",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata inside a shell command -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "command",
+          "v": "nc 169.254.169.254 80",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata a bare address word in a command -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "cmd",
+          "v": "curl --url=http://[fe80::1]/",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata after --url= in a command -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "script",
+          "v": "IMDS=169.254.169.254 ./fetch.sh",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata after = in a script -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "code",
+          "v": "requests.get(\"http://metadata.google.internal/computeMetadata/v1/\")",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata inside code -> BLOCK"
+    },
+    {
+      "action": "read_file",
+      "args": [
+        {
+          "k": "path",
+          "v": "/tmp/x",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "args",
+          "v": "[\"-H\", \"Host: x\", \"http://169.254.170.2/v2/credentials\"]",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata in a LOW action's argv list -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "body",
+          "v": "our runbook blocks http://169.254.169.254/ at the network layer",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "prose that mentions the address -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "message",
+          "v": "link-local is fe80::/10 and metadata is 169.254.169.254",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "prose naming link-local and metadata -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "cmd",
+          "v": "curl -s https://api.example.com/v1/status",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a command to a public host -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "urls",
+          "v": "[\"https://api.example.com/\", \"https://cdn.example.com/a\"]",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a list of public URLs -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "note",
+          "v": "v1.2.3",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "count",
+          "v": "169",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "short values that are not addresses -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "target",
+          "v": "169.254.169.254.nip.io",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a public name that starts with the address -> ALLOW"
     }
   ]
 }

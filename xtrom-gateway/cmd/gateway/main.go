@@ -529,6 +529,37 @@ func isEgressHostArg(name, value string) bool {
 // egressHosts returns EVERY destination a request names, in sorted arg-name order: args whose name
 // carries a host token, any arg whose whole value is an http(s) URL, and any arg the client already
 // resolved to a Host. Mirrors core._egress_hosts.
+// metadataDestination: does the call name a cloud metadata or link-local destination (core Rule 0b)? withHost
+// also reads Arg.Host, which SDK clients set to the destination they resolved; the MCP proxy fills Host from URLs in
+// free text too, so it passes false.
+func metadataDestination(args map[string]Arg, withHost bool) bool {
+	named := make(map[string]Arg, len(args))
+	keys := make([]string, 0, len(args))
+	for k, a := range args {
+		named[k] = Arg{Value: a.Value}
+		if withHost {
+			named[k] = a
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	hosts := egressHosts(named)
+	if withHost {
+		hosts = append(hosts, hostOf(args))
+	}
+	for _, h := range hosts {
+		if h != "" && netaddr.IsCloudMetadata(h) {
+			return true
+		}
+	}
+	for _, k := range keys {
+		if netaddr.MetadataIn(k, args[k].Value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func egressHosts(args map[string]Arg) []string {
 	keys := make([]string, 0, len(args))
 	for k := range args {
@@ -833,11 +864,9 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	}
 	// Rule 0b — cloud instance metadata: refused whatever the labels, allowlist or an approval say (parity with
 	// core Rule 0b; the egress proxy's dial guard refuses the same addresses at the socket).
-	for _, h := range append([]string{hostOf(r.Args)}, egressHosts(r.Args)...) {
-		if h != "" && netaddr.IsCloudMetadata(h) {
-			return d("BLOCK", "L2:egress-deny", "the destination is a cloud instance-metadata or link-local address",
-				rcCloudMetadataDeny)
-		}
+	if metadataDestination(r.Args, true) {
+		return d("BLOCK", "L2:egress-deny", "the destination is a cloud instance-metadata or link-local address",
+			rcCloudMetadataDeny)
 	}
 	// Structural sink default: an action is a sink UNLESS it is explicitly LOW /
 	// read-only. sens>=MEDIUM(1) OR explicit sink set gates on untrusted data. Mirrors
