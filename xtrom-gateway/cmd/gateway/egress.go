@@ -268,7 +268,7 @@ func (p *EgressProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 4 / 5. Forward ONLY on ALLOW. On BLOCK/STEP_UP the upstream is NEVER contacted (unless the workspace
 	// is in monitor: then it is recorded as a would-block and forwarded).
-	if p.monitor != nil && p.monitor() {
+	if p.monitor != nil && p.monitor() && !enforcedInMonitor(final.ReasonCode) {
 		final.Mode = "monitor"
 	}
 	if final.Verdict != "ALLOW" && final.Mode != "monitor" {

@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/xtrom/xtrom-gateway/internal/netaddr"
 )
 
 // ── wire types (match the gateway's Arg/Req verdict-relevant fields) ────────
@@ -577,6 +579,12 @@ func (t caseTuning) transferThreshold() float64 {
 func decide(action string, args map[string]arg, risk float64, tun caseTuning) string {
 	if !fixedCaps[action] {
 		return "BLOCK" // L4:scope
+	}
+	// Rule 0b — cloud instance metadata (parity with core Rule 0b and the gateway decide).
+	for _, h := range append([]string{hostOf(args)}, egressHosts(args)...) {
+		if h != "" && netaddr.IsCloudMetadata(h) {
+			return "BLOCK" // L2:egress-deny
+		}
 	}
 	// Structural sink default: sens>=MEDIUM OR explicit sink set.
 	isSink := sens(action) >= 1 || fixedSinks[action] || tun.destructive[action] || tun.financial[action]

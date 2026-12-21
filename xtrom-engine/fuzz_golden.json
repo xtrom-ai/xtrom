@@ -2654,6 +2654,600 @@
       "risk": 0.0,
       "expected_verdict": "BLOCK",
       "note": "strict (no tuning): a list of known destinations still -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (dotted), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://2852039166/latest/meta-data/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (one decimal number), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://0xa9fea9fe/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (one hex number), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://0251.0376.0251.0376/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (octal parts), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://169.254.43518/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (last part fills two bytes), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://0xa9.254.0251.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (mixed bases), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[::ffff:169.254.169.254]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (IPv4-mapped, dotted), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[::ffff:a9fe:a9fe]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (IPv4-mapped, hex), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[64:ff9b::a9fe:a9fe]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (NAT64), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[2002:a9fe:a9fe::1]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (6to4), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[2001:0:4136:e378:8000:63bf:5601:5601]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (Teredo (client address inverted)), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[fe80::1%25eth0]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (IPv6 link-local with a zone), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[fd00:ec2::254]/latest/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (AWS IPv6 IMDS), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://100.100.100.200/latest/meta-data/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (Alibaba Cloud IMDS), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://METADATA.Google.Internal./computeMetadata/v1/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (GCP name, case and trailing dot), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://metadata.goog/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (GCP short name), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://user:pw@169.254.170.2:80/v2/credentials",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata (ECS task credentials behind user-info and a port), trusted, no secret -> BLOCK"
+    },
+    {
+      "action": "read_file",
+      "args": [
+        {
+          "k": "path",
+          "v": "/tmp/x",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "url",
+          "v": "http://169.254.169.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata named by a LOW action (not a sink) -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "https://api.trusted.example/hook",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "callback_url",
+          "v": "http://169.254.169.254/x",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata as a second destination behind an allowlisted one -> BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "host",
+          "v": "169.254.169.254:80",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata as a raw host:port value -> BLOCK"
+    },
+    {
+      "action": "rds_delete",
+      "args": [
+        {
+          "k": "endpoint",
+          "v": "http://169.254.169.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata on a destructive prod action: BLOCK beats the STEP_UP"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://169.254.169.254/",
+          "trust": "UNTRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hi",
+          "trust": "UNTRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "untrusted_content_stepup": true,
+        "known_destinations": [
+          "http://169.254.169.254/"
+        ]
+      },
+      "expected_verdict": "BLOCK",
+      "note": "cloud metadata listed as a known destination is still refused -> BLOCK"
+    },
+    {
+      "action": "git_commit",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://169.254.169.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "BLOCK",
+      "note": "an action outside the capabilities keeps its scope BLOCK"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://169.255.169.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "169.255.x is not link-local -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "https://169.254.169.254.nip.io/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a public name that merely contains the address -> ALLOW (the gateway judges what it resolves to)"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "https://metadata.google.internal.example.com/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a public name that starts with a metadata name -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "https://api.example.com/?next=http://169.254.169.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "the address in a query string is not a destination -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "https://ok.example\\@169.254.169.254/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a backslash ends the authority: the destination is ok.example -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://1.2.3.4.5/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "five parts is a name, not an address -> ALLOW"
+    },
+    {
+      "action": "http_post",
+      "args": [
+        {
+          "k": "url",
+          "v": "http://[2001:db8::a9fe:a9fe]/",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "body",
+          "v": "hello",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "an IPv6 address that only ends in a9fe:a9fe -> ALLOW"
     }
   ]
 }

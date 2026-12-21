@@ -12,6 +12,23 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (AIDR) for AI agents; this repository is its deterministic firewall. The engine README listed the MCP gateway and the
   SDKs as future work long after they shipped. Text only: package descriptions change with each package's next release.
 
+### Security
+
+- **Cloud metadata and link-local destinations are always refused** (engine, SDKs, gateway). A tool call that names
+  an instance-metadata service or a link-local address (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
+  `100.100.100.200`, `metadata.google.internal`, `metadata.goog`, `instance-data.ec2.internal`) in its destination
+  or in any URL-valued argument is a BLOCK (`L2:egress-deny`, `egress.cloud_metadata`), whatever the allowlist, a
+  known destination, a plan or an approval, the same rule as the gateway's dial guard. It is read however the
+  address is written: decimal, hex or octal IPv4 (`2852039166`, `0xa9fea9fe`, `0251.0376.0251.0376`, `169.254.43518`),
+  IPv4-mapped, NAT64, 6to4 and Teredo IPv6, a zone index, a trailing dot. Monitor mode never loosens it, like the
+  dial guard and quarantine. Previously the SDKs, and the gateway's MCP proxy for servers that fetch for themselves,
+  allowed a trusted call to the metadata address.
+- **Private-address classification reads every IPv4 form** (Python engine, TypeScript SDK, gateway): `127.1`,
+  `0x7f.0.0.1`, `2130706433` and private IPv4 inside mapped, NAT64, 6to4 and Teredo IPv6 now count as internal
+  destinations, identically in each runtime. All four engines share hand-written address readers, pinned by new
+  `fuzz_golden.json` and `target_golden.json` vectors; no earlier vector changed.
+- `xtrom-engine` 0.6.1, `xtrom-sdk` and `xtrom` 0.8.1, `@xtrom-ai/sdk` 0.10.1.
+
 ## [0.31.0] - 2026-12-21
 
 ### Added
