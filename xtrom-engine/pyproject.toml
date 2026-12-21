@@ -1,6 +1,6 @@
 [project]
 name = "xtrom-engine"
-version = "0.5.0"
+version = "0.6.0"
 description = "Deterministic runtime enforcement engine for AI agents (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"

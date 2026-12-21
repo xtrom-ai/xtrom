@@ -234,6 +234,11 @@ jobs:
           OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set 'jit.roles[0].agent=payments-agent' --set 'jit.roles[0].name=reader' \
             --set 'jit.roles[0].role_arn=arn:aws:iam::123456789012:role/xtrom-jit-reader' --set 'jit.roles[0].max_ttl=900')
           echo "$OUT" | grep -q 'XTROM_JIT_ROLES' || { echo "::error::jit.roles not rendered"; exit 1; }
+          # The held-call page's address reaches the gateway only when set (docs/design/APPROVAL-INTEGRITY.md).
+          helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set publicUrl=https://gw.example | grep -q 'XTROM_PUBLIC_URL' \
+            || { echo "::error::publicUrl not rendered"; exit 1; }
+          ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" | grep -q 'XTROM_PUBLIC_URL' \
+            || { echo "::error::XTROM_PUBLIC_URL rendered without publicUrl"; exit 1; }
           ! helm template xtrom "$CHART" "${SESS_ARGS[@]}" --set inboundAuth.allowUnauthenticated=true --set 'jit.roles[0].agent=a' \
             --set 'jit.roles[0].name=r' --set 'jit.roles[0].role_arn=arn:aws:iam::1:role/r' >/dev/null 2>&1 \
             || { echo "::error::jit.roles without caller authentication must fail rendering"; exit 1; }

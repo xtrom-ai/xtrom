@@ -1156,6 +1156,10 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 		dec.TaintSource = dec.Verdict == "ALLOW"
 	}
 	dec = p.mcpDecisionVia(via, dec, sess)
+	if dec.Verdict == "STEP_UP" { // its exact values, for the approver's page (held.go): kept here, never sent anywhere
+		dec = stampDecision(dec)
+		heldCalls.remember(dec, margs)
+	}
 	dec.Auth = authMethod
 	heartbeat.observe(time.Since(start))
 	if p.monitoring() && dec.ReasonCode != rcAgentHeld { // a SOC hold is enforced in monitor too

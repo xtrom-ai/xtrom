@@ -6,6 +6,33 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Approvers see the exact values, without them leaving your environment** (gateway). The gateway keeps each held
+  call's arguments (memory, or the encrypted shared store with several replicas; at most 24 hours; never logged or sent
+  to Xtrom) and serves them at `/v1/held/<decision id>` to an approver holding a link Xtrom signed for them, that call
+  and at most 15 minutes, verified with the gateway's policy key. The page shows each value, where it came from, and
+  the call code Xtrom shows on the approval. Invisible and direction-changing characters are made visible. The page
+  has no scripts or forms; the decision is made in Xtrom. Set `publicUrl` (Helm) / `XTROM_PUBLIC_URL` to the address
+  approvers' browsers use; the heartbeat reports it so the console can link there.
+  Design: `docs/design/APPROVAL-INTEGRITY.md`.
+
+### Security
+
+- **A call that changes while it waits for approval does not run** (SDKs). The call is fingerprinted before the person
+  is asked and checked again before the tool runs. If an argument object was changed in between, the call is blocked
+  (`approval.changed`) instead of running under the approval: the "approve A, run B" substitution researchers
+  reproduced in other agent frameworks.
+- **A wider approval never covers a value nobody saw** (engines, SDKs, gateway). A hold whose untrusted deciding value
+  is not its destination (a hotel picked from a listing, an amount read from a bill) is marked `call_only`. Only an
+  approval of that exact call covers it, never a session or window approval, and SDK inheritance covers only its
+  exact repeat. Identical in every allowance matcher (`allowance_golden.json`).
+- Plain wording, in the one source, for reason codes that had none: agent holds and quarantine, threat-intelligence
+  destinations, destinations off the allowlist, and the five MCP tool-integrity checks.
+
+`xtrom-engine` 0.6.0, `xtrom-sdk` 0.8.0 (needs engine 0.6.0), `@xtrom-ai/sdk` 0.10.0.
+
+
 ## [0.30.0] - 2026-12-18
 
 ### Added
