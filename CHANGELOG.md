@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.32.2] - 2026-12-25
+
 ### Security
 
 - **A "this agent session" approval no longer covers calls that name no conversation** (gateway, MCP and AgentCore).
