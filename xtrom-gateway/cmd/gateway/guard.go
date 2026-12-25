@@ -483,7 +483,11 @@ func liteLLMGuard(g *llmGuard) http.HandlerFunc {
 			writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: guardNoStreaming})
 			return
 		}
-		sess := agent + mcpSessSep + "llm:" + in.CallID
+		conv := keylessConv
+		if in.CallID != "" {
+			conv = "llm:" + in.CallID
+		}
+		sess := sessionKey(agent, conv)
 		if in.InputType == "request" {
 			d, ok := g.d.forAgent(agent)
 			if !ok {
