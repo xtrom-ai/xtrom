@@ -6,6 +6,11 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Gateway dependencies updated:** AWS SDK for Go v2 1.49.1 (config 1.33.30, IAM 1.71.0, S3 1.118.1, Secrets
+  Manager 1.52.1, STS 1.56.1) and smithy-go 1.29.0. Minor and patch releases; no behavior change for the gateway.
+
 ## [0.32.2] - 2026-12-25
 
 ### Security
