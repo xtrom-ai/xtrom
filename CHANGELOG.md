@@ -15,14 +15,14 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "this exact call" or a standing approval applies. Clients can pass `X-Xtrom-Session` per conversation.
 - **The MCP gateway refuses requests whose headers name a different call than their body.** `Mcp-Method`, `Mcp-Name`
   and `Mcp-Param-*` that disagree with the JSON-RPC body are refused with HTTP 400 and error `-32020` before any
-  decision, and audited (`mcp.header_mismatch`), so a hop that acts on headers can't run a call other than the one
-  checked.
+  decision, and audited (`mcp.header_mismatch`). `Mcp-Param-*` are checked against the argument each tool's
+  `x-mcp-header` annotation names, and the gateway writes the headers it relays from the checked body rather than
+  copying the client's, so a hop that acts on headers can't run a call other than the one checked.
 
 ### Fixed
 
 - **The MCP gateway works with servers on MCP 2026-07-28** (docs/design/MCP-STATELESS.md). It relays
-  `MCP-Protocol-Version` and trace context, sets `Mcp-Method` and `Mcp-Name` from the body it checked, passes checked
-  `Mcp-Param-*` headers, and no longer sends its internal session key when re-listing tools. A tool call the server
+  `MCP-Protocol-Version` and trace context, sets `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` from the body it checked, and no longer sends its internal session key when re-listing tools. A tool call the server
   asks to finish with input (`input_required`) continues when the client retries it with the same arguments and the
   server's `requestState` (`approval.continuation`), instead of being held again. Engine 0.6.3, `xtrom-sdk` and
   `xtrom` 0.8.3, `@xtrom-ai/sdk` 0.10.3 carry the two new reason texts.

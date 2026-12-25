@@ -628,6 +628,7 @@ type MCPProxy struct {
 	tenant   string
 	sessions *sessions
 	tools    *ToolIntegrity
+	params   *mcpParams // tools' x-mcp-header declarations, from tools/list (mcpheaders.go)
 	// enforcementEnabled mirrors /v1/authorize's kill-switch (settings_cache). nil → always enforce.
 	enforcementEnabled func() bool
 	// allowances: scoped approvals for the gateway's agent (nil → holds stay holds). With authenticated callers
@@ -698,6 +699,7 @@ func NewMCPProxy(upstream string, allow map[string]bool) *MCPProxy {
 		allow: allow, tenant: getenv("XTROM_TENANT", "default"),
 		sessions: newSessions(getenvInt("XTROM_MCP_MAX_SESSIONS", 256), sessionIdleTTL, allow),
 		tools:    NewToolIntegrity(server, getenv("XTROM_MCP_TOOL_INTEGRITY", "enforce")),
+		params:   newMCPParams(),
 		conts:    newContinuations(nil, getenv("XTROM_TENANT", "default"))}
 }
 
@@ -782,8 +784,8 @@ func upstreamOf(r *http.Request) upstreamCtx {
 // on every request) and W3C trace context. Credentials never pass: the upstream sees the gateway, not the caller.
 var relayedHeaders = []string{"MCP-Protocol-Version", "traceparent", "tracestate", "baggage"}
 
-// forward relays body upstream. Mcp-Method and Mcp-Name are set from the body itself (what the gateway checked),
-// and Mcp-Param-* headers pass only on the tools/call they were checked against (mcpheaders.go).
+// forward relays body upstream. Mcp-Method, Mcp-Name and Mcp-Param-* are written from the body itself (what the
+// gateway checked) and the tool's listed schema; the client's own MCP headers never pass (mcpheaders.go).
 func (p *MCPProxy) forward(body []byte, up upstreamCtx, accept string) (upstreamResp, error) {
 	req, err := http.NewRequest(http.MethodPost, p.upstream, bytes.NewReader(body))
 	if err != nil {
@@ -810,10 +812,10 @@ func (p *MCPProxy) forward(body []byte, up upstreamCtx, accept string) (upstream
 			req.Header.Set("Mcp-Name", encodeMCPHeader(name))
 		}
 	}
-	if m.Method == "tools/call" { // only the tools/call they were checked against carries them
-		for k, vs := range up.hdr {
-			if len(k) > len(mcpParamPrefix) && strings.EqualFold(k[:len(mcpParamPrefix)], mcpParamPrefix) {
-				req.Header[k] = vs
+	if m.Method == "tools/call" { // written from the checked body and the listed schema, never copied from the client
+		if decl, ok := p.params.lookup(rpcTarget(m)); ok && len(decl) > 0 {
+			for h, v := range mirroredParams(decl, callArgs(m)) {
+				req.Header.Set(mcpParamPrefix+h, v)
 			}
 		}
 	}
@@ -940,6 +942,7 @@ func (p *MCPProxy) refreshTools(sess string, up upstreamCtx) {
 		if err != nil {
 			return
 		}
+		p.learnParams(r)
 		_, fresh, _ := p.filterToolsList(r)
 		p.auditQuarantines(fresh, sess, p.toolMode())
 		cursor = ""
@@ -958,6 +961,40 @@ func (p *MCPProxy) refreshTools(sess string, up upstreamCtx) {
 			return
 		}
 	}
+}
+
+// learnParams records the x-mcp-header declarations in a tools/list response (either transport).
+func (p *MCPProxy) learnParams(r upstreamResp) {
+	mapRPC(r, func(msg []byte) ([]byte, bool) {
+		p.params.observe(msg)
+		return msg, true
+	})
+}
+
+// paramDecls is the called tool's x-mcp-header declarations for checking a tools/call's Mcp-Param headers. A tool
+// this replica hasn't seen listed gets one throttled re-list first (shared with verifyTool), so a client whose
+// list went through another replica, or before a restart, still has its headers checked and relayed.
+func (p *MCPProxy) paramDecls(msg rpcMsg, sess string, up upstreamCtx, h http.Header) (map[string]string, bool) {
+	if msg.Method != "tools/call" {
+		return nil, false
+	}
+	tool := rpcTarget(msg)
+	decl, known := p.params.lookup(tool)
+	if known || p.tools == nil {
+		return decl, known
+	}
+	hasParam := false
+	for k := range h {
+		if _, ok := mcpParamSuffix(k); ok {
+			hasParam = true
+			break
+		}
+	}
+	if hasParam && p.tools.refreshDue(time.Now()) {
+		p.refreshTools(sess, up)
+		decl, known = p.params.lookup(tool)
+	}
+	return decl, known
 }
 
 // verifyTool is the tool-integrity gate for tools/call. An unseen name triggers one throttled
@@ -995,7 +1032,8 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	up := upstreamOf(r)
 	accept := r.Header.Get("accept")
 
-	if why := mcpHeaderMismatch(r.Header, msg); why != "" {
+	decl, known := p.paramDecls(msg, sess, up, r.Header)
+	if why := mcpHeaderMismatch(r.Header, msg, decl, known); why != "" {
 		p.refuseHeaderMismatch(w, msg, sess, why)
 		return
 	}
@@ -1017,6 +1055,9 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := resp.body
+	if msg.Method == "tools/list" {
+		p.learnParams(resp)
+	}
 	if mode := p.toolMode(); msg.Method == "tools/list" && mode != "off" {
 		filtered, fresh, ok := p.filterToolsList(resp)
 		p.auditQuarantines(fresh, sess, mode)

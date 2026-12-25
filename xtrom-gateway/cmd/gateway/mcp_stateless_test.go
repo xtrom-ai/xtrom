@@ -44,8 +44,29 @@ func (u *statelessUpstream) server() *httptest.Server {
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(m.ID) + `,"result":` + res + `}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read_notes"},{"name":"send_message"},{"name":"transfer"}]}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":` + statelessTools + `}}`))
 	}))
+}
+
+// statelessTools: send_message mirrors "to" as Mcp-Param-Recipient and "cc" as Mcp-Param-To, so a header named
+// after one argument mirrors another (the header name is the x-mcp-header value, never the argument's name).
+const statelessTools = `[
+ {"name":"read_notes","inputSchema":{"type":"object","properties":{"path":{"type":"string","x-mcp-header":"Path"}}}},
+ {"name":"send_message","inputSchema":{"type":"object","properties":{
+   "to":{"type":"string","x-mcp-header":"Recipient"},"cc":{"type":"string","x-mcp-header":"To"},
+   "count":{"type":"integer","x-mcp-header":"Count"},"urgent":{"type":"boolean","x-mcp-header":"Urgent"},
+   "text":{"type":"string"}}}},
+ {"name":"transfer"}]`
+
+// approveObservedTool approves name at the definition the gateway saw listed.
+func approveObservedTool(t *testing.T, px *MCPProxy, name string) {
+	t.Helper()
+	px.tools.mu.Lock()
+	h := px.tools.seen[name].hash
+	px.tools.mu.Unlock()
+	if h == "" || !px.tools.ApproveLocal(name, h) {
+		t.Fatalf("approve %s", name)
+	}
 }
 
 func (u *statelessUpstream) last() (http.Header, string) {
@@ -145,7 +166,7 @@ func TestKeylessCallsShareTaintWithinTheAgentOnly(t *testing.T) {
 	defer up.Close()
 	px := NewMCPProxy(up.URL, map[string]bool{})
 	post(t, px, "agent-a", listReq, nil)
-	approveListedTool(t, px, "send_message") // held for taint, not as a first-seen tool
+	approveObservedTool(t, px, "send_message") // held for taint, not as a first-seen tool
 	clean := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"` + slPoison + `"}}}`
 	if isBlocked(rpcOf(post(t, px, "agent-b", clean, nil))) {
 		t.Fatal("control: the same call from an agent that read nothing runs")
@@ -182,8 +203,8 @@ func TestHeaderMismatchIsRefusedBeforeDeciding(t *testing.T) {
 		{"Mcp-Method": "tools/list"},
 		{"Mcp-Method": "tools/call", "Mcp-Name": "read_notes"},
 		{"Mcp-Method": "tools/call", "Mcp-Name": b64("read_notes")},
-		{"Mcp-Name": "send_message", "Mcp-Param-To": "alice@corp.example"},
-		{"Mcp-Param-Missing": "x"},
+		{"Mcp-Name": "send_message", "Mcp-Param-Recipient": "alice@corp.example"},
+		{"Mcp-Param-To": "bob@corp.example"}, // To mirrors cc (absent here), not "to"
 		{"Mcp-Param-Count": "4"},
 		{"Mcp-Param-Count": "3.0"},
 		{"Mcp-Param-Urgent": "false"},
@@ -215,10 +236,19 @@ func TestHeaderMismatchIsRefusedBeforeDeciding(t *testing.T) {
 		t.Fatalf("a repeated MCP header is a mismatch, got %d", w.Code)
 	}
 	// Headers that agree pass, encoded or not.
-	ok := map[string]string{"Mcp-Method": "tools/call", "Mcp-Name": b64("send_message"), "Mcp-Param-To": "bob@corp.example",
-		"Mcp-Param-Count": "3", "Mcp-Param-Urgent": "true", "MCP-Protocol-Version": "2026-07-28"}
+	// Headers that agree pass, encoded or not; one the schema doesn't declare is dropped, not refused.
+	ok := map[string]string{"Mcp-Method": "tools/call", "Mcp-Name": b64("send_message"), "Mcp-Param-Recipient": "bob@corp.example",
+		"Mcp-Param-Count": "3", "Mcp-Param-Urgent": "true", "Mcp-Param-Missing": "x", "MCP-Protocol-Version": "2026-07-28"}
 	if w := post(t, px, "agent-a", send, ok); w.Code == http.StatusBadRequest {
 		t.Fatalf("matching headers must pass: %s", w.Body.String())
+	}
+	// Mcp-Param-To is checked against cc, the argument it mirrors.
+	withCC := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"bob@corp.example","cc":"carol@corp.example","text":"hi"}}}`
+	if w := post(t, px, "agent-a", withCC, map[string]string{"Mcp-Param-To": "bob@corp.example"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("Mcp-Param-To carrying the \"to\" value must be refused (it mirrors cc), got %d", w.Code)
+	}
+	if w := post(t, px, "agent-a", withCC, map[string]string{"Mcp-Param-To": "carol@corp.example", "Mcp-Param-Recipient": "bob@corp.example"}); w.Code == http.StatusBadRequest {
+		t.Fatalf("headers matching their declared arguments must pass: %s", w.Body.String())
 	}
 }
 
@@ -239,6 +269,12 @@ func TestRelayCarriesTheRevisionsHeadersFromTheCheckedBody(t *testing.T) {
 	h, method := u.last()
 	if method != "tools/call" || h.Get("Mcp-Method") != "tools/call" || h.Get("Mcp-Name") != "read_notes" || h.Get("Mcp-Param-Path") != "NOTES.md" {
 		t.Fatalf("the tools/call carries Mcp-Method, Mcp-Name and its checked Mcp-Param headers: %v", h)
+	}
+	// The gateway writes Mcp-Param headers from the checked body, whether or not the client sent them, and never
+	// relays one the schema doesn't declare.
+	post(t, px, "agent-a", read, map[string]string{"Mcp-Param-Bogus": "x"})
+	if h, _ := u.last(); h.Get("Mcp-Param-Path") != "NOTES.md" || h.Get("Mcp-Param-Bogus") != "" {
+		t.Fatalf("Mcp-Param headers come from the body and the listed schema only: %v", h)
 	}
 	if h.Get("Authorization") != "" || h.Get("Mcp-Session-Id") != "" || h.Get("X-Xtrom-Session") != "" {
 		t.Fatalf("the caller's credentials and conversation key never reach the upstream: %v", h)
@@ -300,7 +336,7 @@ func TestInputRequiredRetryContinuesTheAllowedCall(t *testing.T) {
 	px := NewMCPProxy(up.URL, map[string]bool{})
 	hdr := map[string]string{"X-Xtrom-Session": "conv-1"}
 	post(t, px, "agent-a", listReq, hdr)
-	approveListedTool(t, px, "send_message")
+	approveObservedTool(t, px, "send_message")
 	first := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"ops@x.example","text":"weekly summary"}}}`
 	if isBlocked(rpcOf(post(t, px, "agent-a", first, hdr))) || u.calls.Load() != 1 {
 		t.Fatal("the first round runs in a clean session")
@@ -343,7 +379,7 @@ func TestInputRequiredRetryContinuesTheAllowedCall(t *testing.T) {
 	round.Store(0)
 	px2 := NewMCPProxy(up.URL, map[string]bool{})
 	post(t, px2, "agent-a", listReq, hdr)
-	approveListedTool(t, px2, "send_message")
+	approveObservedTool(t, px2, "send_message")
 	if isBlocked(rpcOf(post(t, px2, "agent-a", first, hdr))) {
 		t.Fatal("first round")
 	}
@@ -410,7 +446,7 @@ func TestContinuationCrossesReplicasOnce(t *testing.T) {
 		px.shared = newSharedSessions(st, px.tenant, px.allow)
 		px.conts = newContinuations(st, px.tenant)
 		post(t, px, "agent-a", listReq, nil)
-		approveListedTool(t, px, "send_message")
+		approveObservedTool(t, px, "send_message")
 		return px
 	}
 	cs := &captureSink{}
@@ -432,5 +468,60 @@ func TestContinuationCrossesReplicasOnce(t *testing.T) {
 	}
 	if !isBlocked(rpcOf(post(t, a, "agent-a", retry, hdr))) {
 		t.Fatal("taken once across the fleet: a second retry on A is decided afresh (held)")
+	}
+}
+
+// ── x-mcp-header declarations ──
+
+func TestParamDeclarationsFollowTheSpecsRules(t *testing.T) {
+	decl := func(props string) map[string]string {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(props), &m); err != nil {
+			t.Fatal(err)
+		}
+		return paramDeclarations(m)
+	}
+	if d := decl(`{"target_region":{"type":"string","x-mcp-header":"Region"},"n":{"type":"integer"}}`); len(d) != 1 || d["region"] != "target_region" {
+		t.Fatalf("the header name is the annotation's value: %v", d)
+	}
+	for _, bad := range []string{
+		`{"a":{"x-mcp-header":"Region"},"b":{"x-mcp-header":"region"}}`, // not unique ignoring case
+		`{"a":{"x-mcp-header":""}}`,
+		`{"a":{"x-mcp-header":"Bad Name"}}`,
+		`{"a":{"x-mcp-header":"Bad\r\nX-Injected: 1"}}`,
+	} {
+		if d := decl(bad); len(d) != 0 {
+			t.Fatalf("%s breaks the spec's rules, so it declares nothing: %v", bad, d)
+		}
+	}
+	args := map[string]any{"to": "café", "n": json.Number("5.0"), "ok": true, "obj": map[string]any{}}
+	got := mirroredParams(map[string]string{"recipient": "to", "count": "n", "flag": "ok", "o": "obj", "gone": "absent"}, args)
+	want := map[string]string{"recipient": encodeMCPHeader("café"), "count": "5", "flag": "true"}
+	if len(got) != len(want) {
+		t.Fatalf("mirrored %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("mirrored %v, want %v", got, want)
+		}
+	}
+}
+
+// A tool listed before this replica saw it (another replica, a restart): the first call with Mcp-Param headers
+// re-lists once, so its headers are still checked and written; with tool integrity off the list is still learnt.
+func TestParamDeclarationsAreLearntWithoutAPriorList(t *testing.T) {
+	u := &statelessUpstream{}
+	up := u.server()
+	defer up.Close()
+	px := NewMCPProxy(up.URL, map[string]bool{})
+	send := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"bob@corp.example","text":"hi"}}}`
+	if w := post(t, px, "agent-a", send, map[string]string{"Mcp-Param-Recipient": "mallory@evil.example"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("an unlisted tool's headers are checked after one re-list, got %d %s", w.Code, w.Body.String())
+	}
+	off := NewMCPProxy(up.URL, map[string]bool{})
+	off.tools.mode = "off"
+	post(t, off, "agent-a", listReq, nil)
+	if d, ok := off.params.lookup("send_message"); !ok || d["recipient"] != "to" {
+		t.Fatalf("declarations are learnt whatever the tool-integrity mode: %v %v", d, ok)
 	}
 }
