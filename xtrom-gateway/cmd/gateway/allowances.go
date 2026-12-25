@@ -394,10 +394,11 @@ func callFP(action string, args map[string]Arg) string {
 	return hex.EncodeToString(m.Sum(nil))[:32]
 }
 
-// sessionTag is a privacy-safe, stable id for an MCP session (the control plane accepts
-// [A-Za-z0-9_-]{1,64}); the raw Mcp-Session-Id never leaves the gateway.
+// sessionTag is a privacy-safe, stable id for an MCP session (the control plane accepts [A-Za-z0-9_-]{1,64}); the
+// raw Mcp-Session-Id never leaves the gateway. It is the opaque tag a "session" approval is bound to; a keyless session has none (conversation.go), so
+// no session approval is minted for it or covers it.
 func sessionTag(sess string) string {
-	if sess == "" {
+	if keyless(sess) {
 		return ""
 	}
 	h := sha256.Sum256([]byte("xtrom-session\x00" + sess))

@@ -315,10 +315,7 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 			}
 			agent, method = a, m
 		}
-		sess := agentcoreSession(hdr)
-		if agent != "" {
-			sess = agent + mcpSessSep + sess
-		}
+		sess := sessionKey(agent, agentcoreSession(hdr))
 		phase := "request"
 		if in.MCP.GatewayResponse != nil {
 			phase = "response"
@@ -337,7 +334,7 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 		var out []byte
 		switch {
 		case phase == "request" && msg.Method == "tools/call":
-			dec, _, ok := hp.decideCall(msg, sess, agent, method, gatewayOf(header(hdr, "Host")), header(hdr, planHeader))
+			dec, _, ok := hp.decideCall(msg, sess, upstreamCtx{}, agent, method, gatewayOf(header(hdr, "Host")), header(hdr, planHeader))
 			if !ok {
 				out = hookResponseOut(http.StatusOK, blockedBody(msg.ID, dec))
 			} else {
@@ -378,20 +375,9 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 	}
 }
 
-// agentcoreSession picks the conversation a call belongs to. AgentCore Gateway passes no
-// Mcp-Session-Id, so without a key every call of one agent shares one session: taint from one conversation
-// holds the agent's later ones (strict, but false holds). The most specific key that arrives wins: the MCP
-// session, AgentCore Runtime's session id (agents hosted on Runtime), or a conversation key the agent's client
-// passes as x-xtrom-session. With none, the agent's single session, as before. The caller scopes the key under
-// the verified agent, so a key can only ever narrow that agent's own sessions, never reach another's.
+// agentcoreSession picks the conversation a call belongs to (conversation.go). AgentCore Gateway passes no
+// Mcp-Session-Id, so without a key every call of one agent shares its keyless session: taint from one conversation
+// holds the agent's later ones (strict, but false holds), and no "session" approval applies.
 func agentcoreSession(hdr map[string]string) string {
-	for _, h := range []string{"Mcp-Session-Id", "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id", "X-Xtrom-Session"} {
-		if v := header(hdr, h); v != "" && sessionKeyRx.MatchString(v) {
-			return v
-		}
-	}
-	return "default"
+	return conversationKey(func(h string) string { return header(hdr, h) })
 }
-
-// Opaque ids only: bounded length and charset, so a key can't smuggle separators or grow the store.
-var sessionKeyRx = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)

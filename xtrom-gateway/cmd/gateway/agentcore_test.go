@@ -354,8 +354,8 @@ func TestAgentCore_SessionKeys(t *testing.T) {
 		{map[string]string{"mcp-session-id": "m1", "x-xtrom-session": "x1"}, "m1"},
 		{map[string]string{"X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": "rt-1", "X-Xtrom-Session": "x1"}, "rt-1"},
 		{map[string]string{"x-xtrom-session": "conv.42"}, "conv.42"},
-		{map[string]string{"x-xtrom-session": "a\x00b"}, "default"},                 // separators can't be smuggled in
-		{map[string]string{"x-xtrom-session": strings.Repeat("a", 129)}, "default"}, // bounded
+		{map[string]string{"x-xtrom-session": "a\x00b"}, "default"},                         // separators can't be smuggled in
+		{map[string]string{"x-xtrom-session": strings.Repeat("a", keyMaxLen+1)}, "default"}, // bounded
 	}
 	for _, c := range cases {
 		if got := agentcoreSession(c.hdr); got != c.want {

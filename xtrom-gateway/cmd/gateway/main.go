@@ -219,6 +219,9 @@ type Decision struct {
 	PlanNote string `json:"plan_note,omitempty"`
 	Planner  string `json:"planner,omitempty"` // who registered the plan a planned call matched (attribution)
 	planRef  *planRef
+	// contFp, contRound: an MCP call's fingerprint and the round it continues (continuation.go); never recorded.
+	contFp    string
+	contRound int
 }
 
 // argsTainted is the display/provenance twin of the IFC rule: any arg not explicitly TRUSTED.
@@ -1886,6 +1889,7 @@ func main() {
 		if shared != nil {
 			px.shared = newSharedSessions(shared, tenant, px.allow)
 			px.tools.firstSeen = firstSeenPins(shared, tenant, px.tools.server)
+			px.conts = newContinuations(shared, tenant) // a retry may reach any replica
 		}
 		px.policyGet, px.policyOffline = d.policyGet, d.policyOffline // stale policy fails MCP calls closed too
 		px.tuneGet, px.sensGet = d.tuneGet, d.sensGet                 // the policy's tuning reaches MCP and AgentCore calls too

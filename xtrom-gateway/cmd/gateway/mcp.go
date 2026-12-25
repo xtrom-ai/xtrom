@@ -650,7 +650,8 @@ type MCPProxy struct {
 	// tuneGet and sensGet: the live policy's tuning and per-tool sensitivity, as on /v1/authorize. nil → strict.
 	tuneGet func() tuning
 	sensGet func() map[string]int
-	plans   *planRegistry // planner-registered plans (plans.go); nil → plan ids are ignored
+	plans   *planRegistry  // planner-registered plans (plans.go); nil → plan ids are ignored
+	conts   *continuations // calls the server asked to finish with input (continuation.go)
 }
 
 // mcpToolAllowed: least privilege for MCP tools, opt in per policy. A policy that names any "mcp:<tool>"
@@ -696,7 +697,8 @@ func NewMCPProxy(upstream string, allow map[string]bool) *MCPProxy {
 	return &MCPProxy{upstream: upstream, client: &http.Client{Timeout: 15 * time.Second},
 		allow: allow, tenant: getenv("XTROM_TENANT", "default"),
 		sessions: newSessions(getenvInt("XTROM_MCP_MAX_SESSIONS", 256), sessionIdleTTL, allow),
-		tools:    NewToolIntegrity(server, getenv("XTROM_MCP_TOOL_INTEGRITY", "enforce"))}
+		tools:    NewToolIntegrity(server, getenv("XTROM_MCP_TOOL_INTEGRITY", "enforce")),
+		conts:    newContinuations(nil, getenv("XTROM_TENANT", "default"))}
 }
 
 // mcpSessSep joins an authenticated agent and its session ID into the session key (never in a header value).
@@ -765,7 +767,24 @@ type upstreamResp struct {
 
 const maxUpstreamBody = 16 << 20
 
-func (p *MCPProxy) forward(body []byte, sessionID, accept string) (upstreamResp, error) {
+// upstreamCtx is what relaying a request needs from the client's request: the session the upstream issued
+// (2025 revisions) and the client's headers, for the protocol version and trace context.
+type upstreamCtx struct {
+	session string
+	hdr     http.Header
+}
+
+func upstreamOf(r *http.Request) upstreamCtx {
+	return upstreamCtx{session: r.Header.Get("Mcp-Session-Id"), hdr: r.Header}
+}
+
+// relayedHeaders pass from the client to the upstream unchanged: the protocol revision (MCP 2026-07-28 requires it
+// on every request) and W3C trace context. Credentials never pass: the upstream sees the gateway, not the caller.
+var relayedHeaders = []string{"MCP-Protocol-Version", "traceparent", "tracestate", "baggage"}
+
+// forward relays body upstream. Mcp-Method and Mcp-Name are set from the body itself (what the gateway checked),
+// and Mcp-Param-* headers pass only on the tools/call they were checked against (mcpheaders.go).
+func (p *MCPProxy) forward(body []byte, up upstreamCtx, accept string) (upstreamResp, error) {
 	req, err := http.NewRequest(http.MethodPost, p.upstream, bytes.NewReader(body))
 	if err != nil {
 		return upstreamResp{}, err
@@ -775,8 +794,28 @@ func (p *MCPProxy) forward(body []byte, sessionID, accept string) (upstreamResp,
 		accept = "application/json, text/event-stream"
 	}
 	req.Header.Set("accept", accept)
-	if sessionID != "" && sessionID != "default" {
-		req.Header.Set("Mcp-Session-Id", sessionID)
+	if up.session != "" {
+		req.Header.Set("Mcp-Session-Id", up.session)
+	}
+	for _, h := range relayedHeaders {
+		if v := up.hdr.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	var m rpcMsg
+	_ = json.Unmarshal(body, &m)
+	if m.Method != "" {
+		req.Header.Set("Mcp-Method", m.Method)
+		if name := rpcTarget(m); name != "" {
+			req.Header.Set("Mcp-Name", encodeMCPHeader(name))
+		}
+	}
+	if m.Method == "tools/call" { // only the tools/call they were checked against carries them
+		for k, vs := range up.hdr {
+			if len(k) > len(mcpParamPrefix) && strings.EqualFold(k[:len(mcpParamPrefix)], mcpParamPrefix) {
+				req.Header[k] = vs
+			}
+		}
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -794,8 +833,8 @@ func (p *MCPProxy) forward(body []byte, sessionID, accept string) (upstreamResp,
 // forwardCall relays an adjudicated tools/call upstream, taints the session with its output and
 // audits the ALLOW decision once, carrying the inspection of what came back (or none if the upstream
 // failed). Auditing after the relay keeps one event per call: events are immutable once written.
-func (p *MCPProxy) forwardCall(w http.ResponseWriter, body []byte, sess, upstreamSess, accept, tool string, dec Decision) {
-	resp, err := p.forward(body, upstreamSess, accept)
+func (p *MCPProxy) forwardCall(w http.ResponseWriter, body []byte, sess string, up upstreamCtx, accept, tool string, dec Decision) {
+	resp, err := p.forward(body, up, accept)
 	if err != nil {
 		audit(dec)
 		writeJSON(w, 502, map[string]string{"error": "upstream unavailable"})
@@ -803,6 +842,12 @@ func (p *MCPProxy) forwardCall(w http.ResponseWriter, body []byte, sess, upstrea
 	}
 	if ins, ok := p.taintResult(resp, sess, mcpOriginTag(tool)); ok { // tool output is untrusted → taints downstream calls
 		dec.ResultFlags, dec.ResultBytes = ins.Flags, &ins.Bytes
+	}
+	if dec.Verdict == "ALLOW" && dec.contFp != "" {
+		if asked, state := inputRequired(resp); asked { // its retry continues this round (continuation.go)
+			p.conts.arm(sess, dec.contFp, contItem{Round: dec.contRound + 1, State: stateHash(state),
+				AllowanceID: dec.AllowanceID})
+		}
 	}
 	p.plans.recordChoices(dec.planRef, "mcp:"+tool, resultValues(resp))
 	audit(dec)
@@ -882,7 +927,7 @@ const refreshID = `"xtrom-integrity-refresh"`
 
 // refreshTools re-lists the upstream's tools (following nextCursor, ≤10 pages) so a tool the client
 // learnt before this gateway started — or on a page we never saw — can be verified before the call.
-func (p *MCPProxy) refreshTools(sess string) {
+func (p *MCPProxy) refreshTools(sess string, up upstreamCtx) {
 	cursor := ""
 	for page := 0; page < 10; page++ {
 		params := "{}"
@@ -891,7 +936,7 @@ func (p *MCPProxy) refreshTools(sess string) {
 			params = string(cb)
 		}
 		body := []byte(`{"jsonrpc":"2.0","id":` + refreshID + `,"method":"tools/list","params":` + params + `}`)
-		r, err := p.forward(body, sess, "")
+		r, err := p.forward(body, up, "")
 		if err != nil {
 			return
 		}
@@ -917,12 +962,12 @@ func (p *MCPProxy) refreshTools(sess string) {
 
 // verifyTool is the tool-integrity gate for tools/call. An unseen name triggers one throttled
 // refresh; if it is still not advertised it is UNVERIFIED (blocked in enforce mode).
-func (p *MCPProxy) verifyTool(name, sess string) (verdict, code, reason string) {
+func (p *MCPProxy) verifyTool(name, sess string, up upstreamCtx) (verdict, code, reason string) {
 	if p.tools == nil || p.tools.mode == "off" {
 		return "", "", ""
 	}
 	if !p.tools.Known(name) && p.tools.refreshDue(time.Now()) {
-		p.refreshTools(sess)
+		p.refreshTools(sess, up)
 	}
 	code, reason = p.tools.Check(name, mcpSensitive(name))
 	if code == rcToolProvisional {
@@ -941,31 +986,32 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "invalid json-rpc"})
 		return
 	}
-	sess := r.Header.Get("Mcp-Session-Id")
-	if sess == "" {
-		sess = "default"
-	}
 	// Sessions belong to the authenticated agent (design/IDP-AGENT-IDENTITY.md §5): agent B presenting agent A's
-	// session ID gets a session of its own, never A's taint or A's session-scoped approvals. The upstream still
-	// sees the session ID it issued.
-	upstreamSess, agent, authMethod := sess, inboundIdentity(r), inboundMethod(r)
-	if agent != "" {
-		sess = agent + mcpSessSep + sess
-	}
+	// session ID gets a session of its own, never A's taint or A's session-scoped approvals. A caller that names no
+	// conversation (MCP 2026-07-28 has no session header) joins its agent's keyless session (conversation.go). The
+	// upstream still sees the session ID it issued, if any.
+	agent, authMethod := inboundIdentity(r), inboundMethod(r)
+	sess := sessionKey(agent, conversationKey(r.Header.Get))
+	up := upstreamOf(r)
 	accept := r.Header.Get("accept")
 
+	if why := mcpHeaderMismatch(r.Header, msg); why != "" {
+		p.refuseHeaderMismatch(w, msg, sess, why)
+		return
+	}
+
 	if msg.Method == "tools/call" {
-		dec, name, ok := p.decideCall(msg, sess, agent, authMethod, "", r.Header.Get(planHeader))
+		dec, name, ok := p.decideCall(msg, sess, up, agent, authMethod, "", r.Header.Get(planHeader))
 		if !ok {
 			p.writeBlocked(w, msg.ID, dec)
 			return
 		}
-		p.forwardCall(w, body, sess, upstreamSess, accept, name, dec)
+		p.forwardCall(w, body, sess, up, accept, name, dec)
 		return
 	}
 
 	// passthrough for initialize / prompts / etc.; tools/list is pinned + filtered on the way back.
-	resp, err := p.forward(body, upstreamSess, accept)
+	resp, err := p.forward(body, up, accept)
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": "upstream unavailable"})
 		return
@@ -1006,7 +1052,7 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // allowances and monitor mode. ok=false: blocked or held (already audited); ok=true: the call may run (the
 // caller audits it with its result). sess is the session key (agent-scoped when the caller authenticated); via
 // names the AgentCore gateway the call came through ("" through the MCP proxy).
-func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID string) (dec Decision, name string, ok bool) {
+func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, authMethod, via, planID string) (dec Decision, name string, ok bool) {
 	start := time.Now()
 	var tp toolCallParams
 	_ = json.Unmarshal(msg.Params, &tp)
@@ -1037,7 +1083,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 		return d, name, false
 	}
 	// Tool integrity first: a rug-pulled / poisoned / unverified tool is never callable.
-	if verdict, code, reason := p.verifyTool(tp.Name, sess); code != "" {
+	if verdict, code, reason := p.verifyTool(tp.Name, sess, up); code != "" {
 		q := p.mcpDecisionVia(via, Decision{Verdict: verdict, Layer: layerToolInteg, Reason: reason,
 			ReasonCode: code, Action: "mcp:" + tp.Name}, sess)
 		if p.toolMode() == "monitor" {
@@ -1153,12 +1199,17 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess, agent, authMethod, via, planID s
 	dec.ContextFlags = tr.contextFlags()
 	dec.ContextTainted = tr.contextSteered()
 	dec.SessionID = sessionTag(sess)
+	dec.contFp = callFP("mcp:"+tp.Name, margs)
 	if dec.Verdict == "STEP_UP" {
-		dec.CallFp = callFP("mcp:"+tp.Name, margs)
-		// Allowances belong to the deciding agent, with the session as the narrower "session" scope.
-		dec = applyAllowance(dec, allowances, hold{Action: dec.Action, ReasonCode: dec.ReasonCode,
-			DestFp: dec.ToFp, SessionID: dec.SessionID, CallFp: dec.CallFp,
-			Tainted: dec.Tainted, ContextTainted: dec.ContextTainted, CallOnly: dec.CallOnly})
+		dec.CallFp = dec.contFp
+		// The retry of a round the server asked to finish with input continues it (continuation.go); otherwise
+		// allowances belong to the deciding agent, with the session as the narrower "session" scope.
+		dec = p.conts.continueHeld(dec, sess, dec.contFp, msg.Params)
+		if dec.Verdict == "STEP_UP" {
+			dec = applyAllowance(dec, allowances, hold{Action: dec.Action, ReasonCode: dec.ReasonCode,
+				DestFp: dec.ToFp, SessionID: dec.SessionID, CallFp: dec.CallFp,
+				Tainted: dec.Tainted, ContextTainted: dec.ContextTainted, CallOnly: dec.CallOnly})
+		}
 		dec.TaintSource = dec.Verdict == "ALLOW"
 	}
 	dec = p.mcpDecisionVia(via, dec, sess)
@@ -1264,6 +1315,27 @@ func (p *MCPProxy) writeRPCError(w http.ResponseWriter, id json.RawMessage, reas
 	eb, _ := json.Marshal(map[string]any{"code": -32001, "message": "Blocked by Xtrom [" + layerToolInteg + "]: " + reason})
 	out, _ := json.Marshal(map[string]json.RawMessage{"jsonrpc": json.RawMessage(`"2.0"`), "id": id, "error": eb})
 	w.Header().Set("content-type", "application/json")
+	_, _ = w.Write(out)
+}
+
+// refuseHeaderMismatch answers a request whose MCP headers disagree with its body (mcpheaders.go): HTTP 400 with the
+// spec's HeaderMismatch error, never forwarded. A tool call is audited, since it is a way to run a call other than
+// the one the gateway would check.
+func (p *MCPProxy) refuseHeaderMismatch(w http.ResponseWriter, msg rpcMsg, sess, why string) {
+	if msg.Method == "tools/call" {
+		var tp toolCallParams
+		_ = json.Unmarshal(msg.Params, &tp)
+		audit(p.mcpDecision(Decision{Verdict: "BLOCK", Layer: "L0:protocol", ReasonCode: rcHeaderMismatch,
+			Reason: why, Action: "mcp:" + tp.Name}, sess))
+	}
+	id := msg.ID
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": rpcHeaderMismatch, "message": "Header mismatch: " + why}})
+	w.Header().Set("content-type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
 	_, _ = w.Write(out)
 }
 

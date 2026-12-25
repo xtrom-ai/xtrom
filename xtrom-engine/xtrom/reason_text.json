@@ -21,6 +21,7 @@
     "plan.planned_call": "Planned from the user's request; untrusted data only filled planned fields",
     "ifc.allowlisted_read": "Read of an allowlisted site; untrusted content only chose which page",
     "approval.allowance": "Covered by an earlier approval",
+    "approval.continuation": "Continues an allowed call the tool server asked to finish with input",
     "local.tamper_protected": "Tried to change Xtrom's own files or settings",
     "local.env_override": "Tried to set an Xtrom environment override",
     "local.shell_startup": "Tried to edit a shell startup file",
@@ -44,6 +45,7 @@
     "tool.duplicate_name": "Two definitions share this tool's name — blocked",
     "tool.poisoned_description": "This tool's description tries to instruct the agent — blocked",
     "tool.provisional_pin": "This tool is new and not yet confirmed — needs approval",
-    "tool.unverified": "This tool wasn't listed through Xtrom, so it can't be checked — blocked"
+    "tool.unverified": "This tool wasn't listed through Xtrom, so it can't be checked — blocked",
+    "mcp.header_mismatch": "The request's MCP headers named a different call than its body — blocked"
   }
 }
