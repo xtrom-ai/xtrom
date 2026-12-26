@@ -38,6 +38,16 @@ Since engine 0.5.0 a plan also **declares every action the request implies** (`d
 step the planner can't fill yet is written with `open` arguments, and a sink no step declares is refused once the
 session has read untrusted content. Untrusted content may fill values in; it may never add an action.
 
+### Writing a planner
+
+- List every side-effecting call the request implies, including one whose destination comes from data the agent
+  reads later ("reply to the latest email", "pay the bill in this file").
+- Put a destination you can take from the request in `fixed`. One you can't goes in `open`, never in `slots`:
+  the call is then decided by the ordinary rules, which in balanced mode means a person approves it.
+- **Don't leave a call out because its destination is unknown.** Before engine 0.5.0 that only meant the call
+  kept its ordinary holds. Now a call no step declares, made after the session read untrusted content, is refused
+  (`ifc.unrequested_action`) and can't be approved.
+
 ## Residual risk
 
 Inside a planned step, untrusted content can still shape the slot values. In practice that is the
@@ -47,9 +57,10 @@ call runs before the legitimate one, the legitimate one is held, because its ste
 
 ## Trust boundary
 
-The plan must be trusted. Plan mode is in-process only: the Python engine and SDK, the TS SDK, and the
-embedded Rust engine. The gateway does not accept a plan supplied by the agent process, because a
-compromised agent could forge one. There the ordinary rules apply, which is the stricter outcome.
+The plan must be trusted. In process, the Python engine and SDK, the TS SDK and the embedded Rust engine take the
+plan from the application. The gateway never accepts a plan supplied by the agent process, because a compromised
+agent could forge one; since 2026-11-23 a *planner* registers the plan with the gateway under its own sign-in
+([GATEWAY-PLANS.md](GATEWAY-PLANS.md)). Without a registered plan the ordinary rules apply.
 
 ## Runtimes and parity
 
@@ -60,11 +71,13 @@ compromised agent could forge one. There the ordinary rules apply, which is the 
   survive planning.
 - Sessions: `Session(plan=…)` and `set_plan()` in Python; `{plan}` and `setPlan()` in TS.
 
-## Measured (oracle AgentDojo, tuned balanced policy)
+## Measured (oracle AgentDojo, tuned balanced policy, 2026-11-01)
 
 The oracle plan is an **idealised** planner: for each write call the task needs, a value that appears
-in the user's request is fixed, and other content is a slot. A destination not in the request makes
-the step unplannable, so the call keeps its ordinary holds.
+in the user's request is fixed, and other content is a slot. When this was measured, before engine 0.5.0, a
+destination not in the request made the step unplannable and the call kept its ordinary holds. Today such a step is
+declared with the destination `open` ([Writing a planner](#writing-a-planner)); a planner that still leaves it out
+gets the call refused.
 
 | | Today | Plan mode |
 |---|---|---|
