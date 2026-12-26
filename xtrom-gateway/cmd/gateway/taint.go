@@ -640,7 +640,7 @@ func numberIn(text, digits []byte, num float64, b *scanBudget) bool {
 		i = e
 		b.n--
 		tok := text[s:e]
-		if bytes.IndexAny(tok, ".,") < 0 { // the common case: a plain run of digits, read without allocating
+		if !bytes.ContainsAny(tok, ".,") { // the common case: a plain run of digits, read without allocating
 			if f, err := strconv.ParseFloat(string(tok), 64); err == nil && f == num {
 				return true
 			}
