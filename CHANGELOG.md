@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-26
+
 ### Security
 
 - **A local "ask" no longer replaces a refusal** (Python and TypeScript hooks; `xtrom-sdk` and `xtrom` 0.8.5,
