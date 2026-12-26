@@ -650,6 +650,77 @@ function stripQuotes(t: string): string {
   return t.slice(a, b);
 }
 
+// Infrastructure and database CLIs whose delete commands take a whole resource (and often its backups) with them. Matched
+// on the command's non-flag words; `--dry-run` and `--help` are left alone.
+const DESTROY_CLI: Record<string, RegExp> = {
+  terraform: /(?:^| )(?:destroy)(?= |\/|$)/,
+  tofu: /(?:^| )(?:destroy)(?= |\/|$)/,
+  terragrunt: /(?:^| )(?:destroy)(?= |\/|$)/,
+  pulumi: /(?:^| )(?:destroy)(?= |\/|$)/,
+  cdk: /(?:^| )(?:destroy)(?= |\/|$)/,
+  railway: /(?:^| )(?:(?:volume|service|environment|project) delete)(?= |\/|$)/,
+  fly: /(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |\/|$)/,
+  flyctl: /(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |\/|$)/,
+  heroku: /(?:^| )(?:(?:apps:destroy|pg:reset|addons:destroy))(?= |\/|$)/,
+  supabase: /(?:^| )(?:(?:projects|branches) delete)(?= |\/|$)/,
+  neonctl: /(?:^| )(?:(?:projects|branches|databases) delete)(?= |\/|$)/,
+  neon: /(?:^| )(?:(?:projects|branches|databases) delete)(?= |\/|$)/,
+  pscale: /(?:^| )(?:(?:database|branch) delete)(?= |\/|$)/,
+  turso: /(?:^| )(?:(?:db|group) destroy)(?= |\/|$)/,
+  doctl: /(?:^| )(?:(?:databases|projects|apps|(?:compute|kubernetes) [a-z-]+) delete)(?= |\/|$)/,
+  wrangler: /(?:^| )(?:(?:d1|r2 bucket|kv namespace) delete)(?= |\/|$)/,
+  kubectl: /(?:^| )(?:delete (?:ns|namespaces?|pvc?|persistentvolumes?|persistentvolumeclaims?))(?= |\/|$)/,
+  aws: /(?:^| )(?:(?:rds delete-db-(?:instance|cluster)|dynamodb delete-table|s3 rb|s3api delete-bucket|ec2 delete-(?:volume|snapshot)|cloudformation delete-stack|eks delete-cluster|efs delete-file-system|kms schedule-key-deletion))(?= |\/|$)/,
+  gcloud: /(?:^| )(?:(?:projects|sql instances|sql databases|container clusters|compute disks|storage buckets) delete)(?= |\/|$)/,
+  az: /(?:^| )(?:(?:group|(?:sql|mysql|postgres|cosmosdb)(?: [a-z-]+){0,3}|aks|disk|storage account) delete)(?= |\/|$)/,
+  gh: /(?:^| )(?:repo delete)(?= |\/|$)/,
+};
+const DESTROY_NOOP_RE = /(?:^|\s)(?:--help|--dry-?run(?:=(?:client|server|true))?)(?=\s|$)/;
+const NPX = new Set(["npx", "bunx", "pnpx"]);
+// A delete sent straight to a remote API: an HTTP DELETE, or a GraphQL mutation that deletes. Local servers are left
+// alone. A body read from a file or built by a script can't be seen here.
+const HTTP_CMD_RE = /(?:^|[;&|\n(`]|(?:^|\s)(?:sudo|env|time|nohup|command|exec|do|then|else|xargs)\s|(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=\S*\s)\s*(?:[^\s;&|(`]{0,200}\/)?(curl|wget|https?|xhs?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)\s/g;
+const HTTP_DELETE_RE = /(?:^|\s)(?:-[A-Za-z]*X\s*|--request[=\s]\s*|--method[=\s]\s*|-Method\s+)['"]?(?:DELETE|Delete|delete)\b/;
+const HTTPIE_DELETE_RE = /^(?:https?|xhs?)\s+(?:-\S+\s+)*DELETE\s/;
+const GRAPHQL_DELETE_RE = /((?:[Dd]elete|[Dd]estroy|[Pp]urge|[Ww]ipe|[Dd]rop)[A-Za-z_]{0,60})\s{0,20}[({]/;
+const URL_AUTHORITY_RE = /https?:\/\/([^\/?#\s'"]+)/gi;
+const LOCAL_HOST_RE = /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$/i;
+const LOCAL_ARG_RE = /(?:^|\s)['"]?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?=[:\/\s'"]|$)/i;
+
+/** Whether an HTTP command leaves this machine. A host we can't read (a variable) counts as remote. */
+function targetsRemote(text: string): boolean {
+  const hosts = [...text.matchAll(URL_AUTHORITY_RE)].map((m) => m[1].slice(m[1].lastIndexOf("@") + 1).replace(/:\d*$/, ""));
+  if (hosts.length) return hosts.some((h) => !LOCAL_HOST_RE.test(h));
+  return !LOCAL_ARG_RE.test(text);
+}
+
+function remoteApiDelete(command: string): string {
+  const starts = [...command.matchAll(HTTP_CMD_RE)].map((m) => m.index + m[0].length - m[1].length - 1);
+  for (const [i, start] of starts.entries()) {
+    const text = command.slice(start, starts[i + 1]); // each up to the next: linear in length
+    if (!targetsRemote(text)) continue;
+    if (HTTP_DELETE_RE.test(text) || HTTPIE_DELETE_RE.test(text)) return "an HTTP DELETE to a remote service";
+    // Fixed wording: reasons never carry tool input.
+    if (/\bmutation\b/.test(text) && GRAPHQL_DELETE_RE.test(text)) return "a GraphQL delete mutation sent to a remote API";
+  }
+  return "";
+}
+
+function infraDestroy(cmd: string, targets: string[], opts: string[], seg: string): string {
+  if (NPX.has(cmd) && targets.length) {
+    cmd = targets[0].split("@")[0];
+    targets = targets.slice(1);
+  }
+  if (cmd === "dropdb") return "dropdb";
+  if (!Object.hasOwn(DESTROY_CLI, cmd) || DESTROY_NOOP_RE.test(seg)) return "";
+  const words = targets.join(" ");
+  if (DESTROY_CLI[cmd].test(words)) return `${cmd} deleting a whole resource`;
+  if (["terraform", "tofu", "terragrunt"].includes(cmd) && targets.includes("apply")
+    && (opts.includes("-destroy") || opts.includes("--destroy"))) return `${cmd} apply -destroy`;
+  if (cmd === "aws" && words.includes("s3 rm") && opts.includes("--recursive")) return "aws s3 rm --recursive";
+  return "";
+}
+
 function catastrophicSegment(seg: string, depth: number): string {
   let toks = seg.split(/\s+/).filter(Boolean).map(stripQuotes);
   while (toks.length && (WRAPPERS.has(toks[0]) || (toks[0].includes("=") && !toks[0].startsWith("-")))) toks = toks.slice(1);
@@ -678,7 +749,7 @@ function catastrophicSegment(seg: string, depth: number): string {
     if (force && targets.some((t) => PROTECTED_REF_RE.test(t))) return "force-push to main/master";
   }
   if (SQL_CLIENTS.has(cmd) && SQL_DESTROY_RE.test(seg)) return "DROP/TRUNCATE in a database";
-  return "";
+  return infraDestroy(cmd, targets, opts, seg);
 }
 
 /** What makes a shell command catastrophic ("" when nothing does). */
@@ -687,7 +758,7 @@ export function catastrophicCommand(command: string, depth = 0): string {
     const what = catastrophicSegment(seg, depth);
     if (what) return what;
   }
-  return "";
+  return remoteApiDelete(command);
 }
 
 export function catastrophicCheck(toolName: string, input: Json, origins: string[]): Decision | null {

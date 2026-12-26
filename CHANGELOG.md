@@ -6,6 +6,17 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Coding agents ask before deleting infrastructure or data through an API or a cloud CLI, even in a clean session**
+  (Python and TypeScript hooks). An HTTP `DELETE` or a GraphQL delete mutation sent to a remote host with `curl`,
+  `wget`, HTTPie or PowerShell now needs a person, as do `terraform destroy` and the delete commands of common cloud,
+  hosting and database CLIs (`railway volume delete`, `aws rds delete-db-instance`, `kubectl delete namespace`,
+  `dropdb`…). Before, these ran without a prompt unless the session had read untrusted content. Agents that can't ask
+  (Cursor, Codex, Gemini CLI, Windsurf, Devin Desktop) block them with the reason. Requests to localhost, `--dry-run`
+  and `terraform plan -destroy` are left alone. Not covered: a request body read from a file, or a delete made inside
+  a script or by an MCP tool.
+
 ### Changed
 
 - **Gateway dependencies updated:** AWS SDK for Go v2 1.49.1 (config 1.33.30, IAM 1.71.0, S3 1.118.1, Secrets
