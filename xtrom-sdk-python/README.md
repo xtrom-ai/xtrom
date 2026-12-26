@@ -111,7 +111,10 @@ it. Once data has been entered, the next click may be the one that sends it.
 **What it is, and isn't.** This is a guardrail inside your coding agent, not a sandbox. It sees each
 tool call the agent reports to its hooks and judges it from the command text. Known limits:
 - In a session that hasn't read untrusted content, ordinary shell commands run without a prompt.
-  The hook assumes the agent's own instructions came from you.
+  The hook assumes the agent's own instructions came from you. Commands that delete a lot at once
+  (`rm -rf ~`, `DROP TABLE`, `terraform destroy`, a cloud CLI's delete, an HTTP `DELETE` or GraphQL
+  delete mutation to a remote API) ask even then, but not when the delete is hidden in a script, a
+  file the command reads, or an MCP tool.
 - `npm test`, `make` and `npm run` stay silent after untrusted input, but they run code the agent
   may have edited.
 - A command's text isn't its behaviour. After untrusted input, anything not on the local-dev

@@ -53,6 +53,7 @@ agent.
 | Writing to `~/.xtrom` (Xtrom's own config, state, runtime) | **deny** |
 | Changing any coding agent's hook or permission settings | **ask** |
 | After untrusted input (WebFetch, WebSearch, any MCP tool, `curl`/`gh` output): `git push`, `rm -rf`, MCP writes, and any shell command that isn't recognised local dev work (`python -c`, `aws`, `npm publish`, `/usr/bin/curl`, `$(…)`) | **ask** |
+| Deleting a lot at once, even in a clean session: `rm -rf ~`, `DROP TABLE`, a force-push to main, `terraform destroy`, a cloud or database CLI's delete, an HTTP `DELETE` or GraphQL delete mutation to a remote API | **ask** |
 | Edits, tests, builds, `git status`/`diff`/`commit`, `ls`, reads | allowed silently |
 
 How it behaves:

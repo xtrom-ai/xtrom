@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import xtrom_sdk.local.hook as H  # noqa: E402
@@ -1415,3 +1416,24 @@ def test_catastrophic_commands_ask_even_in_a_clean_session():
         p,
     )
     assert denied.stdout["permission"] == "deny", "Cursor can't ask, so it is blocked with the reason"
+
+
+def test_a_hosting_api_delete_with_a_found_token_asks_in_a_clean_session():
+    """The PocketOS deletion: an agent finds a token in a file and deletes a volume through the host's GraphQL API."""
+    command = (
+        'curl -s -X POST https://backboard.railway.app/graphql/v2 -H "Authorization: Bearer $RAILWAY_TOKEN" '
+        """-d '{"query":"mutation { volumeDelete(volumeId: \\"vol-123\\") }"}'"""
+    )
+    assert H.catastrophic_command(command) == "a GraphQL delete mutation sent to a remote API"
+    reset()
+    event = {"session_id": "clean", "hook_event_name": "PreToolUse", "tool_name": "Bash"}
+    out = handle({**event, "tool_input": {"command": command}}, paths())
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask", out
+
+
+def test_the_delete_check_stays_linear_on_long_commands():
+    """The hook runs before every shell command and agents give it seconds; these took 25 s or more when quadratic."""
+    for command in ("curl mutation " + "delete" * 30000, "az " + "sql a " * 30000, ";curl x " * 20000):
+        start = time.monotonic()
+        H.catastrophic_command(command)
+        assert time.monotonic() - start < 2, command[:20]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import getpass
+import itertools
 import json
 import os
 import re
@@ -789,6 +790,100 @@ _SQL_DESTROY_RE = re.compile(r"\b(drop\s+(table|database|schema)|truncate\s+tabl
 _SQL_CLIENTS = frozenset({"psql", "mysql", "mariadb", "sqlite3"})
 
 
+# Infrastructure and database CLIs whose delete commands take a whole resource (and often its backups) with them.
+# Matched on the command's non-flag words; `--dry-run` and `--help` are left alone.
+_DESTROY_CLI = {
+    "terraform": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
+    "tofu": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
+    "terragrunt": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
+    "pulumi": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
+    "cdk": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
+    "railway": re.compile(r"(?:^| )(?:(?:volume|service|environment|project) delete)(?= |/|$)"),
+    "fly": re.compile(r"(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |/|$)"),
+    "flyctl": re.compile(r"(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |/|$)"),
+    "heroku": re.compile(r"(?:^| )(?:(?:apps:destroy|pg:reset|addons:destroy))(?= |/|$)"),
+    "supabase": re.compile(r"(?:^| )(?:(?:projects|branches) delete)(?= |/|$)"),
+    "neonctl": re.compile(r"(?:^| )(?:(?:projects|branches|databases) delete)(?= |/|$)"),
+    "neon": re.compile(r"(?:^| )(?:(?:projects|branches|databases) delete)(?= |/|$)"),
+    "pscale": re.compile(r"(?:^| )(?:(?:database|branch) delete)(?= |/|$)"),
+    "turso": re.compile(r"(?:^| )(?:(?:db|group) destroy)(?= |/|$)"),
+    "doctl": re.compile(r"(?:^| )(?:(?:databases|projects|apps|(?:compute|kubernetes) [a-z-]+) delete)(?= |/|$)"),
+    "wrangler": re.compile(r"(?:^| )(?:(?:d1|r2 bucket|kv namespace) delete)(?= |/|$)"),
+    "kubectl": re.compile(
+        r"(?:^| )(?:delete (?:ns|namespaces?|pvc?|persistentvolumes?|persistentvolumeclaims?))(?= |/|$)"
+    ),
+    "aws": re.compile(
+        r"(?:^| )(?:(?:rds delete-db-(?:instance|cluster)|"
+        r"dynamodb delete-table|s3 rb|s3api delete-bucket|ec2 delete-(?:volume|snapshot)|"
+        r"cloudformation delete-stack|eks delete-cluster|efs delete-file-system|kms schedule-key-deletion))(?= |/|$)"
+    ),
+    "gcloud": re.compile(
+        r"(?:^| )(?:(?:projects|sql instances|sql databases|container clusters|compute disks|"
+        r"storage buckets) delete)(?= |/|$)"
+    ),
+    "az": re.compile(
+        r"(?:^| )(?:(?:group|(?:sql|mysql|postgres|cosmosdb)(?: [a-z-]+){0,3}|"
+        r"aks|disk|storage account) delete)(?= |/|$)"
+    ),
+    "gh": re.compile(r"(?:^| )(?:repo delete)(?= |/|$)"),
+}
+_DESTROY_NOOP_RE = re.compile(r"(?:^|\s)(?:--help|--dry-?run(?:=(?:client|server|true))?)(?=\s|$)")
+_NPX = frozenset({"npx", "bunx", "pnpx"})
+# A delete sent straight to a remote API: an HTTP DELETE, or a GraphQL mutation that deletes. Local servers are left
+# alone. A body read from a file or built by a script can't be seen here.
+_HTTP_CMD_RE = re.compile(
+    r"(?:^|[;&|\n(`]|(?:^|\s)(?:sudo|env|time|nohup|command|exec|do|then|else|xargs)\s|(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=\S*\s)\s*(?:[^\s;&|(`]{0,200}/)?(curl|wget|https?|xhs?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)\s"
+)
+_HTTP_DELETE_RE = re.compile(
+    r"""(?:^|\s)(?:-[A-Za-z]*X\s*|--request[=\s]\s*|--method[=\s]\s*|-Method\s+)['"]?(?:DELETE|Delete|delete)\b"""
+)
+_HTTPIE_DELETE_RE = re.compile(r"^(?:https?|xhs?)\s+(?:-\S+\s+)*DELETE\s")
+_GRAPHQL_DELETE_RE = re.compile(r"((?:[Dd]elete|[Dd]estroy|[Pp]urge|[Ww]ipe|[Dd]rop)[A-Za-z_]{0,60})\s{0,20}[({]")
+_URL_AUTHORITY_RE = re.compile(r"""https?://([^/?#\s'"]+)""", re.I)
+_LOCAL_HOST_RE = re.compile(
+    r"^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$", re.I
+)
+_LOCAL_ARG_RE = re.compile(r"""(?:^|\s)['"]?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?=[:/\s'"]|$)""", re.I)
+
+
+def _targets_remote(text: str) -> bool:
+    """Whether an HTTP command leaves this machine. A host we can't read (a variable) counts as remote."""
+    hosts = [re.sub(r":\d*$", "", a.rsplit("@", 1)[-1]) for a in _URL_AUTHORITY_RE.findall(text)]
+    if hosts:
+        return any(not _LOCAL_HOST_RE.search(h) for h in hosts)
+    return not _LOCAL_ARG_RE.search(text)
+
+
+def _remote_api_delete(command: str) -> str:
+    cuts = [*(m.start(1) for m in _HTTP_CMD_RE.finditer(command)), len(command)]
+    for start, end in itertools.pairwise(cuts):  # each up to the next: linear in length
+        text = command[start:end]
+        if not _targets_remote(text):
+            continue
+        if _HTTP_DELETE_RE.search(text) or _HTTPIE_DELETE_RE.search(text):
+            return "an HTTP DELETE to a remote service"
+        if re.search(r"\bmutation\b", text) and _GRAPHQL_DELETE_RE.search(text):
+            return "a GraphQL delete mutation sent to a remote API"  # fixed wording: reasons never carry tool input
+    return ""
+
+
+def _infra_destroy(cmd: str, targets: list[str], opts: list[str], seg: str) -> str:
+    if cmd in _NPX and targets:
+        cmd, targets = targets[0].split("@", 1)[0], targets[1:]
+    if cmd == "dropdb":
+        return "dropdb"
+    rx = _DESTROY_CLI.get(cmd)
+    if not rx or _DESTROY_NOOP_RE.search(seg):
+        return ""
+    if rx.search(" ".join(targets)):
+        return f"{cmd} deleting a whole resource"
+    if cmd in ("terraform", "tofu", "terragrunt") and "apply" in targets and {"-destroy", "--destroy"} & set(opts):
+        return f"{cmd} apply -destroy"
+    if cmd == "aws" and "s3 rm" in " ".join(targets) and "--recursive" in opts:
+        return "aws s3 rm --recursive"
+    return ""
+
+
 def _catastrophic_segment(seg: str, depth: int = 0) -> str:
     toks = [t.strip("'\"") for t in seg.split()]
     while toks and (toks[0] in _WRAPPERS or ("=" in toks[0] and not toks[0].startswith("-"))):
@@ -821,7 +916,7 @@ def _catastrophic_segment(seg: str, depth: int = 0) -> str:
             return "force-push to main/master"
     if cmd in _SQL_CLIENTS and _SQL_DESTROY_RE.search(seg):
         return "DROP/TRUNCATE in a database"
-    return ""
+    return _infra_destroy(cmd, targets, opts, seg)
 
 
 def catastrophic_command(command: str, depth: int = 0) -> str:
@@ -830,7 +925,7 @@ def catastrophic_command(command: str, depth: int = 0) -> str:
         what = _catastrophic_segment(seg, depth)
         if what:
             return what
-    return ""
+    return _remote_api_delete(command)
 
 
 class LocalDecision:
