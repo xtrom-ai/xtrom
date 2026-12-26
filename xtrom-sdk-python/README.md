@@ -65,7 +65,7 @@ any coding agent's hook or permission settings always ask. Later sinks such as f
 outbound MCP tools are adjudicated by `xtrom-engine`. `BLOCK` becomes the agent's deny,
 `STEP_UP` asks you (or blocks, where the agent can't ask), and `ALLOW` stays silent. Hook processes are short-lived, so Xtrom persists
 only metadata taint state under `~/.xtrom/local/sessions/` and appends a metadata-only audit line
-to `~/.xtrom/local/audit.jsonl` (tool name, verdict, reason code, taint origins, timestamp,
+to `~/.xtrom/local/audit.jsonl` (tool name, verdict, reason code, matching rule, taint origins, timestamp,
 session id; no raw tool arguments). If state is corrupt or unreadable, Xtrom fails safe: it asks
 before sink tools and stays silent for non-sinks.
 
