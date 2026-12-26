@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-26
+
 ### Security
 
 - **The gateway traces short values and refuses undeclared actions after any read** (gateway image and chart). On the
