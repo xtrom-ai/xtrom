@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-26
+
 ### Added
 
 - **Coding agents ask before deleting infrastructure or data through an API or a cloud CLI, even in a clean session**
