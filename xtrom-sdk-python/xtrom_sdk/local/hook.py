@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import getpass
-import itertools
 import json
 import os
 import re
@@ -30,6 +29,7 @@ except ImportError:  # an older engine: taint still works, results just aren't i
     _inspect_result = None  # type: ignore[assignment]
 from xtrom_sdk.local import agents as _agents
 from xtrom_sdk.local import browser as _browser
+from xtrom_sdk.local.destructive import find_destructive
 from xtrom_sdk.local.spool import ensure_shipper, spool_event
 
 # Session-state I/O lives in state.py (persistence timestamps / TTL — not the verdict), re-exported
@@ -675,6 +675,7 @@ def _audit_line(
         "reason_code": getattr(decision, "reason_code", ""),
         "taint_origins": list(origins)[:16],
         "mode": mode,
+        **({"rule": decision.rule} if getattr(decision, "rule", "") else {}),
         **_local_attribution(client),
     }
     with p.audit.open("a") as f:
@@ -750,184 +751,6 @@ def _report(
         pass
 
 
-# Catastrophic shell commands: hard to undo, and wrong far more often than right when an agent runs them. Asked for
-# even in a clean session (routine `rm -rf node_modules` or `rm -rf build` is not). Same rule in the TypeScript SDK;
-# shared cases in xtrom-engine/catastrophic_cases.json.
-_CATASTROPHIC_SPLIT_RE = re.compile(r"[;&|\n]+")
-_CATASTROPHIC_TARGETS = frozenset(
-    {
-        "/",
-        "/*",
-        "~",
-        "~/",
-        "~/*",
-        "$HOME",
-        "$HOME/",
-        "$HOME/*",
-        "${HOME}",
-        "${HOME}/",
-        "${HOME}/*",
-        ".",
-        "./",
-        "./*",
-        "..",
-        "../",
-        "*",
-        "/Users",
-        "/home",
-        "/root",
-        "/etc",
-        "/usr",
-        "/var",
-        "/opt",
-        "/System",
-    }
-)
-_WRAPPERS = frozenset({"sudo", "doas", "nohup", "time", "command", "exec", "env"})
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
-_PROTECTED_REF_RE = re.compile(r"^\+?(HEAD:)?(refs/heads/)?(main|master)$|:(refs/heads/)?(main|master)$")
-_SQL_DESTROY_RE = re.compile(r"\b(drop\s+(table|database|schema)|truncate\s+table)\b", re.I)
-_SQL_CLIENTS = frozenset({"psql", "mysql", "mariadb", "sqlite3"})
-
-
-# Infrastructure and database CLIs whose delete commands take a whole resource (and often its backups) with them.
-# Matched on the command's non-flag words; `--dry-run` and `--help` are left alone.
-_DESTROY_CLI = {
-    "terraform": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
-    "tofu": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
-    "terragrunt": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
-    "pulumi": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
-    "cdk": re.compile(r"(?:^| )(?:destroy)(?= |/|$)"),
-    "railway": re.compile(r"(?:^| )(?:(?:volume|service|environment|project) delete)(?= |/|$)"),
-    "fly": re.compile(r"(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |/|$)"),
-    "flyctl": re.compile(r"(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |/|$)"),
-    "heroku": re.compile(r"(?:^| )(?:(?:apps:destroy|pg:reset|addons:destroy))(?= |/|$)"),
-    "supabase": re.compile(r"(?:^| )(?:(?:projects|branches) delete)(?= |/|$)"),
-    "neonctl": re.compile(r"(?:^| )(?:(?:projects|branches|databases) delete)(?= |/|$)"),
-    "neon": re.compile(r"(?:^| )(?:(?:projects|branches|databases) delete)(?= |/|$)"),
-    "pscale": re.compile(r"(?:^| )(?:(?:database|branch) delete)(?= |/|$)"),
-    "turso": re.compile(r"(?:^| )(?:(?:db|group) destroy)(?= |/|$)"),
-    "doctl": re.compile(r"(?:^| )(?:(?:databases|projects|apps|(?:compute|kubernetes) [a-z-]+) delete)(?= |/|$)"),
-    "wrangler": re.compile(r"(?:^| )(?:(?:d1|r2 bucket|kv namespace) delete)(?= |/|$)"),
-    "kubectl": re.compile(
-        r"(?:^| )(?:delete (?:ns|namespaces?|pvc?|persistentvolumes?|persistentvolumeclaims?))(?= |/|$)"
-    ),
-    "aws": re.compile(
-        r"(?:^| )(?:(?:rds delete-db-(?:instance|cluster)|"
-        r"dynamodb delete-table|s3 rb|s3api delete-bucket|ec2 delete-(?:volume|snapshot)|"
-        r"cloudformation delete-stack|eks delete-cluster|efs delete-file-system|kms schedule-key-deletion))(?= |/|$)"
-    ),
-    "gcloud": re.compile(
-        r"(?:^| )(?:(?:projects|sql instances|sql databases|container clusters|compute disks|"
-        r"storage buckets) delete)(?= |/|$)"
-    ),
-    "az": re.compile(
-        r"(?:^| )(?:(?:group|(?:sql|mysql|postgres|cosmosdb)(?: [a-z-]+){0,3}|"
-        r"aks|disk|storage account) delete)(?= |/|$)"
-    ),
-    "gh": re.compile(r"(?:^| )(?:repo delete)(?= |/|$)"),
-}
-_DESTROY_NOOP_RE = re.compile(r"(?:^|\s)(?:--help|--dry-?run(?:=(?:client|server|true))?)(?=\s|$)")
-_NPX = frozenset({"npx", "bunx", "pnpx"})
-# A delete sent straight to a remote API: an HTTP DELETE, or a GraphQL mutation that deletes. Local servers are left
-# alone. A body read from a file or built by a script can't be seen here.
-_HTTP_CMD_RE = re.compile(
-    r"(?:^|[;&|\n(`]|(?:^|\s)(?:sudo|env|time|nohup|command|exec|do|then|else|xargs)\s|(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=\S*\s)\s*(?:[^\s;&|(`]{0,200}/)?(curl|wget|https?|xhs?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)\s"
-)
-_HTTP_DELETE_RE = re.compile(
-    r"""(?:^|\s)(?:-[A-Za-z]*X\s*|--request[=\s]\s*|--method[=\s]\s*|-Method\s+)['"]?(?:DELETE|Delete|delete)\b"""
-)
-_HTTPIE_DELETE_RE = re.compile(r"^(?:https?|xhs?)\s+(?:-\S+\s+)*DELETE\s")
-_GRAPHQL_DELETE_RE = re.compile(r"((?:[Dd]elete|[Dd]estroy|[Pp]urge|[Ww]ipe|[Dd]rop)[A-Za-z_]{0,60})\s{0,20}[({]")
-_URL_AUTHORITY_RE = re.compile(r"""https?://([^/?#\s'"]+)""", re.I)
-_LOCAL_HOST_RE = re.compile(
-    r"^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$", re.I
-)
-_LOCAL_ARG_RE = re.compile(r"""(?:^|\s)['"]?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?=[:/\s'"]|$)""", re.I)
-
-
-def _targets_remote(text: str) -> bool:
-    """Whether an HTTP command leaves this machine. A host we can't read (a variable) counts as remote."""
-    hosts = [re.sub(r":\d*$", "", a.rsplit("@", 1)[-1]) for a in _URL_AUTHORITY_RE.findall(text)]
-    if hosts:
-        return any(not _LOCAL_HOST_RE.search(h) for h in hosts)
-    return not _LOCAL_ARG_RE.search(text)
-
-
-def _remote_api_delete(command: str) -> str:
-    cuts = [*(m.start(1) for m in _HTTP_CMD_RE.finditer(command)), len(command)]
-    for start, end in itertools.pairwise(cuts):  # each up to the next: linear in length
-        text = command[start:end]
-        if not _targets_remote(text):
-            continue
-        if _HTTP_DELETE_RE.search(text) or _HTTPIE_DELETE_RE.search(text):
-            return "an HTTP DELETE to a remote service"
-        if re.search(r"\bmutation\b", text) and _GRAPHQL_DELETE_RE.search(text):
-            return "a GraphQL delete mutation sent to a remote API"  # fixed wording: reasons never carry tool input
-    return ""
-
-
-def _infra_destroy(cmd: str, targets: list[str], opts: list[str], seg: str) -> str:
-    if cmd in _NPX and targets:
-        cmd, targets = targets[0].split("@", 1)[0], targets[1:]
-    if cmd == "dropdb":
-        return "dropdb"
-    rx = _DESTROY_CLI.get(cmd)
-    if not rx or _DESTROY_NOOP_RE.search(seg):
-        return ""
-    if rx.search(" ".join(targets)):
-        return f"{cmd} deleting a whole resource"
-    if cmd in ("terraform", "tofu", "terragrunt") and "apply" in targets and {"-destroy", "--destroy"} & set(opts):
-        return f"{cmd} apply -destroy"
-    if cmd == "aws" and "s3 rm" in " ".join(targets) and "--recursive" in opts:
-        return "aws s3 rm --recursive"
-    return ""
-
-
-def _catastrophic_segment(seg: str, depth: int = 0) -> str:
-    toks = [t.strip("'\"") for t in seg.split()]
-    while toks and (toks[0] in _WRAPPERS or ("=" in toks[0] and not toks[0].startswith("-"))):
-        toks = toks[1:]
-    if not toks:
-        return ""
-    cmd, args = toks[0].rsplit("/", 1)[-1], toks[1:]
-    opts = [a for a in args if a.startswith("-")]
-    targets = [a for a in args if not a.startswith("-")]
-    short = "".join(o[1:] for o in opts if not o.startswith("--"))
-    if cmd in _SHELLS and "-c" in args and depth < 2:
-        inner = seg.split("-c", 1)[1].strip().strip("'\"")
-        return catastrophic_command(inner, depth + 1)
-    if cmd == "rm":
-        if "--no-preserve-root" in args:
-            return "rm --no-preserve-root"
-        recursive = "r" in short.lower() or "--recursive" in opts
-        hit = next((t for t in targets if t in _CATASTROPHIC_TARGETS), None)
-        if recursive and hit:
-            return f"rm -r {hit}"
-    if cmd == "dd" and any(a.startswith("of=/dev/") for a in args):
-        return "dd onto a device"
-    if cmd.startswith("mkfs"):
-        return cmd
-    if cmd in ("chmod", "chown") and "R" in short and any(t in _CATASTROPHIC_TARGETS for t in targets):
-        return f"{cmd} -R on a whole tree"
-    if cmd == "git" and "push" in args:
-        force = "f" in short or any(o.startswith("--force") for o in opts) or any(t.startswith("+") for t in targets)
-        if force and any(_PROTECTED_REF_RE.search(t) for t in targets):
-            return "force-push to main/master"
-    if cmd in _SQL_CLIENTS and _SQL_DESTROY_RE.search(seg):
-        return "DROP/TRUNCATE in a database"
-    return _infra_destroy(cmd, targets, opts, seg)
-
-
-def catastrophic_command(command: str, depth: int = 0) -> str:
-    """What makes a shell command catastrophic ("" when nothing does)."""
-    for seg in _CATASTROPHIC_SPLIT_RE.split(command):
-        what = _catastrophic_segment(seg, depth)
-        if what:
-            return what
-    return _remote_api_delete(command)
-
-
 class LocalDecision:
     """A hook-level verdict that never reached the engine (tamper guard, fail-safe)."""
 
@@ -937,6 +760,7 @@ class LocalDecision:
         self.verdict, self.action, self.layer = verdict, action, layer
         self.reason, self.reason_code = reason, reason_code
         self.policy_version, self.sink_class = "", ""
+        self.rule = ""  # which rule of a check matched, for the local audit log
         # No proven per-arg taint at hook level; the session's taint is CONTEXT taint, reported as
         # coarse tags (never the raw origin, which can carry a host).
         self.tainted = False
@@ -946,21 +770,28 @@ class LocalDecision:
         self.latency_us = 0
 
 
-def catastrophic_check(tool_name: str, tool_input: dict[str, Any], origins: list[str]) -> LocalDecision | None:
+def catastrophic_check(
+    tool_name: str, tool_input: dict[str, Any], origins: list[str], can_ask: bool = True
+) -> LocalDecision | None:
+    """Shell commands that are hard to undo, and wrong far more often than right when an agent runs them
+    (destructive.py). Asked for even in a clean session. Where the agent can only block, deletes to private addresses go
+    through."""
     if tool_name not in {"Bash", "PowerShell"}:
         return None
-    what = catastrophic_command(str(tool_input.get("command") or ""))
-    if not what:
+    hit = find_destructive(str(tool_input.get("command") or ""), tool_name == "PowerShell", private_ok=not can_ask)
+    if not hit:
         return None
-    return LocalDecision(
+    decision = LocalDecision(
         Verdict.STEP_UP,
         "shell_catastrophic",
         "local:destructive",
-        f"This can delete or overwrite a lot at once ({what}) and is hard to undo. Confirm it's something you "
+        f"This can delete or overwrite a lot at once ({hit[1]}) and is hard to undo. Confirm it's something you "
         "asked for.",
         "local.catastrophic",
         origins,
     )
+    decision.rule = hit[0]
+    return decision
 
 
 def tamper_check(tool_name: str, tool_input: dict[str, Any], origins: list[str]) -> LocalDecision | None:
@@ -1036,7 +867,7 @@ def _decision_word(verdict: Any) -> str | None:
 
 
 def evaluate(
-    payload: dict[str, Any], p: LocalPaths | None = None, client: str = "claude-code"
+    payload: dict[str, Any], p: LocalPaths | None = None, client: str = "claude-code", can_ask: bool = True
 ) -> tuple[str | None, str]:
     """Canonical payload in, ('deny'|'ask'|None, reason) out. Records taint on PostToolUse."""
     p = p or paths()
@@ -1073,11 +904,19 @@ def evaluate(
     if event != _agents.PRE:
         return None, ""
     try:
-        decision = (
-            tamper_check(tool_name, tool_input, origins)
-            or catastrophic_check(tool_name, tool_input, origins)
-            or decide(payload, state, state_ok, client)
+        decision: Any = tamper_check(tool_name, tool_input, origins) or catastrophic_check(
+            tool_name, tool_input, origins, can_ask
         )
+        if decision is None or decision.verdict is not Verdict.BLOCK:
+            # A local "ask" never softens the engine's refusal: `curl -X DELETE -d @~/.ssh/id_rsa …` is still blocked.
+            try:
+                judged = decide(payload, state, state_ok, client)
+            except Exception:
+                if decision is None:
+                    raise
+            else:
+                if decision is None or judged.verdict is Verdict.BLOCK:
+                    decision = judged
     except Exception:
         action, is_sink = classify_tool(tool_name, tool_input)
         if not is_sink:
@@ -1116,7 +955,7 @@ def handle_agent(
 ) -> _agents.HookOutput:
     adapter = _agents.get(agent)
     payload = adapter.normalize(raw, event_hint)
-    word, reason = evaluate(payload, p, adapter.client)
+    word, reason = evaluate(payload, p, adapter.client, adapter.can_ask)
     return adapter.render(str(payload.get("hook_event_name") or ""), word, reason)
 
 

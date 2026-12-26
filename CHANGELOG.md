@@ -12,10 +12,25 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (Python and TypeScript hooks). An HTTP `DELETE` or a GraphQL delete mutation sent to a remote host with `curl`,
   `wget`, HTTPie or PowerShell now needs a person, as do `terraform destroy` and the delete commands of common cloud,
   hosting and database CLIs (`railway volume delete`, `aws rds delete-db-instance`, `kubectl delete namespace`,
-  `dropdb`…). Before, these ran without a prompt unless the session had read untrusted content. Agents that can't ask
-  (Cursor, Codex, Gemini CLI, Windsurf, Devin Desktop) block them with the reason. Requests to localhost, `--dry-run`
-  and `terraform plan -destroy` are left alone. Not covered: a request body read from a file, or a delete made inside
-  a script or by an MCP tool.
+  `dropdb`…). Before, most of these ran without a prompt unless the session had read untrusted content. Agents that
+  can't ask (Cursor, Codex, Gemini CLI, Windsurf, Devin Desktop) block them and say to run the command yourself; there,
+  deletes to private addresses and `.test` hosts go through. Requests to localhost, `--dry-run` and
+  `terraform plan -destroy` are left alone. Not covered: a request body read from a file, or a delete made inside a
+  script, by an interpreter's code or by an MCP tool.
+- The local audit log names the rule that matched (`rule`: `http_delete`, `infra_cli`, `sql`…), so a noisy one can be
+  found. It stays on the machine.
+
+### Security
+
+- **A local "ask" no longer replaces a refusal** (Python and TypeScript hooks). A command that both sent a secret out
+  and did something the hook asks about by itself, such as `rm -rf ~` or a change to an agent's settings, was asked
+  about instead of blocked. The stricter answer now stands.
+
+### Fixed
+
+- **Commands that only mention a delete no longer ask** (Python and TypeScript hooks). The check reads quotes, heredocs
+  and comments as a shell does, so a commit message, a search or a README containing `rm -rf ~` is left alone. It also
+  sees through `sudo -u`, `timeout`, `( … )`, `bash -lc`, `$(…)` and package runners such as `pnpm dlx`.
 
 ### Changed
 
