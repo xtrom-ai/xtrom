@@ -36,14 +36,17 @@ canonical text, 256 short outputs and 1,024 hosts, evicting oldest first. A larg
 wider winnowing window, so it costs at most ≈ 1/8 of the budget. That keeps the 8 most recent
 results indexed; a 1 MB result is still matched on any shared run of about 1 KB. Only the
 first 1 MB of each result is indexed, and only 4 KB at each end of it feeds the short-excerpt
-text store.
+text store. Values too short to fingerprint (an amount, an id, a name) are matched exactly against
+the last 128 KB of output as written, 8 KB at each end of each result; one argument's lookups are
+capped, and past the cap the value counts as copied (origin `mcp:scan-limit`, counted in
+`xtrom_taint_scan_limit_total`: a result built to make lookups costly).
 
 Session state is created only when a relayed result is recorded, so a request with an invented
 `Mcp-Session-Id` allocates nothing. Sessions live in an LRU (`XTROM_MCP_MAX_SESSIONS`, default
 256) with a 6-hour idle TTL. A session evicted because the cap was reached is tombstoned. If it
 comes back, every argument to a sink tool is treated as untrusted (`mcp:session-evicted`) until
 a new session starts. Evictions are counted in `xtrom_mcp_taint_session_evictions_total`, and the
-worst case is about 0.7 MB per session.
+worst case is about 0.85 MB per session.
 
 Tools whose names start with a read verb (`get_`, `list_`, `read_`, `search_`, …) are not
 treated as sinks by the verb set.

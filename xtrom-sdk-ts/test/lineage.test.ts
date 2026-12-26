@@ -43,6 +43,19 @@ test("list fields and links are extracted exactly like the engine reference", ()
   for (const x of g.links) assert.deepEqual(extractLinks(x.text), x.want, x.text);
 });
 
+test("whether a value came from untrusted output, and its lineage, matches the engine reference", () => {
+  const g = golden();
+  assert.ok(g.derive.length >= 8);
+  for (const x of g.derive) {
+    const s = new Session("derive", { policy: defaultPolicy() });
+    for (const o of x.outputs) s.markUntrusted(o, "golden");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the tracker is internal; this pins its rule
+    const lab = (s as any).tracker.labelFor(x.value);
+    assert.equal(lab.trust === "UNTRUSTED", x.untrusted, x.note);
+    if (x.untrusted) assert.equal(lab.lineage, x.lineage, x.note);
+  }
+});
+
 // ── the session reports lineage (mirrors xtrom-sdk-python/tests/test_lineage.py) ────────────────────────────────
 import { Session, BlockedError, StepUpRequired } from "../src/index.ts";
 

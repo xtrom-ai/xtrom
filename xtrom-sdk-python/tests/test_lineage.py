@@ -195,3 +195,24 @@ def test_the_next_step_is_a_clean_sentence_and_names_nothing_but_the_argument():
     with pytest.raises(BlockedError) as e:
         send_money(recipient="UK123", amount="5000")
     assert "]. Next: " in str(e.value) and e.value.next_step.startswith("'amount' came from untrusted content")
+
+
+def test_golden_derive():
+    """Whether a value came from untrusted output, and its lineage: the shared derive cases (lineage_golden.json)."""
+    import json
+    import os
+
+    from xtrom.core import Trust
+
+    here = os.path.dirname(__file__)
+    with open(os.path.join(here, "..", "..", "xtrom-engine", "lineage_golden.json")) as f:
+        cases = json.load(f)["derive"]
+    assert len(cases) >= 8
+    for x in cases:
+        t = _TaintTracker()
+        for o in x["outputs"]:
+            t.record(o, Trust.UNTRUSTED, "golden")
+        lab = t.label_for(x["value"])
+        assert (lab.trust is Trust.UNTRUSTED) == x["untrusted"], x["note"]
+        if x["untrusted"]:
+            assert lab.lineage == x["lineage"], x["note"]

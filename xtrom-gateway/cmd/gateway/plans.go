@@ -257,10 +257,15 @@ func extractChoices(result any, field string) []string {
 }
 
 // validatePlanSteps refuses a plan the matcher could never honour safely: a destination left to a slot, an
-// argument under two rules, an unknown slot kind, or sizes past the caps.
+// argument under two rules, an unknown slot kind, or sizes past the caps. A plan with no steps is valid and the
+// strictest: a request that implies no action declares none, so any sink after untrusted content is refused
+// (ifc.unrequested_action), as an empty plan is in the SDKs. The steps field itself is required.
 func validatePlanSteps(steps []planStep) error {
-	if len(steps) == 0 || len(steps) > planStepsMax {
-		return fmt.Errorf("a plan has 1 to %d steps", planStepsMax)
+	if steps == nil {
+		return fmt.Errorf("a plan needs steps (an empty list when the request implies no action)")
+	}
+	if len(steps) > planStepsMax {
+		return fmt.Errorf("a plan has at most %d steps", planStepsMax)
 	}
 	for i, s := range steps {
 		if s.Action == "" || len(s.Action) > 128 {
