@@ -106,6 +106,8 @@ export function verifyManifest(signedJson: string, opts: { keys?: Record<string,
     const payload = Buffer.from(wrapper.payload, "base64");
     const sig = Buffer.from(wrapper.sig, "base64");
     const key = createPublicKey(ring[kid]);
+    // ES256 only: a release key of any other type or curve is refused, never tried (mirrors updater.py).
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return null;
     if (!cryptoVerify("sha256", payload, key, sig)) return null; // ES256 over the RAW bytes (DER sig)
     const m = JSON.parse(payload.toString("utf8")) as Manifest;  // verify-then-parse
     if (!m || typeof m !== "object" || typeof m.artifacts !== "object") return null;
@@ -123,16 +125,32 @@ export function sha256Hex(bytes: Buffer | Uint8Array): string {
 
 export interface UpdatePlan { mediator: string; version: string; url: string; sha256: string }
 
+/** Only https, with a host and no credentials. Applied on the CLIENT to every update URL, the unsigned
+ *  manifest URL from the directive included: the threat model assumes a compromised control plane, so a
+ *  server-side check alone can't stop it pointing agents at file:, data:, http: or internal hosts. */
+export function secureUrl(url: unknown): boolean {
+  if (typeof url !== "string" || url.length > 2048) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && !!u.hostname && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
 /** Decide whether to update THIS mediator, given a verified manifest and the console directive.
- *  Pure + dependency-free (the security gate, independent of crypto). Returns null = do nothing. */
+ *  Pure + dependency-free (the security gate, independent of crypto). Returns null = do nothing.
+ *  Installs EXACTLY the operator's target: a manifest naming any other version (newer included) is
+ *  ignored, so pinning a known-good version holds under "auto" too. */
 export function planUpdate(
   manifest: Manifest | null, mediator: string, currentVersion: string,
-  policy: UpdatePolicy, approvedTarget?: string | null,
+  policy: UpdatePolicy, approvedTarget?: string | null, target?: string | null,
 ): UpdatePlan | null {
   if (!manifest || policy === "off") return null;
   const art = manifest.artifacts?.[mediator];
-  if (!art || !art.version || !art.url || !/^[0-9a-f]{64}$/.test(art.sha256 || "")) return null;
+  if (!art || !art.version || !secureUrl(art.url) || !/^[0-9a-f]{64}$/.test(art.sha256 || "")) return null;
   if (!versionBehind(currentVersion, art.version)) return null;         // forward-only (never downgrade/equal)
+  if (target != null && art.version !== target) return null;            // only the version the operator chose
   if (policy === "approve" && approvedTarget !== art.version) return null; // operator must approve THIS target
   return { mediator, version: art.version, url: art.url, sha256: art.sha256 };
 }
@@ -165,13 +183,13 @@ export async function applyUpdate(plan: UpdatePlan, deps: UpdateDeps): Promise<s
 export async function maybeUpdate(args: {
   signedManifestJson: string; mediator: string; currentVersion: string;
   policy: UpdatePolicy; approvedTarget?: string | null; keys?: Record<string, string>;
-  trustPath?: string; deps: UpdateDeps;
+  trustPath?: string; deps: UpdateDeps; target?: string | null;
 }): Promise<string | null> {
   // A verified manifest updates the trust file (revocations, newest issued_at) even with nothing to install.
   const trust = loadTrust(args.trustPath);
   const manifest = verifyManifest(args.signedManifestJson, { keys: args.keys, trust });
   if (manifest) saveTrust(args.trustPath, nextTrust(trust, manifest));
-  const plan = planUpdate(manifest, args.mediator, args.currentVersion, args.policy, args.approvedTarget);
+  const plan = planUpdate(manifest, args.mediator, args.currentVersion, args.policy, args.approvedTarget, args.target);
   if (!plan) return null;
   return applyUpdate(plan, args.deps);
 }
@@ -212,11 +230,12 @@ export async function runUpdateCheck(args: {
     const target = d.targets?.[args.mediator];
     if (!target || !versionBehind(args.currentVersion, target)) return null;   // forward-only
     if (!inRolloutCohort(args.stableId ?? "", d.rollout_percent ?? 100)) return null;  // not in the canary cohort yet
-    if (!d.manifest_url) return null;                          // no distribution configured
+    if (!d.manifest_url || !secureUrl(d.manifest_url)) return null;   // no distribution configured, or not https
     const signed = await args.deps.fetchText(d.manifest_url);
     return maybeUpdate({
       signedManifestJson: signed, mediator: args.mediator, currentVersion: args.currentVersion,
       policy, approvedTarget: d.approved?.[args.mediator], keys: args.keys, trustPath: args.trustPath, deps: args.deps,
+      target,
     });
   } catch {
     return null;                                              // an update check must never break the shipper

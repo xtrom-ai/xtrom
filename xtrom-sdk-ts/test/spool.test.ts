@@ -67,6 +67,7 @@ test("shipper keeps on transient failure, then delivers, drops corrupt, and hear
     assert.equal(existsSync(lockPath(p)), false); // lock released on exit
     const hb = sent.filter((e) => e.kind === "heartbeat");
     assert.ok(hb.length && hb[0].mediator === "sdk-ts"); // liveness heartbeat (restores Enforcement health)
+    assert.ok(["ready", "no_key"].includes(String(hb[0].self_update)), "the heartbeat says whether this install can update itself");
   } finally {
     delete process.env.XTROM_CONTROL_PLANE_URL;
     delete process.env.XTROM_TOKEN;

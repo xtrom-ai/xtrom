@@ -33,6 +33,7 @@ Usage:
                                           Report decision metadata to your team's console, or stop
   xtrom discover [--json]                 List MCP servers in Claude/Cursor/Codex/VS Code configs
   xtrom hook                              Hook entrypoint (invoked by the coding agent)
+  xtrom selftest                          Prove the hook still blocks (exit 0) or not (exit 1)
   xtrom version
 
 Agents (--agent): auto (agents found on this machine; install default), all (uninstall/status
@@ -238,6 +239,13 @@ export async function run(argv: string[]): Promise<number> {
         console.log(`${r.name}\t${r.transport}\t${r.command_or_url}\t${r.source_file}${hints}`);
       }
       return 0;
+    }
+    case "selftest": {
+      // The bar a runtime must pass before it replaces a working one (deployRuntime): it must still BLOCK.
+      const { blocksCanonicalAttack } = await import("./local/selftest.ts");
+      const ok = await blocksCanonicalAttack();
+      console.log(ok ? "ok: the canonical tainted exfiltration is denied" : "FAILED: the hook did not deny the canonical attack");
+      return ok ? 0 : 1;
     }
     case "version":
     case "--version":

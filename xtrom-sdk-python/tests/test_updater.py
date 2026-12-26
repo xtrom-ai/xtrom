@@ -13,6 +13,7 @@ from xtrom_sdk.local.updater import (  # noqa: E402
     maybe_update,
     plan_update,
     run_update_check,
+    secure_url,
     sha256_hex,
     verify_manifest,
     version_behind,
@@ -315,3 +316,125 @@ def test_key_rotation_revocation_and_replay_protection(tmp_path=None):
     assert applied == ["0.5.0"]
     # revocation is monotonic: a later manifest without the list never un-revokes
     assert next_trust(load_trust(trust_path), {"_kid": "rel-2", "issued_at": 60})["revoked"] == ["rel-1"]
+
+
+def test_only_the_operators_target_is_installed():
+    m = _manifest(version="0.5.0")
+    # auto: a newer manifest version than the target is NOT installed (pinning a known-good version holds)
+    assert plan_update(m, "sdk-py", "0.3.1", "auto", target="0.4.0") is None
+    assert plan_update(m, "sdk-py", "0.3.1", "auto", target="0.5.0")["version"] == "0.5.0"
+    # approve: approval and target must both name the artifact's version
+    assert plan_update(m, "sdk-py", "0.3.1", "approve", approved_target="0.5.0", target="0.4.0") is None
+    assert plan_update(m, "sdk-py", "0.3.1", "approve", approved_target="0.5.0", target="0.5.0")["version"] == "0.5.0"
+
+
+def test_update_urls_must_be_https_on_the_client():
+    for ok in ("https://console.xtrom.ai/pkgs/update-manifest.json", "https://pkgs.example.com:8443/m.json"):
+        assert secure_url(ok), ok
+    for bad in (
+        "http://console.xtrom.ai/m.json",
+        "file:///etc/passwd",
+        "ftp://x/m",
+        "data:,{}",
+        "https://user:pw@x/m",
+        "https:///nohost",
+        "",
+        None,
+        42,
+        "https://x/" + "a" * 3000,
+    ):
+        assert not secure_url(bad), bad
+    # an artifact URL that isn't https is never planned, even inside a validly signed manifest
+    m = _manifest(version="0.4.0")
+    m["artifacts"]["sdk-py"]["url"] = "http://console.xtrom.ai/pkgs/x.whl"
+    assert plan_update(m, "sdk-py", "0.3.1", "auto", target="0.4.0") is None
+
+
+def test_a_non_https_manifest_url_from_the_directive_is_never_fetched():
+    fetched = []
+    for url in ("http://internal.example/m.json", "file:///etc/passwd", "https://user:pw@x/m.json"):
+        assert (
+            run_update_check(
+                "sdk-py",
+                "0.3.1",
+                keys={"rel-1": "k"},
+                fetch_directive=lambda url=url: {"policy": "auto", "targets": {"sdk-py": "0.4.0"}, "manifest_url": url},
+                fetch_text=lambda u: fetched.append(u) or "{}",
+                fetch_artifact=lambda u: b"",
+                applier=lambda p, b: True,
+            )
+            is None
+        )
+    assert fetched == []
+
+
+def test_signed_end_to_end_installs_exactly_the_target(tmp_path=None):
+    try:
+        priv, pem = _keypair()
+    except ImportError:
+        return  # crypto extra absent: the verify path is covered by the fail-closed test
+    import tempfile
+
+    art = b"wheel-0.4.0"
+    m = _manifest(version="0.4.0", sha=sha256_hex(art))
+    m["issued_at"] = 10
+    signed = _signed(m, priv, kid="rel-1")
+    installed = []
+    with tempfile.TemporaryDirectory() as d:
+        common = dict(
+            keys={"rel-1": pem},
+            trust_path=os.path.join(d, "t.json"),
+            fetch_text=lambda u: signed,
+            fetch_artifact=lambda u: art,
+            applier=lambda p, b: installed.append(p["version"]) or True,
+        )
+
+        def directive(target):
+            return lambda: {"policy": "auto", "targets": {"sdk-py": target}, "manifest_url": "https://x/m.json"}
+
+        assert run_update_check("sdk-py", "0.3.1", fetch_directive=directive("0.3.5"), **common) is None
+        assert run_update_check("sdk-py", "0.3.1", fetch_directive=directive("0.4.0"), **common) == "0.4.0"
+    assert installed == ["0.4.0"]
+
+
+def test_update_downloads_refuse_redirects_off_https_and_have_no_file_handler():
+    import urllib.error
+    import urllib.request
+
+    from xtrom_sdk.local import shipper
+
+    prev = os.environ.get("HTTPS_PROXY")
+    os.environ["HTTPS_PROXY"] = "http://proxy.example.test:3128"  # ProxyHandler registers only with a proxy set
+    try:
+        opener = shipper._public_opener()
+    finally:
+        if prev is None:
+            os.environ.pop("HTTPS_PROXY", None)
+        else:
+            os.environ["HTTPS_PROXY"] = prev
+    kinds = {type(h).__name__ for h in opener.handlers}
+    assert "FileHandler" not in kinds and "FTPHandler" not in kinds and "DataHandler" not in kinds
+    assert "HTTPHandler" not in kinds, "plain http is not even attempted"
+    assert "ProxyHandler" in kinds, "HTTPS_PROXY is honoured, as by the default opener"
+    redirect = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+    req = urllib.request.Request("https://console.xtrom.ai/pkgs/update-manifest.json")
+    for target in ("http://console.xtrom.ai/m.json", "file:///etc/passwd"):
+        try:
+            redirect.redirect_request(req, None, 302, "Found", {}, target)
+            raise AssertionError("redirect off https must be refused: " + target)
+        except urllib.error.HTTPError:
+            pass
+    assert redirect.redirect_request(req, None, 302, "Found", {}, "https://cdn.example.com/m.json") is not None
+    assert shipper._MAX_MANIFEST <= 256 * 1024 and shipper._MAX_ARTIFACT <= 64 * 1024 * 1024
+
+
+def test_readiness_says_whether_this_install_can_update_itself():
+    from xtrom_sdk.local.updater import readiness
+
+    assert readiness(keys={}) == "no_key"
+    try:
+        import cryptography  # noqa: F401
+
+        assert readiness(keys={"rel-1": "pem"}) == "ready"
+    except ImportError:
+        assert readiness(keys={"rel-1": "pem"}) == "no_crypto"

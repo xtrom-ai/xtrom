@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import {
-  applyUpdate, inRolloutCohort, maybeUpdate, planUpdate, runUpdateCheck, sha256Hex, verifyManifest, versionBehind,
+  applyUpdate, inRolloutCohort, maybeUpdate, planUpdate, runUpdateCheck, secureUrl, sha256Hex, verifyManifest, versionBehind,
   type Applier, type UpdateCheckDeps, type UpdateDeps,
 } from "../src/local/updater.ts";
 
@@ -151,4 +151,77 @@ test("key rotation, monotonic revocation and replay protection (parity with upda
   assert.equal(verifyManifest(signed(art("0.4.0"), newK.priv, "rel-2"), { keys, trust: loadTrust(trustPath) }), null);  // replay
   assert.deepEqual(applied, ["0.5.0"]);
   assert.deepEqual(nextTrust(loadTrust(trustPath), { schema: 1, artifacts: {}, _kid: "rel-2", issued_at: 60 }).revoked, ["rel-1"]);
+});
+
+test("only the operator's target is installed, never just the newest", () => {
+  const m = verifyManifest(signedManifest({ artifacts: { "sdk-ts": { version: "0.5.0", url: "https://console.xtrom.ai/pkgs/npm/x.tgz", sha256: ART_SHA } } }), { keys: KEYS });
+  assert.equal(planUpdate(m, "sdk-ts", "0.3.1", "auto", null, "0.4.0"), null);              // pinned to 0.4.0
+  assert.equal(planUpdate(m, "sdk-ts", "0.3.1", "auto", null, "0.5.0")?.version, "0.5.0");
+  assert.equal(planUpdate(m, "sdk-ts", "0.3.1", "approve", "0.5.0", "0.4.0"), null);
+  assert.equal(planUpdate(m, "sdk-ts", "0.3.1", "approve", "0.5.0", "0.5.0")?.version, "0.5.0");
+});
+
+test("update URLs must be https on the client", () => {
+  for (const ok of ["https://console.xtrom.ai/pkgs/update-manifest.json", "https://pkgs.example.com:8443/m.json"]) assert.ok(secureUrl(ok), ok);
+  for (const bad of ["http://console.xtrom.ai/m.json", "file:///etc/passwd", "data:,{}", "ftp://x/m", "https://u:p@x/m", "", null, 42, "https://x/" + "a".repeat(3000)]) {
+    assert.equal(secureUrl(bad), false, String(bad));
+  }
+  const m = verifyManifest(signedManifest({ artifacts: { "sdk-ts": { version: "0.4.0", url: "http://console.xtrom.ai/x.tgz", sha256: ART_SHA } } }), { keys: KEYS });
+  assert.equal(planUpdate(m, "sdk-ts", "0.3.1", "auto", null, "0.4.0"), null, "a signed but non-https artifact URL is never planned");
+});
+
+test("a non-https manifest URL from the directive is never fetched", async () => {
+  const fetched: string[] = [];
+  for (const url of ["http://internal.example/m.json", "file:///etc/passwd", "https://u:p@x/m.json"]) {
+    const out = await runUpdateCheck({
+      mediator: "sdk-ts", currentVersion: "0.3.1", keys: KEYS,
+      deps: { ...okDeps(), fetchDirective: async () => ({ policy: "auto", targets: { "sdk-ts": "0.4.0" }, manifest_url: url }),
+        fetchText: async (u) => { fetched.push(u); return "{}"; } } as UpdateCheckDeps,
+    });
+    assert.equal(out, null);
+  }
+  assert.deepEqual(fetched, []);
+});
+
+test("a release key that isn't P-256 is refused, never tried", () => {
+  // An RSA key that really did sign the manifest is still refused: only ES256 (P-256) release keys count.
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const rsaRing = { "rel-1": rsa.publicKey.export({ type: "spki", format: "pem" }).toString() };
+  assert.equal(verifyManifest(signedManifest({}, rsa.privateKey), { keys: rsaRing }), null);
+  // So is another curve.
+  const k1 = generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+  const k1Ring = { "rel-1": k1.publicKey.export({ type: "spki", format: "pem" }).toString() };
+  assert.equal(verifyManifest(signedManifest({}, k1.privateKey), { keys: k1Ring }), null);
+});
+
+test("update downloads: https on every hop, capped bodies", async () => {
+  const { fetchPublic } = await import("../src/local/shipper.ts");
+  const res = (status: number, body = "", headers: Record<string, string> = {}) =>
+    new Response(status >= 300 && status < 400 ? null : body, { status, headers });
+  // a redirect to http is refused
+  await assert.rejects(fetchPublic("https://a.example/m", 1000, 100, (async () => res(302, "", { location: "http://a.example/m" })) as typeof fetch));
+  // a redirect to https is followed
+  let n = 0;
+  const hop = (async () => (n++ === 0 ? res(302, "", { location: "https://cdn.example/m" }) : res(200, "ok"))) as typeof fetch;
+  assert.equal((await fetchPublic("https://a.example/m", 1000, 100, hop)).toString(), "ok");
+  // an oversized body is refused, declared or not
+  await assert.rejects(fetchPublic("https://a.example/m", 1000, 4, (async () => res(200, "too big")) as typeof fetch));
+  await assert.rejects(fetchPublic("https://a.example/m", 1000, 4, (async () => res(200, "x", { "content-length": "999" })) as typeof fetch));
+  // a non-https start is refused before any request
+  let called = false;
+  await assert.rejects(fetchPublic("file:///etc/passwd", 1000, 100, (async () => { called = true; return res(200, "x"); }) as typeof fetch));
+  assert.equal(called, false);
+});
+
+test("selftest: a fresh hook denies the canonical tainted exfiltration, whatever XTROM_* says", async () => {
+  const { blocksCanonicalAttack } = await import("../src/local/selftest.ts");
+  const before = { mode: process.env.XTROM_MODE, dev: process.env.XTROM_DEV_OVERRIDES };
+  process.env.XTROM_MODE = "monitor"; process.env.XTROM_DEV_OVERRIDES = "1";
+  try {
+    assert.equal(await blocksCanonicalAttack(), true);
+    assert.equal(process.env.XTROM_MODE, "monitor", "the caller's environment is restored");
+  } finally {
+    if (before.mode === undefined) delete process.env.XTROM_MODE; else process.env.XTROM_MODE = before.mode;
+    if (before.dev === undefined) delete process.env.XTROM_DEV_OVERRIDES; else process.env.XTROM_DEV_OVERRIDES = before.dev;
+  }
 });

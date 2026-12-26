@@ -63,6 +63,19 @@ def pinned_keys(keys: dict | None = None) -> dict[str, str]:
     return dict(PINNED_UPDATE_KEYS if keys is None else keys)
 
 
+def readiness(keys: dict | None = None) -> str:
+    """Whether this install can update itself, for the heartbeat (the console shows who needs a manual
+    upgrade): "ready", "no_key" (a build with no release key pinned) or "no_crypto" (the `update` extra,
+    which brings `cryptography`, isn't installed, so a signature can't be checked)."""
+    if not pinned_keys(keys):
+        return "no_key"
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec  # noqa: F401
+    except Exception:
+        return "no_crypto"
+    return "ready"
+
+
 def load_trust(path: str | None) -> dict:
     """The client's update-trust state: {revoked: [kid…], last_issued_at: int}. Missing/corrupt → empty."""
     try:
@@ -181,20 +194,46 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def secure_url(url) -> bool:
+    """Only https, with a host and no credentials in it. Applied on the CLIENT to every update URL, the
+    unsigned manifest URL from the directive included: the threat model assumes a compromised control
+    plane, so a server-side check alone can't stop it pointing agents at file://, http:// or internal
+    hosts."""
+    if not isinstance(url, str) or len(url) > 2048:
+        return False
+    try:
+        from urllib.parse import urlsplit
+
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme == "https" and bool(u.hostname) and u.username is None and u.password is None
+
+
 def plan_update(
-    manifest: dict | None, mediator: str, current_version: str, policy: str, approved_target: str | None = None
+    manifest: dict | None,
+    mediator: str,
+    current_version: str,
+    policy: str,
+    approved_target: str | None = None,
+    target: str | None = None,
 ) -> dict | None:
     """Decide whether to update THIS mediator. Pure + dependency-free (the gate, independent of crypto).
-    Returns {mediator, version, url, sha256} or None (do nothing)."""
+    Returns {mediator, version, url, sha256} or None (do nothing).
+    Installs EXACTLY the operator's target: a manifest naming any other version (newer included) is
+    ignored, so pinning a known-good version holds under "auto" too, and under "approve" the approval
+    must match both the target and the artifact."""
     if not manifest or policy == "off":
         return None
     art = (manifest.get("artifacts") or {}).get(mediator)
     if not isinstance(art, dict):
         return None
     version, url, sha = art.get("version"), art.get("url"), art.get("sha256")
-    if not version or not url or not isinstance(sha, str) or not _SHA256_HEX.match(sha):
+    if not version or not secure_url(url) or not isinstance(sha, str) or not _SHA256_HEX.match(sha):
         return None
     if not version_behind(current_version, version):  # forward-only (never downgrade/equal)
+        return None
+    if target is not None and version != target:  # only the version the operator chose
         return None
     if policy == "approve" and approved_target != version:  # operator must approve THIS target
         return None
@@ -226,6 +265,7 @@ def maybe_update(
     *,
     keys: dict | None = None,
     trust_path: str | None = None,
+    target: str | None = None,
 ) -> str | None:
     """End-to-end gate used by the shipper: verify the signed manifest, plan under the directive, apply.
     A verified manifest updates the local trust file (revocations, newest issued_at) even when there
@@ -234,7 +274,7 @@ def maybe_update(
     manifest = verify_manifest(signed_manifest_json, keys=keys, trust=trust)
     if manifest is not None:
         save_trust(trust_path, next_trust(trust, manifest))
-    plan = plan_update(manifest, mediator, current_version, policy, approved_target)
+    plan = plan_update(manifest, mediator, current_version, policy, approved_target, target)
     if not plan:
         return None
     return apply_update(plan, fetch_artifact, applier)
@@ -286,8 +326,8 @@ def run_update_check(
         if not in_rollout_cohort(stable_id, directive.get("rollout_percent", 100)):
             return None  # not in this canary cohort yet — wait for the ramp
         manifest_url = directive.get("manifest_url")
-        if not manifest_url:
-            return None  # no distribution configured → nothing to fetch
+        if not manifest_url or not secure_url(manifest_url):
+            return None  # no distribution configured, or not https → nothing to fetch
         approved = (directive.get("approved") or {}).get(mediator)
         signed = fetch_text(manifest_url)
         return maybe_update(
@@ -300,6 +340,7 @@ def run_update_check(
             applier,
             keys=keys,
             trust_path=trust_path,
+            target=target,
         )
     except Exception:
         return None  # an update check must never break the shipper

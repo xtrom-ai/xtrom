@@ -106,13 +106,27 @@ export function deployRuntime(src: string, target: string) {
   // parent dir, so a ~/package.json with "type": "commonjs" would crash every hook call.
   writeFileSync(join(staging, "package.json"), JSON.stringify({ private: true, type: "module" }) + "\n");
   const cli = cliIn(staging);
-  const r = spawnSync(process.execPath, [...nodeFlags(cli), cli, "version"], { encoding: "utf8", timeout: 10_000 });
+  // The new runtime must still BLOCK (cli selftest replays the canonical tainted exfiltration), not just start.
+  const r = spawnSync(process.execPath, [...nodeFlags(cli), cli, "selftest"], { encoding: "utf8", timeout: 20_000 });
   if (r.status !== 0) {
     rmSync(staging, { recursive: true, force: true });
-    throw new Error(`Xtrom runtime self-test failed; hook config left unchanged.\n${r.stderr || r.error || ""}`.trim());
+    throw new Error(`Xtrom runtime self-test failed; hook config left unchanged.\n${r.stdout || ""}${r.stderr || r.error || ""}`.trim());
   }
-  rmSync(target, { recursive: true, force: true });
-  renameSync(staging, target);
+  // Swap with the working runtime kept until the new one is in place: move it aside, move the new one in,
+  // then drop the old. If the second rename fails, the old one goes back, so the hook is never left without
+  // a runtime (which would block every call).
+  const previous = `${target}.old-${process.pid}`;
+  rmSync(previous, { recursive: true, force: true });
+  const hadTarget = existsSync(target);
+  if (hadTarget) renameSync(target, previous);
+  try {
+    renameSync(staging, target);
+  } catch (e) {
+    if (hadTarget) renameSync(previous, target);
+    rmSync(staging, { recursive: true, force: true });
+    throw e;
+  }
+  rmSync(previous, { recursive: true, force: true });
 }
 
 export const isOurs = (e: unknown) => isOursFor(e, MARKER);

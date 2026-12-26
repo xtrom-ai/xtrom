@@ -6,6 +6,34 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Coding-agent hooks can update themselves** (`xtrom-sdk` and `xtrom` 0.9.0, `@xtrom-ai/sdk` 0.11.0). These builds
+  pin Xtrom's production update-signing key, so when your workspace sets a target version (and, under the default
+  "approval required" policy, approves it), the hook downloads that exact release, checks its signature and hash, and
+  installs it. Releases before these don't update themselves: upgrade once by hand. The Python SDK needs the `update`
+  extra to check signatures: `pip install "xtrom-sdk[update]"`. Each heartbeat now says whether the install can
+  update itself (`self_update`: `ready`, `no_key` or `no_crypto`).
+- **`xtrom selftest`** (and `python -m xtrom_sdk.local.selftest`) proves the installed hook still blocks: it replays
+  a tainted read followed by an attempt to send `~/.ssh/id_rsa` out, in a fresh home directory, and exits 0 only if
+  that is denied.
+
+### Security
+
+- **Self-update installs only what the operator chose, over https, and never leaves a hook that doesn't enforce.**
+  - The exact target version is installed, never simply the newest in the manifest, so pinning a known-good release
+    holds under "automatic" too.
+  - Every update URL must be https on the client, including the manifest address the control plane sends and every
+    redirect. Downloads are capped in size.
+  - A new release must pass the enforcement self-test before it replaces the working one, not just import or start.
+  - If the Python install fails or the self-test fails afterwards, the previous version is put back.
+  - A Python release that needs a newer `xtrom-engine` than the one installed is refused: the update delivers the
+    SDK only, so it would otherwise run against an engine it wasn't built for. Upgrade by hand in that case.
+  - The TypeScript runtime swap keeps the working runtime until the new one is in place.
+  - The TypeScript SDK refuses a release key that isn't P-256, as Python does.
+
+  None of this could be reached in an earlier release: self-update was off in every one.
+
 ## [0.35.0] - 2026-12-26
 
 ### Security
