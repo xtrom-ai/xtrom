@@ -50,6 +50,14 @@ def wheel_bytes(requires="xtrom-engine>=0.6.2"):
 W = wheel_bytes()
 
 
+def _snap():
+    return "SNAP"  # a snapshot exists: the applier may touch the live install
+
+
+def _restore(_s):
+    return True
+
+
 def _plan():
     return {"mediator": "sdk-py", "version": "0.4.0", "url": "u", "sha256": "a" * 64}
 
@@ -57,7 +65,7 @@ def _plan():
 def test_happy_path_preflights_then_installs_then_selftests():
     with tempfile.TemporaryDirectory() as d:
         r = FakeRunner()  # nothing fails
-        assert PipApplier(Path(d), python="py", runner=r).apply(_plan(), W) is True
+        assert PipApplier(Path(d), python="py", runner=r, snapshot=_snap, restore=_restore).apply(_plan(), W) is True
         # order: preflight (install --target) + preflight import, THEN the live --upgrade install, THEN self-test
         assert r.ran("--target"), "preflight must install in isolation first"
         assert r.ran("--upgrade"), "live install must run after a good preflight"
@@ -72,14 +80,14 @@ def test_broken_wheel_is_rejected_in_preflight_and_never_touches_the_live_env():
         # preflight import fails (the staged copy doesn't import) → reject, no live install
         r = FakeRunner(fail_on=["xtrom_sdk.local.selftest"])  # the enforcement self-test command
         # distinguish preflight import (has PYTHONPATH) from live — both use the same -c; fail BOTH imports
-        assert PipApplier(Path(d), python="py", runner=r).apply(_plan(), W) is False
+        assert PipApplier(Path(d), python="py", runner=r, snapshot=_snap, restore=_restore).apply(_plan(), W) is False
         assert not r.ran("--upgrade"), "a wheel that fails preflight must NEVER reach the live --upgrade install"
 
 
 def test_failed_live_install_is_fail_closed():
     with tempfile.TemporaryDirectory() as d:
         r = FakeRunner(fail_on=["--upgrade"])  # preflight ok, live install fails
-        assert PipApplier(Path(d), python="py", runner=r).apply(_plan(), W) is False
+        assert PipApplier(Path(d), python="py", runner=r, snapshot=_snap, restore=_restore).apply(_plan(), W) is False
 
 
 def test_failed_selftest_rolls_back_and_fails_closed():
@@ -104,7 +112,7 @@ def test_failed_selftest_rolls_back_and_fails_closed():
                 return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
         r = Runner()
-        assert PipApplier(base, python="py", runner=r).apply(_plan(), W) is False
+        assert PipApplier(base, python="py", runner=r, snapshot=_snap, restore=_restore).apply(_plan(), W) is False
         assert (base / "updates" / "LAST_FAILED").exists(), "rollback leaves a breadcrumb for the console"
         assert (base / "updates" / "LAST_FAILED").read_text() == "0.4.0"
 
@@ -112,7 +120,7 @@ def test_failed_selftest_rolls_back_and_fails_closed():
 def test_apply_cleans_up_the_staged_wheel():
     with tempfile.TemporaryDirectory() as d:
         base = Path(d)
-        PipApplier(base, python="py", runner=FakeRunner()).apply(_plan(), W)
+        PipApplier(base, python="py", runner=FakeRunner(), snapshot=_snap, restore=_restore).apply(_plan(), W)
         assert not list((base / "updates").glob("*.whl")), "the staged wheel is removed after apply"
 
 
@@ -166,14 +174,29 @@ def test_a_failed_live_install_also_restores():
         assert restored == ["SNAP"]
 
 
-def test_a_failed_restore_is_recorded_and_still_fails_closed():
+def test_a_failed_restore_is_recorded_and_removes_the_package_so_the_hook_blocks():
     with tempfile.TemporaryDirectory() as d:
         base = Path(d)
-        a = PipApplier(
-            base, python="py", runner=SelfTestRunner(live_failures=5), snapshot=lambda: "SNAP", restore=lambda s: True
-        )
+        site = base / "site"
+        (site / "xtrom_sdk").mkdir(parents=True)
+        (site / "xtrom_sdk" / "__init__.py").write_text("RESTORED BUT NOT BLOCKING")
+        snap = (base / "snap", site, ["xtrom_sdk/__init__.py"])
+        r = SelfTestRunner(live_failures=5)
+        a = PipApplier(base, python="py", runner=r, snapshot=lambda: snap, restore=lambda s: True)
         assert a.apply(_plan(), W) is False
         assert (base / "updates" / "ROLLBACK_FAILED").read_text() == "0.4.0"
+        # Neither version passed its self-test: nothing is left that could run unchecked; the launcher blocks.
+        assert not (site / "xtrom_sdk" / "__init__.py").exists()
+        assert sum(1 for c in r.calls if "uninstall" in c) == 2
+
+
+def test_without_a_way_back_the_live_install_is_never_touched():
+    with tempfile.TemporaryDirectory() as d:
+        r = FakeRunner()
+        a = PipApplier(Path(d), python="py", runner=r, snapshot=lambda: None, restore=_restore)
+        assert a.apply(_plan(), W) is False
+        assert r.ran("--target"), "preflight still ran"
+        assert not r.ran("--upgrade") and not r.ran("uninstall"), "but the live env was left alone"
 
 
 def test_no_snapshot_for_another_interpreter_and_restore_copies_files_back():
@@ -192,12 +215,19 @@ def test_no_snapshot_for_another_interpreter_and_restore_copies_files_back():
 def test_a_candidate_needing_a_newer_engine_is_refused_before_anything_installs():
     with tempfile.TemporaryDirectory() as d:
         r = FakeRunner()
-        assert PipApplier(Path(d), python="py", runner=r).apply(_plan(), wheel_bytes("xtrom-engine>=0.7.0")) is False
+        assert (
+            PipApplier(Path(d), python="py", runner=r, snapshot=_snap, restore=_restore).apply(
+                _plan(), wheel_bytes("xtrom-engine>=0.7.0")
+            )
+            is False
+        )
         assert not r.ran("--target") and not r.ran("--upgrade"), "refused before preflight or install"
 
         # met, absent, and unreadable requirements
         def apply(artifact):
-            return PipApplier(Path(d), python="py", runner=FakeRunner()).apply(_plan(), artifact)
+            return PipApplier(Path(d), python="py", runner=FakeRunner(), snapshot=_snap, restore=_restore).apply(
+                _plan(), artifact
+            )
 
         assert apply(wheel_bytes("xtrom-engine (>=0.6.2,<1)")) is True
         assert apply(wheel_bytes(None)) is True

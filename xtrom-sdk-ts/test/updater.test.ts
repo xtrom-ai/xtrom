@@ -225,3 +225,30 @@ test("selftest: a fresh hook denies the canonical tainted exfiltration, whatever
     if (before.dev === undefined) delete process.env.XTROM_DEV_OVERRIDES; else process.env.XTROM_DEV_OVERRIDES = before.dev;
   }
 });
+
+test("a refused release isn't retried for a day, a network error is, and the heartbeat says failed (parity with updater.py)", async () => {
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { recentlyFailed, updateReadiness, RETRY_FAILED_AFTER_MS } = await import("../src/local/updater.ts");
+  const failedPath = join(mkdtempSync(join(tmpdir(), "xtrom-upd-")), "update-failed.json");
+  let down = true, fetched = 0, applied = 0;
+  const check = () => runUpdateCheck({
+    mediator: "sdk-ts", currentVersion: "0.3.1", keys: KEYS, failedPath, clock: Date.now,
+    deps: {
+      fetchDirective: async () => ({ policy: "auto", targets: { "sdk-ts": "0.4.0" }, manifest_url: "https://x/m.json" }),
+      fetchText: async () => signedManifest(),
+      fetchArtifact: async () => { fetched++; if (down) throw new Error("offline"); return ARTIFACT; },
+      applier: { apply: async () => { applied++; return false; } } as Applier,   // the self-test fails
+    },
+  });
+  assert.equal(await check(), null); assert.equal(existsSync(failedPath), false, "a download error isn't a refusal");
+  down = false;
+  assert.equal(await check(), null); assert.equal(applied, 1, "tried again, downloaded, refused");
+  assert.equal(updateReadiness({ keys: KEYS, failedPath, current: "0.3.1" }), "failed");
+  assert.equal(updateReadiness({ keys: KEYS, failedPath, current: "0.4.0" }), "ready");
+  assert.equal(updateReadiness({ keys: {}, failedPath, current: "0.3.1" }), "no_key");
+  assert.equal(await check(), null); assert.equal(fetched, 2, "not downloaded again within the day");
+  assert.equal(recentlyFailed(failedPath, "0.4.1", Date.now()), false, "a new target is tried at once");
+  assert.equal(recentlyFailed(failedPath, "0.4.0", Date.now() + RETRY_FAILED_AFTER_MS + 1000), false);
+});

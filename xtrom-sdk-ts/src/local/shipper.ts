@@ -22,7 +22,9 @@ import { hooked } from "./install.ts";
 import { buildInventory, inventoryFingerprint, type Inventory } from "./inventory.ts";
 import type { WorkspaceMode } from "../workspace.ts";
 import { ensureBase, instanceId, ledger, lockPath, LOCK_STALE_MS, recordDropped, spoolFiles } from "./spool.ts";
-import { pinnedKeys, runUpdateCheck, secureUrl } from "./updater.ts";
+import { pinnedKeys, runUpdateCheck, secureUrl, updateReadiness } from "./updater.ts";
+
+const UPDATE_FAILED_FILE = "update-failed.json";   // the last release downloaded and refused here, and when
 
 export const BATCH = 50;
 export const POLL_MS = 1000;
@@ -73,11 +75,11 @@ function isoNow(now: number): string {
   return new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function heartbeat(instance: string, counts: Record<string, number>, ids: Set<string>, now: number, mode: string, status?: string, modeSource?: string, accounting: Record<string, unknown> = {}): WireEvent {
+function heartbeat(instance: string, counts: Record<string, number>, ids: Set<string>, now: number, mode: string, status?: string, modeSource?: string, accounting: Record<string, unknown> = {}, failedPath?: string): WireEvent {
   const hb: WireEvent = {
     kind: "heartbeat", mediator: MEDIATOR, mediator_version: SDK_VERSION,
-    // ready | no_key: whether this install can update itself (Node verifies ES256 itself, no extra needed)
-    self_update: Object.keys(pinnedKeys()).length ? "ready" : "no_key",
+    // ready | no_key | failed: whether this install can update itself (Node verifies ES256 itself, no extra needed)
+    self_update: updateReadiness({ failedPath, current: SDK_VERSION }),
     instance_id: instance, interval_s: HEARTBEAT_INTERVAL_MS / 1000,
     ts: isoNow(now), counts: { ...counts }, dropped: 0, mode,
     ...accounting,   // stream / last_seq / dropped_total / pending (see spool.ledger)
@@ -140,6 +142,8 @@ async function updateCheck(p: LocalPaths, baseUrl: string, token: string): Promi
     await runUpdateCheck({
       mediator: MEDIATOR, currentVersion: SDK_VERSION, stableId: hostname(),
       trustPath: join(p.base, "update-trust.json"),   // revocations + newest manifest seen
+      failedPath: join(p.base, UPDATE_FAILED_FILE),   // a refused release waits a day before another try
+      clock: Date.now,
       deps: {
         fetchDirective: async () => {
           const res = await fetch(directiveUrl, { headers: auth, redirect: "manual", signal: AbortSignal.timeout(10_000) });
@@ -257,7 +261,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
         await sleep(POLL_MS);
       }
       if (now() >= hbNext) {
-        await post(full, token, [heartbeat(instance, counts, ids, now(), mode, undefined, modeSource, ledger(p))],
+        await post(full, token, [heartbeat(instance, counts, ids, now(), mode, undefined, modeSource, ledger(p), join(p.base, UPDATE_FAILED_FILE))],
           undefined, undefined, hear);
         counts = { allow: 0, step_up: 0, block: 0 };
         ids = new Set();
@@ -267,7 +271,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
     if (!broke) {
       // Clean idle-exit: tell the console so this point goes "stopped" rather than aging into a stale
       // "enforcement stopped reporting" page. (On a break a final POST would only fail.)
-      try { await post(full, token, [heartbeat(instance, counts, ids, now(), mode, "stopped", modeSource, ledger(p))]); }
+      try { await post(full, token, [heartbeat(instance, counts, ids, now(), mode, "stopped", modeSource, ledger(p), join(p.base, UPDATE_FAILED_FILE))]); }
       catch { /* best effort */ }
     }
   } finally {

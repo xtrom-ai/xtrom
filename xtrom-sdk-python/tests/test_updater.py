@@ -6,6 +6,7 @@ The pure decision/gate tests run anywhere; the ES256 verify test self-skips if t
 import base64
 import json
 import os
+import time
 
 from xtrom_sdk.local.updater import (  # noqa: E402
     apply_update,
@@ -438,3 +439,54 @@ def test_readiness_says_whether_this_install_can_update_itself():
         assert readiness(keys={"rel-1": "pem"}) == "ready"
     except ImportError:
         assert readiness(keys={"rel-1": "pem"}) == "no_crypto"
+
+
+def test_a_refused_release_is_not_retried_for_a_day_but_a_network_error_is():
+    try:
+        priv, pem = _keypair()
+    except ImportError:
+        return
+    import tempfile
+
+    from xtrom_sdk.local import updater
+
+    art = b"wheel-0.4.0"
+    m = _manifest(version="0.4.0", sha=sha256_hex(art))
+    m["issued_at"] = 10
+    signed = _signed(m, priv, kid="rel-1")
+    with tempfile.TemporaryDirectory() as d:
+        failed = os.path.join(d, "update-failed.json")
+        fetched, applied, net = [], [], {"down": True}
+
+        def fetch_artifact(u):
+            fetched.append(u)
+            if net["down"]:
+                raise OSError("offline")
+            return art
+
+        def check():
+            return run_update_check(
+                "sdk-py",
+                "0.3.1",
+                keys={"rel-1": pem},
+                trust_path=os.path.join(d, "t.json"),
+                failed_path=failed,
+                clock=time.time,
+                fetch_directive=lambda: {
+                    "policy": "auto",
+                    "targets": {"sdk-py": "0.4.0"},
+                    "manifest_url": "https://x/m",
+                },
+                fetch_text=lambda u: signed,
+                fetch_artifact=fetch_artifact,
+                applier=lambda p, b: applied.append(p["version"]) and False,  # the self-test fails
+            )
+
+        assert check() is None and not os.path.exists(failed), "a download error isn't a refusal"
+        net["down"] = False
+        assert check() is None and len(applied) == 1, "tried again, downloaded, refused"
+        assert updater.readiness(keys={"rel-1": pem}, failed_path=failed, current="0.3.1") == "failed"
+        assert updater.readiness(keys={"rel-1": pem}, failed_path=failed, current="0.4.0") == "ready"
+        assert check() is None and len(applied) == 1 and len(fetched) == 2, "not downloaded again within the day"
+        assert not updater.recently_failed(failed, "0.4.1", time.time()), "a new target is tried at once"
+        assert not updater.recently_failed(failed, "0.4.0", now=time.time() + updater.RETRY_FAILED_AFTER + 1)

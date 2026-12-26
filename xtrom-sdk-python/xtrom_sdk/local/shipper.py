@@ -107,6 +107,7 @@ def _heartbeat(
     status: str = "",
     mode_source: str = "",
     accounting: dict | None = None,
+    failed_path: str | None = None,
 ) -> dict:
     hb = {
         "kind": "heartbeat",
@@ -126,7 +127,8 @@ def _heartbeat(
     hb["mediator_version"] = __version__
     from .updater import readiness
 
-    hb["self_update"] = readiness()  # ready | no_key | no_crypto: whether this install can update itself
+    # ready | no_key | no_crypto | failed: whether this install can update itself
+    hb["self_update"] = readiness(failed_path=failed_path, current=__version__)
     if ids:
         hb["identities"] = sorted(ids)[:HEARTBEAT_MAX_IDENTITIES]
     # A clean idle-exit sends status="stopped" so the console retires this (stable) point instead of
@@ -135,6 +137,8 @@ def _heartbeat(
         hb["status"] = status
     return hb
 
+
+UPDATE_FAILED_FILE = "update-failed.json"  # the last release downloaded and refused here, and when
 
 # Size caps for self-update downloads (the directive and signed manifest are small JSON; a wheel is ~1 MB).
 _MAX_DIRECTIVE = 64 * 1024
@@ -216,6 +220,8 @@ def _update_check(p, base_url: str, token: str) -> None:
             applier=PipApplier(p.base).apply,
             stable_id=_spool.stable_id(),
             trust_path=str(p.base / "update-trust.json"),  # revocations + newest manifest seen
+            failed_path=str(p.base / UPDATE_FAILED_FILE),  # a refused release waits a day before another try
+            clock=time.time,
         )
     except Exception:  # noqa: S110 — the update check is advisory: it never stops shipping
         pass
@@ -362,7 +368,14 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                     token,
                     [
                         _heartbeat(
-                            instance, counts, ids, now(), mode, mode_source=mode_source, accounting=_spool.ledger(p)
+                            instance,
+                            counts,
+                            ids,
+                            now(),
+                            mode,
+                            mode_source=mode_source,
+                            accounting=_spool.ledger(p),
+                            failed_path=str(p.base / UPDATE_FAILED_FILE),
                         )
                     ],
                     on_workspace_mode=hear,
@@ -388,6 +401,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                             status="stopped",
                             mode_source=mode_source,
                             accounting=_spool.ledger(p),
+                            failed_path=str(p.base / UPDATE_FAILED_FILE),
                         )
                     ],
                 )

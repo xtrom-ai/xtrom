@@ -59,7 +59,9 @@ class PipApplier:
             wheel.write_bytes(artifact)
             if not self._preflight(wheel):  # broken wheel rejected BEFORE touching the live env
                 return False
-            snap = self._snapshot()  # what to go back to (None: no snapshot possible, best effort)
+            snap = self._snapshot()  # what to go back to
+            if snap is None:
+                return False  # can't put the working version back, so the live install is never touched
             if not self._install(wheel):
                 self._rollback(plan, snap)
                 return False
@@ -136,20 +138,30 @@ class PipApplier:
 
     def _rollback(self, plan: dict, snap) -> None:
         """Put the previous version back: uninstall whatever the failed install left, restore the snapshot,
-        and re-run the self-test. Always leaves a breadcrumb the console can surface. If there was no
-        snapshot or the restore fails, the launcher still fails CLOSED (exit 2 = block), never open."""
+        and re-run the self-test. If the restored version doesn't pass either, remove the package: the
+        launcher turns a missing runtime into exit 2 (block), so the hook fails CLOSED rather than run a
+        version that may let calls through. Leaves a breadcrumb either way."""
         try:
             (self._base / "updates" / "LAST_FAILED").write_text(str(plan.get("version") or ""))
         except OSError:
             pass
-        if snap is None:
-            return
         self._pip("uninstall", "-y", "xtrom-sdk")
         if self._restore(snap) and self._selftest():
             return
         try:
             (self._base / "updates" / "ROLLBACK_FAILED").write_text(str(plan.get("version") or ""))
         except OSError:
+            pass
+        self._disable(snap)
+
+    def _disable(self, snap) -> None:
+        """Remove xtrom-sdk outright (pip, then the snapshot's own file list, in case pip can't see it)."""
+        self._pip("uninstall", "-y", "xtrom-sdk")
+        try:
+            _, root, kept = snap
+            for rel in kept:
+                (Path(root) / rel).unlink(missing_ok=True)
+        except Exception:  # noqa: S110 — pip already ran; this is the second, belt-and-braces removal
             pass
 
     # ── snapshot / restore of the installed distribution (only for the interpreter running this code) ──

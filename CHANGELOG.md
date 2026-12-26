@@ -13,7 +13,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "approval required" policy, approves it), the hook downloads that exact release, checks its signature and hash, and
   installs it. Releases before these don't update themselves: upgrade once by hand. The Python SDK needs the `update`
   extra to check signatures: `pip install "xtrom-sdk[update]"`. Each heartbeat now says whether the install can
-  update itself (`self_update`: `ready`, `no_key` or `no_crypto`).
+  update itself (`self_update`: `ready`, `no_key`, `no_crypto`, or `failed` when a newer release was refused there).
 - **`xtrom selftest`** (and `python -m xtrom_sdk.local.selftest`) proves the installed hook still blocks: it replays
   a tainted read followed by an attempt to send `~/.ssh/id_rsa` out, in a fresh home directory, and exits 0 only if
   that is denied.
@@ -26,7 +26,10 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Every update URL must be https on the client, including the manifest address the control plane sends and every
     redirect. Downloads are capped in size.
   - A new release must pass the enforcement self-test before it replaces the working one, not just import or start.
-  - If the Python install fails or the self-test fails afterwards, the previous version is put back.
+  - If the Python install fails or the self-test fails afterwards, the previous version is put back. A hook that
+    couldn't put it back doesn't install at all, and if the restored version fails its self-test too, the package
+    is removed so the hook blocks every call rather than run unchecked.
+  - A release that is downloaded and refused isn't tried again on that machine for a day.
   - A Python release that needs a newer `xtrom-engine` than the one installed is refused: the update delivers the
     SDK only, so it would otherwise run against an engine it wasn't built for. Upgrade by hand in that case.
   - The TypeScript runtime swap keeps the working runtime until the new one is in place.

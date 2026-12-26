@@ -39,6 +39,7 @@ import json
 import os
 import re
 from collections.abc import Callable
+from pathlib import Path
 
 
 # The pinned release KEYRING {kid: PEM} (update_keys.py, written by scripts/bake_update_key.py). The private
@@ -63,17 +64,58 @@ def pinned_keys(keys: dict | None = None) -> dict[str, str]:
     return dict(PINNED_UPDATE_KEYS if keys is None else keys)
 
 
-def readiness(keys: dict | None = None) -> str:
+def readiness(keys: dict | None = None, failed_path: str | None = None, current: str = "") -> str:
     """Whether this install can update itself, for the heartbeat (the console shows who needs a manual
-    upgrade): "ready", "no_key" (a build with no release key pinned) or "no_crypto" (the `update` extra,
-    which brings `cryptography`, isn't installed, so a signature can't be checked)."""
+    upgrade): "ready", "no_key" (a build with no release key pinned), "no_crypto" (the `update` extra,
+    which brings `cryptography`, isn't installed, so a signature can't be checked) or "failed" (a newer
+    release was downloaded here and refused: bad hash, or it failed to install or to pass its self-test)."""
     if not pinned_keys(keys):
         return "no_key"
     try:
         from cryptography.hazmat.primitives.asymmetric import ec  # noqa: F401
     except Exception:
         return "no_crypto"
+    failed = _read_failure(failed_path)
+    if failed and version_behind(current, failed[0]):
+        return "failed"
     return "ready"
+
+
+# A release that was downloaded and refused here is not tried again for a day: each attempt costs a download
+# and, for Python, briefly replaces the live install. A new target is tried at once; a network error is retried
+# on the next run.
+RETRY_FAILED_AFTER = 24 * 3600
+
+
+def _read_failure(path: str | None) -> tuple[str, float] | None:
+    if not path:
+        return None
+    try:
+        d = json.loads(Path(path).read_text())
+        v, at = d.get("version"), d.get("at")
+        if isinstance(v, str) and v and isinstance(at, (int, float)):
+            return v, float(at)
+    except Exception:  # noqa: S110 — missing or corrupt: no failure on record
+        pass
+    return None
+
+
+def recently_failed(path: str | None, version: str, now: float) -> bool:
+    """`now` comes from the caller (the shipper): this module stays clock-free, as the decision core."""
+    f = _read_failure(path)
+    if not f or f[0] != version:
+        return False
+    return 0 <= now - f[1] < RETRY_FAILED_AFTER
+
+
+def record_failure(path: str | None, version: str, now: float) -> None:
+    if not path:
+        return
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps({"version": version, "at": now}))
+    except Exception:  # noqa: S110 — best effort: without the record the release is simply tried again
+        pass
 
 
 def load_trust(path: str | None) -> dict:
@@ -197,8 +239,9 @@ def sha256_hex(data: bytes) -> str:
 def secure_url(url) -> bool:
     """Only https, with a host and no credentials in it. Applied on the CLIENT to every update URL, the
     unsigned manifest URL from the directive included: the threat model assumes a compromised control
-    plane, so a server-side check alone can't stop it pointing agents at file://, http:// or internal
-    hosts."""
+    plane, so a server-side check alone can't stop it pointing agents at file:// or http://. It doesn't
+    judge the host: an https URL on an internal host is fetched without credentials, and what comes back
+    is used only if it carries a valid signature."""
     if not isinstance(url, str) or len(url) > 2048:
         return False
     try:
@@ -241,17 +284,31 @@ def plan_update(
 
 
 def apply_update(
-    plan: dict, fetch_artifact: Callable[[str], bytes], applier: Callable[[dict, bytes], bool]
+    plan: dict,
+    fetch_artifact: Callable[[str], bytes],
+    applier: Callable[[dict, bytes], bool],
+    on_refused: Callable[[str], None] | None = None,
 ) -> str | None:
     """Download → hash-pin → apply. Returns the new version on success, else None (old runtime kept).
-    `fetch_artifact`/`applier` are injected so the network + OS swap stay out of this verified core."""
+    `fetch_artifact`/`applier` are injected so the network + OS swap stay out of this verified core.
+    `on_refused` hears a release that was downloaded and refused (bad hash, or the applier said no), not a
+    failed download, which is simply tried again."""
     try:
         data = fetch_artifact(plan["url"])
-        if sha256_hex(data) != plan["sha256"]:  # bytes don't match the signed hash → refuse
-            return None
-        return plan["version"] if applier(plan, data) else None
     except Exception:
-        return None  # an update failure never breaks the agent
+        return None  # network: try again next run
+    try:
+        ok = sha256_hex(data) == plan["sha256"] and bool(applier(plan, data))  # bytes must match the signed hash
+    except Exception:
+        ok = False  # an update failure never breaks the agent
+    if ok:
+        return plan["version"]
+    if on_refused is not None:
+        try:
+            on_refused(plan["version"])
+        except Exception:  # noqa: S110 — recording a refusal must never break the update check
+            pass
+    return None
 
 
 def maybe_update(
@@ -266,6 +323,7 @@ def maybe_update(
     keys: dict | None = None,
     trust_path: str | None = None,
     target: str | None = None,
+    on_refused: Callable[[str], None] | None = None,
 ) -> str | None:
     """End-to-end gate used by the shipper: verify the signed manifest, plan under the directive, apply.
     A verified manifest updates the local trust file (revocations, newest issued_at) even when there
@@ -277,7 +335,7 @@ def maybe_update(
     plan = plan_update(manifest, mediator, current_version, policy, approved_target, target)
     if not plan:
         return None
-    return apply_update(plan, fetch_artifact, applier)
+    return apply_update(plan, fetch_artifact, applier, on_refused)
 
 
 def in_rollout_cohort(stable_id: str, percent) -> bool:
@@ -306,6 +364,8 @@ def run_update_check(
     stable_id: str = "",
     keys: dict | None = None,
     trust_path: str | None = None,
+    failed_path: str | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> str | None:
     """Orchestration the shipper calls on an interval. INERT by default: an empty pinned key (no release
     key baked in) short-circuits BEFORE any network, so a build with no key makes zero update traffic.
@@ -325,6 +385,8 @@ def run_update_check(
             return None  # nothing newer to move to (forward-only)
         if not in_rollout_cohort(stable_id, directive.get("rollout_percent", 100)):
             return None  # not in this canary cohort yet — wait for the ramp
+        if clock is not None and recently_failed(failed_path, target, clock()):
+            return None  # refused here within the day: don't download and try it again on every run
         manifest_url = directive.get("manifest_url")
         if not manifest_url or not secure_url(manifest_url):
             return None  # no distribution configured, or not https → nothing to fetch
@@ -341,6 +403,7 @@ def run_update_check(
             keys=keys,
             trust_path=trust_path,
             target=target,
+            on_refused=(lambda v: record_failure(failed_path, v, clock())) if clock is not None else None,
         )
     except Exception:
         return None  # an update check must never break the shipper
