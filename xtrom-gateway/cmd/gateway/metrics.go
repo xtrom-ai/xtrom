@@ -253,6 +253,7 @@ var (
 	idpRejected           *Counter
 	identityMismatch      *Counter
 	taintSessionEvictions *Counter
+	taintScanLimit        *Counter
 	sessionStoreErrors    *Counter
 	policyRefreshTotal    map[string]*Counter // outcome → counter (ok|err)
 	forcedEgressVerified  *Gauge
@@ -280,6 +281,8 @@ func initMetrics() {
 			"Forced-egress posture: 1 when verified, 0 when unverified or unknown.")
 		taintSessionEvictions = metrics.NewCounter("xtrom_mcp_taint_session_evictions_total",
 			"MCP sessions whose taint index was evicted because the session cap was reached.")
+		taintScanLimit = metrics.NewCounter("xtrom_taint_scan_limit_total",
+			"Arguments counted as copied from tool output because exact matching hit its cap (a result built to be costly).")
 		sessionStoreErrors = metrics.NewCounter("xtrom_session_store_errors_total",
 			"Shared session store errors (each fails the affected session closed; the task reports not ready).")
 		failClosedTotal = metrics.NewCounter("xtrom_fail_closed_total",

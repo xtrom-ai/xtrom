@@ -134,11 +134,13 @@ func (t *Tracker) valueLineage(raw any) string {
 	if len(leaves) > provLeavesMax {
 		return "free" // more than we read: what we didn't read may be anything (fail closed)
 	}
+	seen, budget := make(map[string]bool, len(leaves)), newScanBudget()
 	for _, leaf := range leaves {
 		v := strings.ToLower(strings.TrimSpace(leaf))
-		if v == "" {
-			continue
+		if v == "" || seen[v] {
+			continue // a repeated value has the same lineage
 		}
+		seen[v] = true
 		t.mu.Lock()
 		lost, typed, req := t.lost, t.prov.typed[v], t.prov.request
 		delegated := false
@@ -152,7 +154,7 @@ func (t *Tracker) valueLineage(raw any) string {
 		if lost {
 			return "free" // provenance was dropped: nothing is provably anything
 		}
-		found := t.derived(leaf)
+		found := t.derived(leaf, budget)
 		if !found && !typed && !delegated {
 			continue // not derived from untrusted output: no lineage to report for this value
 		}

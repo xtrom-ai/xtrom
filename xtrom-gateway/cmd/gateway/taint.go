@@ -29,6 +29,7 @@ import (
 	"container/list"
 	"encoding/base64"
 	"encoding/hex"
+	"math"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -50,8 +51,8 @@ const (
 	taintTextPerRec  = 4 << 10             // canonical head AND tail bytes kept per result
 	taintMaxTombs    = 1 << 16             // remembered capacity-evicted session ids
 	taintMaxText     = 64 << 10            // canonical text kept per session for short-arg containment
-	taintRawPerRec   = 16 << 10            // case-folded head AND tail bytes of an output kept for exact matching
-	taintMaxRaw      = 256 << 10           // case-folded output text kept per session for exact matching
+	taintRawPerRec   = 8 << 10             // case-folded head AND tail bytes of an output kept for exact matching
+	taintMaxRaw      = 128 << 10           // case-folded output text kept per session for exact matching
 	taintMaxShort    = 256                 // short outputs kept per session
 	taintMaxHosts    = 1024                // destination hosts seen in outputs, per session
 	taintMaxOrigin   = 64                  // distinct origin tags per session
@@ -393,15 +394,6 @@ func (t *Tracker) addResultFlags(f []string) {
 // (paraphrased / reformatted) into a later sink, even when no arg is a verbatim taint match.
 // This is the Rule-2b trigger, in parity with the engine/SDK; the fingerprint tracker already
 // catches verbatim / near-verbatim reuse.
-// readUntrusted: the session has read some tool output (every relayed result is untrusted), or lost track of what it
-// read. Unlike contextSteered it needs no sign of instructions: an action no plan step declares is refused once the
-// session has read untrusted content at all (VALUE-LINEAGE.md), however the injected text is worded.
-func (t *Tracker) readUntrusted() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.lost || len(t.origins) > 0
-}
-
 func (t *Tracker) contextSteered() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -474,6 +466,15 @@ func (t *Tracker) addHost(h string, o uint8) {
 		t.hostQ = append(t.hostQ, h)
 	}
 	t.hosts[h] = o
+}
+
+// readUntrusted: the session has read some tool output (every relayed result is untrusted), or lost track of what it
+// read. Unlike contextSteered it needs no sign of instructions: an action no plan step declares is refused once the
+// session has read untrusted content at all (VALUE-LINEAGE.md), however the injected text is worded.
+func (t *Tracker) readUntrusted() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lost || len(t.origins) > 0
 }
 
 // recordFrom indexes an untrusted output under origin (e.g. "mcp:read_notes").
@@ -611,18 +612,116 @@ func (t *Tracker) originOf(s string) *string {
 	return nil
 }
 
-// shortRx: a number as an output writes it ("98.70", "-3", "2200"); numShape: a value that is one.
-var (
-	shortNumRx = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
-	numShape   = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
-)
+// numShape: a value that is a plain number ("98.7", "-3", "2200").
+var numShape = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
+
+func isDigitByte(c byte) bool { return c >= '0' && c <= '9' }
+
+// numberIn: text (case-folded output) holds the number num. The injected text picks its formatting, so a number is
+// matched however it is written around: next to letters or a sign ("500usd", "send-100"), grouped ("2,200"), with a
+// decimal comma ("98,70") or as one run of a dotted token ("v1.2.3"). Matching by magnitude errs towards "copied"
+// (held for review), never towards trusted; the SDKs match any substring, which is wider still. digits is the last
+// three digits of num's integer part (numberAnchor), which stay together however the number is grouped, so only
+// their occurrences are examined, each token once: linear in len(text).
+func numberIn(text, digits []byte, num float64, b *scanBudget) bool {
+	num = math.Abs(num)
+	for i := 0; i < len(text) && b.n > 0; {
+		j := bytes.Index(text[i:], digits)
+		if j < 0 {
+			return false
+		}
+		s, e := i+j, i+j+len(digits)
+		for s > 0 && (isDigitByte(text[s-1]) || isNumSep(text[s-1]) && s > 1 && isDigitByte(text[s-2])) {
+			s--
+		}
+		for e < len(text) && (isDigitByte(text[e]) || isNumSep(text[e]) && e+1 < len(text) && isDigitByte(text[e+1])) {
+			e++
+		}
+		i = e
+		b.n--
+		tok := text[s:e]
+		if bytes.IndexAny(tok, ".,") < 0 { // the common case: a plain run of digits, read without allocating
+			if f, err := strconv.ParseFloat(string(tok), 64); err == nil && f == num {
+				return true
+			}
+			continue
+		}
+		for _, c := range numberReadings(string(tok)) {
+			if f, err := strconv.ParseFloat(c, 64); err == nil && math.Abs(f) == num {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isNumSep(c byte) bool { return c == '.' || c == ',' }
+
+// numberAnchor: the digits numberIn looks for: the last three of v's integer part ("200" for 2200, which "2,200" and
+// "2,20,000"-style groupings keep together).
+func numberAnchor(v string) []byte {
+	d := strings.SplitN(strings.TrimPrefix(v, "-"), ".", 2)[0]
+	if len(d) > 3 {
+		d = d[len(d)-3:]
+	}
+	return []byte(d)
+}
+
+// numberReadings: the ways a run of digits, dots and commas can be read as a number.
+func numberReadings(tok string) []string {
+	out := []string{tok, strings.ReplaceAll(tok, ",", "")} // as written; grouped
+	if strings.Count(tok, ",") == 1 && !strings.Contains(tok, ".") {
+		out = append(out, strings.Replace(tok, ",", ".", 1)) // decimal comma
+	}
+	return append(out, strings.FieldsFunc(tok, func(r rune) bool { return r == '.' || r == ',' })...) // each run
+}
+
+// wholeWordBytes: v occurs in text with no letter or digit on either side (wholeWord without copying text).
+func wholeWordBytes(text, v []byte, b *scanBudget) bool {
+	if len(v) == 0 {
+		return false
+	}
+	for i := 0; i <= len(text)-len(v) && b.n > 0; {
+		j := bytes.Index(text[i:], v)
+		if j < 0 {
+			return false
+		}
+		p := i + j
+		b.n--
+		before, after := ' ', ' '
+		if p > 0 {
+			before, _ = utf8.DecodeLastRune(text[:p])
+		}
+		if p+len(v) < len(text) {
+			after, _ = utf8.DecodeRune(text[p+len(v):])
+		}
+		if !unicode.IsLetter(before) && !unicode.IsDigit(before) && !unicode.IsLetter(after) && !unicode.IsDigit(after) {
+			return true
+		}
+		i = p + 1
+	}
+	return false
+}
 
 // shortOrigin: the origin of an output that carries v, for a value too short to canonicalise safely (an amount, an
 // id, a name), or nil. originOf skips these on purpose ("10" would match any digits); an argument is still derived
 // from an output that holds it as written: a number of the same value ("98.7" in "98.70"), or a string as a whole
 // token, case-folded ("fred" in "invite Fred now", not in "frederick"). Booleans and null never are: every JSON
 // result carries them. The SDKs taint any value an output contains; this is that rule without the noise.
-func (t *Tracker) shortOrigin(v string) *string {
+// scanBudget bounds the exact matching done for one argument: a hostile tool server can fill a session's store with
+// text built to make every lookup expensive. Each token or occurrence examined costs 1; when the budget runs out the
+// value counts as copied (taintScanLimitOrigin), so the cost falls on that session's own calls (held), never on
+// the gateway's latency. One budget covers one argument, however many values it holds.
+type scanBudget struct{ n int }
+
+const (
+	shortScanBudget      = 1 << 16 // one full pass over a session's store of short tokens
+	taintScanLimitOrigin = "mcp:scan-limit"
+)
+
+func newScanBudget() *scanBudget { return &scanBudget{n: shortScanBudget} }
+
+func (t *Tracker) shortOrigin(v string, b *scanBudget) *string {
 	low := strings.ToLower(strings.TrimSpace(v))
 	if low == "" || low == "true" || low == "false" || low == "null" || len(canonical(nil, low, taintShortMin)) >= taintShortMin {
 		return nil
@@ -633,25 +732,27 @@ func (t *Tracker) shortOrigin(v string) *string {
 		o := taintEvictedOrigin
 		return &o
 	}
+	var digits []byte
 	num, isNum := 0.0, numShape.MatchString(low)
 	if isNum {
 		num, _ = strconv.ParseFloat(low, 64)
+		digits = numberAnchor(low)
 	}
+	word := []byte(low)
 	for i := len(t.raw) - 1; i >= 0; i-- { // newest first: injected text acts on the next few calls
 		r := t.raw[i]
-		hit := false
+		var hit bool
 		if isNum {
-			for _, loc := range shortNumRx.FindAllIndex(r.c, -1) {
-				if loc[0] > 0 && isWordByte(r.c[loc[0]-1]) || loc[1] < len(r.c) && isWordByte(r.c[loc[1]]) {
-					continue // part of a longer token: "A10" or "10b" is not the number 10
-				}
-				if f, err := strconv.ParseFloat(string(r.c[loc[0]:loc[1]]), 64); err == nil && f == num {
-					hit = true
-					break
-				}
-			}
+			hit = numberIn(r.c, digits, num, b)
 		} else {
-			hit = wholeWord(string(r.c), low)
+			hit = wholeWordBytes(r.c, word, b)
+		}
+		if b.n <= 0 {
+			if taintScanLimit != nil {
+				taintScanLimit.Inc()
+			}
+			o := taintScanLimitOrigin
+			return &o // more than we will examine: what we didn't examine may hold it (fail closed)
 		}
 		if hit {
 			o := t.origins[r.origin]
@@ -662,7 +763,9 @@ func (t *Tracker) shortOrigin(v string) *string {
 }
 
 // derived: v came from untrusted output, judged by the fuzzy index or, for a value too short for it, exactly.
-func (t *Tracker) derived(v string) bool { return t.originOf(v) != nil || t.shortOrigin(v) != nil }
+func (t *Tracker) derived(v string, b *scanBudget) bool {
+	return t.originOf(v) != nil || t.shortOrigin(v, b) != nil
+}
 
 // taintEvictedOrigin tags every argument of a session whose taint index was evicted at capacity.
 const taintEvictedOrigin = "mcp:session-evicted"

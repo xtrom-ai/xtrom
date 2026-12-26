@@ -455,14 +455,19 @@ func trustOfValue(tr *Tracker, s string, v any) string {
 		if len(leaves) > provLeavesMax {
 			return "UNTRUSTED" // more than we read: what we didn't read may be anything (fail closed)
 		}
+		seen, budget := make(map[string]bool, len(leaves)), newScanBudget()
 		for _, leaf := range leaves {
-			if tr.derived(leaf) {
+			if seen[leaf] {
+				continue // judged already: a repeated value costs nothing
+			}
+			seen[leaf] = true
+			if tr.derived(leaf, budget) {
 				return "UNTRUSTED"
 			}
 		}
 		return "TRUSTED"
 	}
-	if tr.shortOrigin(s) != nil {
+	if tr.shortOrigin(s, newScanBudget()) != nil {
 		return "UNTRUSTED"
 	}
 	return "TRUSTED"

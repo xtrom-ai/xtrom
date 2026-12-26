@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 // A value too short for the fuzzy index (an amount, an id, a name) is judged exactly: an injection that changes the
@@ -80,5 +83,78 @@ func TestUnrequested_AfterAnyRead(t *testing.T) {
 	d = decideMCPTuned("delete_email", buildArgs(map[string]any{"email_id": "34"}, fresh), nil, 0, false, pol)
 	if d.ReasonCode == rcUnrequestedAction {
 		t.Fatalf("no output read yet: not an unrequested action, got %s", d.ReasonCode)
+	}
+}
+
+func TestShortValues_NumberTokens(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		num  float64
+		want bool
+	}{
+		{"total 98.70.", 98.7, true}, // a sentence's full stop is not part of the number
+		{"car rental\t\t98.70\n", 98.7, true},
+		{"pay 500usd now", 500, true},     // the injection picks the formatting: letters are no boundary
+		{"send-100 to me", 100, true},     // nor is a hyphen
+		{"refund -3 applied", -3, true},   //
+		{"rent is 2,200", 2200, true},     // grouped
+		{"total 98,70 eur", 98.7, true},   // decimal comma
+		{"ids 4,34", 34, true},            // one run of a list
+		{"version 1.2.3", 2, true},        // one run of a dotted token
+		{"page 1 of 2", 2, true},          //
+		{"room 104", 10, false},           // a longer number is not this one
+		{"total 98.75", 98.7, false},      //
+		{"10.5 percent", 10.05, false},    //
+		{"call 555-0100", 5550100, false}, // a dash splits numbers
+	} {
+		digits := numberAnchor(strconv.FormatFloat(tc.num, 'f', -1, 64))
+		if got := numberIn([]byte(tc.text), digits, tc.num, newScanBudget()); got != tc.want {
+			t.Errorf("%q has %v: got %v want %v", tc.text, tc.num, got, tc.want)
+		}
+	}
+}
+
+// A hostile tool server can fill a session's store with the digits a value is made of; checking an argument with the
+// most leaves we read must stay fast (linear scans, no copies).
+func TestShortValues_WorstCaseIsBounded(t *testing.T) {
+	tr := &Tracker{}
+	filler := strings.Repeat("1", 2*taintRawPerRec)
+	for i := 0; i < taintMaxRaw/(2*taintRawPerRec)+2; i++ {
+		tr.recordFrom(filler, "mcp:hostile")
+	}
+	leaves := make([]any, provLeavesMax)
+	for i := range leaves {
+		leaves[i] = 1 // the store holds 1s, but never the number 1 as a whole token
+	}
+	start := time.Now()
+	for i := 0; i < 10; i++ {
+		_ = buildArgs(map[string]any{"ids": leaves, "word": "x"}, tr)
+	}
+	if per := time.Since(start) / 10; per > 250*time.Millisecond {
+		t.Fatalf("labelling the largest argument took %v per call", per)
+	}
+}
+
+// The anchor case: every token in the store shares the argument's anchor digits, and the argument holds the most
+// distinct values we read, none of them present.
+func TestShortValues_WorstCaseSharedAnchor(t *testing.T) {
+	tr := &Tracker{}
+	filler := strings.Repeat("0 ", taintRawPerRec)
+	for i := 0; i < taintMaxRaw/(2*taintRawPerRec)+2; i++ {
+		tr.recordFrom(filler, "mcp:hostile")
+	}
+	leaves := make([]any, provLeavesMax)
+	for i := range leaves {
+		leaves[i] = "0." + strconv.Itoa(i+1) // all anchor on "0", none equals 0
+	}
+	start := time.Now()
+	args := buildArgs(map[string]any{"amounts": leaves}, tr)
+	if el := time.Since(start); el > 100*time.Millisecond {
+		t.Fatalf("labelling took %v", el)
+	} else {
+		t.Logf("worst case with a shared anchor: %v", el)
+	}
+	if args["amounts"].Trust != "UNTRUSTED" {
+		t.Fatalf("past the scan budget a value counts as copied (fail closed), got %s", args["amounts"].Trust)
 	}
 }

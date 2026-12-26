@@ -10,9 +10,14 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **The gateway traces short values and refuses undeclared actions after any read** (gateway image and chart). On the
   MCP proxy and the LLM guard, a short value copied from a tool's output (an amount, an id, a name) is now treated as
-  untrusted, as the SDKs treat it, and a list or object is untrusted when a value inside it is. With a plan
-  presented, an action no step declares is refused once the session has read any tool output, not only output that
-  looked like instructions. Update the gateway you run yourself.
+  untrusted, as the SDKs treat it, however the output writes it ("500usd", "2,200", "98,70"), and a list or object is
+  untrusted when a value inside it is. On the MCP proxy, with a plan presented, an action no step declares is refused
+  once the session has read any tool output, not only output that looked like instructions. Update the gateway you
+  run yourself. Without plans, expect more calls held for approval (on AgentDojo, 37% → 50% of legitimate tasks,
+  where the SDK holds 52%); with plans, nothing changes for legitimate tasks.
+- **Exact matching is capped per argument.** A result built to make lookups costly makes the value count as copied
+  (origin `mcp:scan-limit`, counted in `xtrom_taint_scan_limit_total`) rather than slowing the gateway. Each session
+  keeps up to 128 KB more output (worst case about 0.85 MB per session).
 
 ### Changed
 
