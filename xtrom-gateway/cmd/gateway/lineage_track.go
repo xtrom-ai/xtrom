@@ -152,7 +152,7 @@ func (t *Tracker) valueLineage(raw any) string {
 		if lost {
 			return "free" // provenance was dropped: nothing is provably anything
 		}
-		found := t.originOf(leaf) != nil
+		found := t.derived(leaf)
 		if !found && !typed && !delegated {
 			continue // not derived from untrusted output: no lineage to report for this value
 		}

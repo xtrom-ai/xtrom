@@ -100,6 +100,11 @@ find later). Such a step never matches a call, so the call keeps the ordinary ru
 **declares the action**: with a plan presented, a sink no step declares is refused once the session has read
 untrusted content (`ifc.unrequested_action`). A planner should therefore declare every write the request implies.
 
+**Empty plans.** A request that implies no action ("summarise my unread mail") is a plan with no steps, `steps: []`.
+It declares nothing, so any sink the session attempts after reading untrusted content is refused. Without it, a
+read-only task kept only the ordinary holds, and an injection could make the agent delete or send something on a
+task the user never meant to change anything. The `steps` field itself is required; a plan has at most 32 steps.
+
 ## Policy and bundle
 
 - New fields: `planners` (list of identities) and `directory_tools` (list of `mcp:<tool>` or action names).

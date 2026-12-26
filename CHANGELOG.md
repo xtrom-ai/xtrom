@@ -6,6 +6,25 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **The gateway traces short values and refuses undeclared actions after any read** (gateway image and chart). On the
+  MCP proxy and the LLM guard, a short value copied from a tool's output (an amount, an id, a name) is now treated as
+  untrusted, as the SDKs treat it, and a list or object is untrusted when a value inside it is. With a plan
+  presented, an action no step declares is refused once the session has read any tool output, not only output that
+  looked like instructions. Update the gateway you run yourself.
+
+### Changed
+
+- **Plans may have no steps.** A request that implies no action registers `steps: []`: it declares nothing, so any
+  sink after untrusted content is refused. The `steps` field is required.
+
+### Fixed
+
+- **A field copied from a structured tool result is "typed" in the gateway** (held for approval in balanced mode), as
+  in the SDKs. The gateway recorded `structuredContent` field by field as text and rated such values free text,
+  refusing some legitimate calls.
+
 ## [0.34.0] - 2026-12-26
 
 ### Security

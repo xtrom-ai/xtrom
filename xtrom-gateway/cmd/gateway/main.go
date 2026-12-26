@@ -107,9 +107,12 @@ type Req struct {
 	// carried steering or secret content (rule 2b, as on the MCP path); via, the gateway it came through
 	// ("litellm"); sessTag and taintSrc, the conversation's session tag and the origins its arguments came from.
 	ctxTainted bool
-	via        string
-	sessTag    string
-	taintSrc   []string
+	// readUntrusted (guard only): the conversation carried tool output at all; with a plan, an undeclared sink is
+	// refused whether or not that output looked like instructions.
+	readUntrusted bool
+	via           string
+	sessTag       string
+	taintSrc      []string
 	// dry: decide only (no rate-limit token, no audit, approvals checked but never spent); noAllowance: decide and
 	// record without spending any approval. The guard uses both so an answer it refuses never spends one.
 	dry, noAllowance bool
@@ -881,7 +884,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	knownRead := tun.knownRead(r.Action, r.Args, allow)
 	isDestructive := destructive[r.Action] || tun.destructive[r.Action]
 	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
-	if isSink && !r.planned && !knownRead && unrequested(r.Action, r.planActions, r.hasPlan, r.ctxTainted, r.Args) {
+	if isSink && !r.planned && !knownRead && unrequested(r.Action, r.planActions, r.hasPlan, r.ctxTainted || r.readUntrusted, r.Args) {
 		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
 		dec.Steer = "unrequested_action"
 		return dec

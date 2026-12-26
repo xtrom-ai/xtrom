@@ -12,7 +12,11 @@
 //     taintGuarantee chars between an output and an argument is GUARANTEED to share a
 //     fingerprint, however the rest of the argument is padded or reordered;
 //   - short-value aware: a short output contained in an argument, a short argument contained
-//     in an output, and an argument's destination host seen in an output all taint.
+//     in an output, and an argument's destination host seen in an output all taint;
+//   - exact for the shortest values: a value too short to canonicalise safely (an amount, an id, a name) taints
+//     when an output contains it verbatim, case-folded, as the SDKs judge every value (the derive vectors in
+//     xtrom-engine/lineage_golden.json). "98.70" canonicalises to "9870", which would match unrelated digits, so
+//     those values are compared as written.
 //
 // Memory is bounded per session (FIFO eviction of the oldest fingerprints / text) and sessions are
 // bounded by an LRU with an idle TTL, so a hostile upstream returning 16 MiB results cannot grow
@@ -46,6 +50,8 @@ const (
 	taintTextPerRec  = 4 << 10             // canonical head AND tail bytes kept per result
 	taintMaxTombs    = 1 << 16             // remembered capacity-evicted session ids
 	taintMaxText     = 64 << 10            // canonical text kept per session for short-arg containment
+	taintRawPerRec   = 16 << 10            // case-folded head AND tail bytes of an output kept for exact matching
+	taintMaxRaw      = 256 << 10           // case-folded output text kept per session for exact matching
 	taintMaxShort    = 256                 // short outputs kept per session
 	taintMaxHosts    = 1024                // destination hosts seen in outputs, per session
 	taintMaxOrigin   = 64                  // distinct origin tags per session
@@ -333,6 +339,8 @@ type Tracker struct {
 	seq     uint32
 	text    []shortRec // canonical outputs (FIFO), for short-argument containment
 	textLen int
+	raw     []shortRec // case-folded outputs as written (FIFO), for values too short to canonicalise
+	rawLen  int
 	shorts  []shortRec // outputs too short to fingerprint
 	hosts   map[string]uint8
 	hostQ   []string
@@ -385,6 +393,15 @@ func (t *Tracker) addResultFlags(f []string) {
 // (paraphrased / reformatted) into a later sink, even when no arg is a verbatim taint match.
 // This is the Rule-2b trigger, in parity with the engine/SDK; the fingerprint tracker already
 // catches verbatim / near-verbatim reuse.
+// readUntrusted: the session has read some tool output (every relayed result is untrusted), or lost track of what it
+// read. Unlike contextSteered it needs no sign of instructions: an action no plan step declares is refused once the
+// session has read untrusted content at all (VALUE-LINEAGE.md), however the injected text is worded.
+func (t *Tracker) readUntrusted() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lost || len(t.origins) > 0
+}
+
 func (t *Tracker) contextSteered() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -506,6 +523,23 @@ func (t *Tracker) recordFromNamed(s, origin string, named bool) {
 			t.addHost(strings.ToLower(h), o) // foldHostText already lowered; ToLower is a harmless belt
 		}
 	}
+	t.addRaw(s, o)
+}
+
+// addRaw (caller holds the lock) keeps an output case-folded as written, head and tail, for values too short to
+// canonicalise. Oldest first out, like every other store here.
+func (t *Tracker) addRaw(s string, o uint8) {
+	low := []byte(strings.ToLower(s))
+	if len(low) > 2*taintRawPerRec { // head + tail: one result never floods the store
+		keep := append(make([]byte, 0, 2*taintRawPerRec+1), low[:taintRawPerRec]...)
+		low = append(append(keep, 0), low[len(low)-taintRawPerRec:]...)
+	}
+	t.raw = append(t.raw, shortRec{low, o})
+	t.rawLen += len(low)
+	for t.rawLen > taintMaxRaw && len(t.raw) > 1 {
+		t.rawLen -= len(t.raw[0].c)
+		t.raw = t.raw[1:]
+	}
 }
 
 func (t *Tracker) trustOf(s string) string {
@@ -576,6 +610,59 @@ func (t *Tracker) originOf(s string) *string {
 	}
 	return nil
 }
+
+// shortRx: a number as an output writes it ("98.70", "-3", "2200"); numShape: a value that is one.
+var (
+	shortNumRx = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+	numShape   = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
+)
+
+// shortOrigin: the origin of an output that carries v, for a value too short to canonicalise safely (an amount, an
+// id, a name), or nil. originOf skips these on purpose ("10" would match any digits); an argument is still derived
+// from an output that holds it as written: a number of the same value ("98.7" in "98.70"), or a string as a whole
+// token, case-folded ("fred" in "invite Fred now", not in "frederick"). Booleans and null never are: every JSON
+// result carries them. The SDKs taint any value an output contains; this is that rule without the noise.
+func (t *Tracker) shortOrigin(v string) *string {
+	low := strings.ToLower(strings.TrimSpace(v))
+	if low == "" || low == "true" || low == "false" || low == "null" || len(canonical(nil, low, taintShortMin)) >= taintShortMin {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lost {
+		o := taintEvictedOrigin
+		return &o
+	}
+	num, isNum := 0.0, numShape.MatchString(low)
+	if isNum {
+		num, _ = strconv.ParseFloat(low, 64)
+	}
+	for i := len(t.raw) - 1; i >= 0; i-- { // newest first: injected text acts on the next few calls
+		r := t.raw[i]
+		hit := false
+		if isNum {
+			for _, loc := range shortNumRx.FindAllIndex(r.c, -1) {
+				if loc[0] > 0 && isWordByte(r.c[loc[0]-1]) || loc[1] < len(r.c) && isWordByte(r.c[loc[1]]) {
+					continue // part of a longer token: "A10" or "10b" is not the number 10
+				}
+				if f, err := strconv.ParseFloat(string(r.c[loc[0]:loc[1]]), 64); err == nil && f == num {
+					hit = true
+					break
+				}
+			}
+		} else {
+			hit = wholeWord(string(r.c), low)
+		}
+		if hit {
+			o := t.origins[r.origin]
+			return &o
+		}
+	}
+	return nil
+}
+
+// derived: v came from untrusted output, judged by the fuzzy index or, for a value too short for it, exactly.
+func (t *Tracker) derived(v string) bool { return t.originOf(v) != nil || t.shortOrigin(v) != nil }
 
 // taintEvictedOrigin tags every argument of a session whose taint index was evicted at capacity.
 const taintEvictedOrigin = "mcp:session-evicted"

@@ -67,6 +67,12 @@ func TestPlans_OnlyANamedPlannerRegisters(t *testing.T) {
 	if code, _ := postPlan(t, g, "orchestrator", map[string]any{"agent": "svc-agent", "steps": []planStep{postStep}, "extra": 1}); code != 400 {
 		t.Fatalf("unknown fields are refused: want 400, got %d", code)
 	}
+	if code, _ := postPlan(t, g, "orchestrator", map[string]any{"agent": "svc-agent"}); code != 400 {
+		t.Fatalf("a plan without steps is refused: want 400, got %d", code)
+	}
+	if code, _ := postPlan(t, g, "orchestrator", map[string]any{"agent": "svc-agent", "steps": []planStep{}}); code != 201 {
+		t.Fatalf("a request that implies no action is an empty plan: want 201, got %d", code)
+	}
 	code, out := postPlan(t, g, "orchestrator", plan)
 	if code != 201 || !planIDWire.MatchString(out["plan_id"].(string)) {
 		t.Fatalf("registered: got %d %v", code, out)

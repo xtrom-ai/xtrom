@@ -41,6 +41,13 @@ type goldenLineage struct {
 		Text string   `json:"text"`
 		Want []string `json:"want"`
 	} `json:"links"`
+	Derive []struct {
+		Note      string   `json:"note"`
+		Outputs   []string `json:"outputs"`
+		Value     any      `json:"value"`
+		Untrusted bool     `json:"untrusted"`
+		Lineage   string   `json:"lineage"`
+	} `json:"derive"`
 }
 
 type goldenLineageArg struct {
@@ -165,6 +172,8 @@ func TestLineage_MCPPath(t *testing.T) {
 			[2]string{"BLOCK", rcFreeTextValue}},
 		{"undeclared tool after untrusted content", "post", map[string]Arg{"body": {Trust: "TRUSTED", Value: "hi"}}, true,
 			[]string{"mcp:reserve"}, [2]string{"BLOCK", rcUnrequestedAction}},
+		{"an empty plan declares no action", "delete_file", map[string]Arg{"file_id": {Trust: "TRUSTED", Value: "34"}}, true,
+			[]string{}, [2]string{"BLOCK", rcUnrequestedAction}},
 		{"free-text link", "post", map[string]Arg{"body": {Trust: "TRUSTED", Value: "x", Links: []string{"evil.example"}}},
 			false, nil, [2]string{"BLOCK", rcFreeTextValue}},
 		{"allowlisted link", "post", map[string]Arg{"body": {Trust: "TRUSTED", Value: "x", Links: []string{"DOCS.corp.example"}}},
@@ -313,5 +322,26 @@ func TestLineage_ReviewFixes(t *testing.T) {
 	got := withNextStep("Blocked: "+d.Reason, d)
 	if !strings.Contains(got, "content. Next: ") || !strings.Contains(got, "'amountIGNOREb'") || strings.Contains(got, "<") {
 		t.Errorf("next step: %q", got)
+	}
+}
+
+// Whether an argument came from untrusted output, and its lineage, exactly like the SDKs' trackers: the derive cases.
+func TestLineage_GoldenDerive(t *testing.T) {
+	g := loadGoldenLineage(t)
+	if len(g.Derive) < 8 {
+		t.Fatalf("expected the derive cases, got %d", len(g.Derive))
+	}
+	for _, x := range g.Derive {
+		tr := &Tracker{}
+		for _, o := range x.Outputs {
+			tr.recordFrom(o, "mcp:golden")
+		}
+		a := buildArgs(map[string]any{"v": x.Value}, tr)["v"]
+		if got := a.Trust == "UNTRUSTED"; got != x.Untrusted {
+			t.Errorf("derive %s: untrusted %v, want %v", x.Note, got, x.Untrusted)
+		}
+		if x.Untrusted && a.Lineage != x.Lineage {
+			t.Errorf("derive %s: lineage %q, want %q", x.Note, a.Lineage, x.Lineage)
+		}
 	}
 }

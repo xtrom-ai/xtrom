@@ -381,7 +381,7 @@ func (g *llmGuard) decideToolCalls(agent, sessTag, via string, calls []llmToolCa
 	for i, tc := range calls {
 		args := toolArgs(tc.Function.Arguments)
 		reqs[i] = Req{Identity: agent, Action: strings.TrimSpace(tc.Function.Name), Args: buildArgs(args, tr),
-			ctxTainted: tr.contextSteered(), via: via, sessTag: sessTag, taintSrc: tr.taintTags(args)}
+			ctxTainted: tr.contextSteered(), readUntrusted: tr.readUntrusted(), via: via, sessTag: sessTag, taintSrc: tr.taintTags(args)}
 	}
 	// The answer runs only if every call in it may. A dry pass first (nothing recorded, no approval spent): when any
 	// call would still be refused, every call is recorded without spending an approval, so an approval is never

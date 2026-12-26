@@ -431,13 +431,41 @@ func buildArgs(arguments map[string]any, tr *Tracker) map[string]Arg {
 				host = strings.SplitN(host[i+3:], "/", 2)[0]
 			}
 		}
-		a := Arg{Trust: tr.trustOf(s), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v, Links: tr.freeLinks(s)}
+		a := Arg{Trust: trustOfValue(tr, s, v), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v, Links: tr.freeLinks(s)}
 		if a.Trust == "UNTRUSTED" {
 			a.Lineage = tr.valueLineage(v) // where it came from: refused if free text decides the call (lineage.go)
 		}
 		out[k] = a
 	}
 	return out
+}
+
+// trustOfValue: whether an argument came from untrusted output. A short scalar (an amount, an id) is judged exactly
+// (Tracker.shortOrigin), and a list or object is derived when any value in it is, as the SDKs judge it: its JSON as
+// a whole never appears in an output, so ["fred"] or {"file_id": "13"} would otherwise pass as trusted.
+func trustOfValue(tr *Tracker, s string, v any) string {
+	if tr.trustOf(s) == "UNTRUSTED" {
+		return "UNTRUSTED"
+	}
+	switch v.(type) {
+	case bool, nil:
+		return "TRUSTED"
+	case []any, map[string]any:
+		leaves := provLeaves(v, provLeavesMax+1)
+		if len(leaves) > provLeavesMax {
+			return "UNTRUSTED" // more than we read: what we didn't read may be anything (fail closed)
+		}
+		for _, leaf := range leaves {
+			if tr.derived(leaf) {
+				return "UNTRUSTED"
+			}
+		}
+		return "TRUSTED"
+	}
+	if tr.shortOrigin(s) != nil {
+		return "UNTRUSTED"
+	}
+	return "TRUSTED"
 }
 
 // mcpPolicy is the part of the signed policy an MCP decision reads beyond its allowlist: the tuning
@@ -452,6 +480,9 @@ type mcpPolicy struct {
 	// hasPlan, planActions: a plan resolved for this call, and every action ("mcp:<tool>") its steps declare.
 	hasPlan     bool
 	planActions map[string]bool
+	// readUntrusted: the session has read tool output (Tracker.readUntrusted); with a plan, an undeclared sink is
+	// then refused whether or not the output looked like instructions.
+	readUntrusted bool
 }
 
 // readOnly: an MCP tool ("mcp:<tool>") that may list choices for a plan.
@@ -530,7 +561,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	contentStepup := false
 	isDestructive := pol.tun.destructive["mcp:"+tool]
 	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
-	if sensitive && !pol.planned && !knownRead && unrequested("mcp:"+tool, pol.planActions, pol.hasPlan, ctxTainted, args) {
+	if sensitive && !pol.planned && !knownRead && unrequested("mcp:"+tool, pol.planActions, pol.hasPlan, ctxTainted || pol.readUntrusted, args) {
 		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
 		dec.Steer = "unrequested_action"
 		return dec
@@ -1216,7 +1247,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 	}
 	pol.planned = step >= 0
 	if plan != nil {
-		pol.hasPlan, pol.planActions = true, plan.rec.actions()
+		pol.hasPlan, pol.planActions, pol.readUntrusted = true, plan.rec.actions(), tr.readUntrusted()
 	}
 	dec = decideNow()
 	if pol.planned && dec.Verdict == "ALLOW" {
@@ -1312,6 +1343,11 @@ func (p *MCPProxy) taintResult(resp upstreamResp, sess, origin string) (ResultIn
 				resultStrings(sc, &vals, 0)
 				for _, v := range vals {
 					record(v)
+				}
+				// The whole document too: value lineage reads whole fields from JSON (lineage_track.go), so a field
+				// copied from a structured result is "typed", as in the SDKs, not free text.
+				if doc, err := json.Marshal(sc); err == nil {
+					record(string(doc))
 				}
 			}
 		}
