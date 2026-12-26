@@ -59,7 +59,7 @@ agent.
 How it behaves:
 - **Fails safe.** Unreadable state or a hook crash on a sink tool → ask.
 - **Audit stays local.** The log is `~/.xtrom/local/audit.jsonl` (mode 0600). It records the
-  verdict, reason code and owner, never tool input.
+  verdict, reason code, matching rule and owner, never tool input.
 - **Optional reporting.** `install --url … --token …` stores the credentials in
   `~/.xtrom/local/config.json` (mode 0600). The agent is denied access to that directory. Don't
   export the token in your shell profile: every command the agent runs can read it there. Only

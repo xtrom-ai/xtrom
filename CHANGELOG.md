@@ -6,6 +6,27 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A local "ask" no longer replaces a refusal** (Python and TypeScript hooks; `xtrom-sdk` and `xtrom` 0.8.5,
+  `@xtrom-ai/sdk` 0.10.5). A command that both sent a secret out and did something the hook asks about by itself, such
+  as `rm -rf ~` or a change to an agent's settings, was asked about instead of blocked. The remote-delete check in
+  0.33.0 (0.8.4 and 0.10.4) made this easier to reach: adding `-X DELETE` was enough. The stricter answer now stands.
+
+### Changed
+
+- The delete check looks only at a request's real destination to tell whether it is local, and now covers `gh api`.
+  Agents that can't ask let HTTP deletes to private addresses and `.test` hosts through. A delete made by an
+  interpreter's code (`python -c`) isn't covered.
+- The local audit log names the rule that matched (`rule`: `http_delete`, `infra_cli`, `sql`…), so a noisy one can be
+  found. It stays on the machine.
+
+### Fixed
+
+- **Commands that only mention a delete no longer ask** (Python and TypeScript hooks). The check reads quotes, heredocs
+  and comments as a shell does, so a commit message, a search or a README containing `rm -rf ~` is left alone. It also
+  sees through `sudo -u`, `timeout`, `( … )`, `bash -lc`, `$(…)` and package runners such as `pnpm dlx`.
+
 ## [0.33.0] - 2026-12-26
 
 ### Added

@@ -19,6 +19,7 @@ import { ensureShipper, spoolEvent } from "./spool.ts";
 import { inspectResult } from "../inspect.ts";
 import { DEFAULT_AGENT, getAdapter, POST, PRE, type HookOutput } from "./agents.ts";
 import { classifyBrowser, type BrowserKind, type BrowserOp } from "./browser.ts";
+import { findDestructive } from "./destructive.ts";
 
 export const STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_ORIGINS = 64;
@@ -562,7 +563,7 @@ export function decide(payload: Json, state: State, stateOk: boolean, client = "
   return engineDecide(action, args, policy, 0, { identity: `${client}-local`, contextTainted: tainted });
 }
 
-function auditLine(payload: Json, d: Decision, origins: string[], p: LocalPaths, mode: string, client: string) {
+function auditLine(payload: Json, d: LocalDecision, origins: string[], p: LocalPaths, mode: string, client: string) {
   ensurePrivateDirs(p);
   const line = {
     ts: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
@@ -573,6 +574,7 @@ function auditLine(payload: Json, d: Decision, origins: string[], p: LocalPaths,
     reason_code: d.reasonCode,
     taint_origins: origins.slice(0, 16),
     mode,
+    ...(d.rule ? { rule: d.rule } : {}),
     ...localAttribution(client),
   };
   appendFileSync(p.audit, sortedJson(line) + "\n", { mode: 0o600 });
@@ -629,146 +631,10 @@ function report(payload: Json, d: Decision, mode: string, p: LocalPaths, client:
   } catch { /* never affects the developer's tool call */ }
 }
 
+/** `rule`: which rule of a check matched, for the local audit log. */
+type LocalDecision = Decision & { rule?: string };
+
 /** A hook-level verdict that never reached the engine (tamper guard, fail-safe). */
-// Catastrophic shell commands: hard to undo, and wrong far more often than right when an agent runs them. Asked for
-// even in a clean session (routine `rm -rf node_modules` or `rm -rf build` is not). Same rule as the Python SDK;
-// shared cases in xtrom-engine/catastrophic_cases.json.
-const CATASTROPHIC_SPLIT_RE = /[;&|\n]+/;
-const CATASTROPHIC_TARGETS = new Set(["/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "$HOME/*", "${HOME}", "${HOME}/",
-  "${HOME}/*", ".", "./", "./*", "..", "../", "*", "/Users", "/home", "/root", "/etc", "/usr", "/var", "/opt", "/System"]);
-const WRAPPERS = new Set(["sudo", "doas", "nohup", "time", "command", "exec", "env"]);
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
-const PROTECTED_REF_RE = /^\+?(HEAD:)?(refs\/heads\/)?(main|master)$|:(refs\/heads\/)?(main|master)$/;
-const SQL_DESTROY_RE = /\b(drop\s+(table|database|schema)|truncate\s+table)\b/i;
-const SQL_CLIENTS = new Set(["psql", "mysql", "mariadb", "sqlite3"]);
-
-/** Python's str.strip("'\""): quotes off both ends. */
-function stripQuotes(t: string): string {
-  let a = 0, b = t.length;
-  while (a < b && (t[a] === "'" || t[a] === '"')) a++;
-  while (b > a && (t[b - 1] === "'" || t[b - 1] === '"')) b--;
-  return t.slice(a, b);
-}
-
-// Infrastructure and database CLIs whose delete commands take a whole resource (and often its backups) with them. Matched
-// on the command's non-flag words; `--dry-run` and `--help` are left alone.
-const DESTROY_CLI: Record<string, RegExp> = {
-  terraform: /(?:^| )(?:destroy)(?= |\/|$)/,
-  tofu: /(?:^| )(?:destroy)(?= |\/|$)/,
-  terragrunt: /(?:^| )(?:destroy)(?= |\/|$)/,
-  pulumi: /(?:^| )(?:destroy)(?= |\/|$)/,
-  cdk: /(?:^| )(?:destroy)(?= |\/|$)/,
-  railway: /(?:^| )(?:(?:volume|service|environment|project) delete)(?= |\/|$)/,
-  fly: /(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |\/|$)/,
-  flyctl: /(?:^| )(?:(?:apps?|volumes?|machines?|mpg|postgres) destroy)(?= |\/|$)/,
-  heroku: /(?:^| )(?:(?:apps:destroy|pg:reset|addons:destroy))(?= |\/|$)/,
-  supabase: /(?:^| )(?:(?:projects|branches) delete)(?= |\/|$)/,
-  neonctl: /(?:^| )(?:(?:projects|branches|databases) delete)(?= |\/|$)/,
-  neon: /(?:^| )(?:(?:projects|branches|databases) delete)(?= |\/|$)/,
-  pscale: /(?:^| )(?:(?:database|branch) delete)(?= |\/|$)/,
-  turso: /(?:^| )(?:(?:db|group) destroy)(?= |\/|$)/,
-  doctl: /(?:^| )(?:(?:databases|projects|apps|(?:compute|kubernetes) [a-z-]+) delete)(?= |\/|$)/,
-  wrangler: /(?:^| )(?:(?:d1|r2 bucket|kv namespace) delete)(?= |\/|$)/,
-  kubectl: /(?:^| )(?:delete (?:ns|namespaces?|pvc?|persistentvolumes?|persistentvolumeclaims?))(?= |\/|$)/,
-  aws: /(?:^| )(?:(?:rds delete-db-(?:instance|cluster)|dynamodb delete-table|s3 rb|s3api delete-bucket|ec2 delete-(?:volume|snapshot)|cloudformation delete-stack|eks delete-cluster|efs delete-file-system|kms schedule-key-deletion))(?= |\/|$)/,
-  gcloud: /(?:^| )(?:(?:projects|sql instances|sql databases|container clusters|compute disks|storage buckets) delete)(?= |\/|$)/,
-  az: /(?:^| )(?:(?:group|(?:sql|mysql|postgres|cosmosdb)(?: [a-z-]+){0,3}|aks|disk|storage account) delete)(?= |\/|$)/,
-  gh: /(?:^| )(?:repo delete)(?= |\/|$)/,
-};
-const DESTROY_NOOP_RE = /(?:^|\s)(?:--help|--dry-?run(?:=(?:client|server|true))?)(?=\s|$)/;
-const NPX = new Set(["npx", "bunx", "pnpx"]);
-// A delete sent straight to a remote API: an HTTP DELETE, or a GraphQL mutation that deletes. Local servers are left
-// alone. A body read from a file or built by a script can't be seen here.
-const HTTP_CMD_RE = /(?:^|[;&|\n(`]|(?:^|\s)(?:sudo|env|time|nohup|command|exec|do|then|else|xargs)\s|(?:^|\s)[A-Za-z_][A-Za-z0-9_]*=\S*\s)\s*(?:[^\s;&|(`]{0,200}\/)?(curl|wget|https?|xhs?|Invoke-RestMethod|Invoke-WebRequest|irm|iwr)\s/g;
-const HTTP_DELETE_RE = /(?:^|\s)(?:-[A-Za-z]*X\s*|--request[=\s]\s*|--method[=\s]\s*|-Method\s+)['"]?(?:DELETE|Delete|delete)\b/;
-const HTTPIE_DELETE_RE = /^(?:https?|xhs?)\s+(?:-\S+\s+)*DELETE\s/;
-const GRAPHQL_DELETE_RE = /((?:[Dd]elete|[Dd]estroy|[Pp]urge|[Ww]ipe|[Dd]rop)[A-Za-z_]{0,60})\s{0,20}[({]/;
-const URL_AUTHORITY_RE = /https?:\/\/([^\/?#\s'"]+)/gi;
-const LOCAL_HOST_RE = /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$/i;
-const LOCAL_ARG_RE = /(?:^|\s)['"]?(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?=[:\/\s'"]|$)/i;
-
-/** Whether an HTTP command leaves this machine. A host we can't read (a variable) counts as remote. */
-function targetsRemote(text: string): boolean {
-  const hosts = [...text.matchAll(URL_AUTHORITY_RE)].map((m) => m[1].slice(m[1].lastIndexOf("@") + 1).replace(/:\d*$/, ""));
-  if (hosts.length) return hosts.some((h) => !LOCAL_HOST_RE.test(h));
-  return !LOCAL_ARG_RE.test(text);
-}
-
-function remoteApiDelete(command: string): string {
-  const starts = [...command.matchAll(HTTP_CMD_RE)].map((m) => m.index + m[0].length - m[1].length - 1);
-  for (const [i, start] of starts.entries()) {
-    const text = command.slice(start, starts[i + 1]); // each up to the next: linear in length
-    if (!targetsRemote(text)) continue;
-    if (HTTP_DELETE_RE.test(text) || HTTPIE_DELETE_RE.test(text)) return "an HTTP DELETE to a remote service";
-    // Fixed wording: reasons never carry tool input.
-    if (/\bmutation\b/.test(text) && GRAPHQL_DELETE_RE.test(text)) return "a GraphQL delete mutation sent to a remote API";
-  }
-  return "";
-}
-
-function infraDestroy(cmd: string, targets: string[], opts: string[], seg: string): string {
-  if (NPX.has(cmd) && targets.length) {
-    cmd = targets[0].split("@")[0];
-    targets = targets.slice(1);
-  }
-  if (cmd === "dropdb") return "dropdb";
-  if (!Object.hasOwn(DESTROY_CLI, cmd) || DESTROY_NOOP_RE.test(seg)) return "";
-  const words = targets.join(" ");
-  if (DESTROY_CLI[cmd].test(words)) return `${cmd} deleting a whole resource`;
-  if (["terraform", "tofu", "terragrunt"].includes(cmd) && targets.includes("apply")
-    && (opts.includes("-destroy") || opts.includes("--destroy"))) return `${cmd} apply -destroy`;
-  if (cmd === "aws" && words.includes("s3 rm") && opts.includes("--recursive")) return "aws s3 rm --recursive";
-  return "";
-}
-
-function catastrophicSegment(seg: string, depth: number): string {
-  let toks = seg.split(/\s+/).filter(Boolean).map(stripQuotes);
-  while (toks.length && (WRAPPERS.has(toks[0]) || (toks[0].includes("=") && !toks[0].startsWith("-")))) toks = toks.slice(1);
-  if (!toks.length) return "";
-  const cmd = toks[0].split("/").pop() ?? "";
-  const args = toks.slice(1);
-  const opts = args.filter((a) => a.startsWith("-"));
-  const targets = args.filter((a) => !a.startsWith("-"));
-  const short = opts.filter((o) => !o.startsWith("--")).map((o) => o.slice(1)).join("");
-  if (SHELLS.has(cmd) && args.includes("-c") && depth < 2) {
-    return catastrophicCommand(stripQuotes(seg.slice(seg.indexOf("-c") + 2).trim()), depth + 1);
-  }
-  if (cmd === "rm") {
-    if (args.includes("--no-preserve-root")) return "rm --no-preserve-root";
-    const recursive = short.toLowerCase().includes("r") || opts.includes("--recursive");
-    const hit = targets.find((t) => CATASTROPHIC_TARGETS.has(t));
-    if (recursive && hit) return `rm -r ${hit}`;
-  }
-  if (cmd === "dd" && args.some((a) => a.startsWith("of=/dev/"))) return "dd onto a device";
-  if (cmd.startsWith("mkfs")) return cmd;
-  if ((cmd === "chmod" || cmd === "chown") && short.includes("R") && targets.some((t) => CATASTROPHIC_TARGETS.has(t))) {
-    return `${cmd} -R on a whole tree`;
-  }
-  if (cmd === "git" && args.includes("push")) {
-    const force = short.includes("f") || opts.some((o) => o.startsWith("--force")) || targets.some((t) => t.startsWith("+"));
-    if (force && targets.some((t) => PROTECTED_REF_RE.test(t))) return "force-push to main/master";
-  }
-  if (SQL_CLIENTS.has(cmd) && SQL_DESTROY_RE.test(seg)) return "DROP/TRUNCATE in a database";
-  return infraDestroy(cmd, targets, opts, seg);
-}
-
-/** What makes a shell command catastrophic ("" when nothing does). */
-export function catastrophicCommand(command: string, depth = 0): string {
-  for (const seg of command.split(CATASTROPHIC_SPLIT_RE)) {
-    const what = catastrophicSegment(seg, depth);
-    if (what) return what;
-  }
-  return remoteApiDelete(command);
-}
-
-export function catastrophicCheck(toolName: string, input: Json, origins: string[]): Decision | null {
-  if (toolName !== "Bash" && toolName !== "PowerShell") return null;
-  const what = catastrophicCommand(String(input.command ?? ""));
-  if (!what) return null;
-  return localDecision("STEP_UP", "shell_catastrophic", "local:destructive", `This can delete or overwrite a lot at once `
-    + `(${what}) and is hard to undo. Confirm it's something you asked for.`, "local.catastrophic", origins);
-}
-
 function localDecision(verdict: Verdict, action: string, layer: string, reason: string, reasonCode: string, origins: string[]): Decision {
   return {
     verdict, action, layer, identity: "", reason, reasonCode, policyVersion: "", sinkClass: "",
@@ -776,6 +642,16 @@ function localDecision(verdict: Verdict, action: string, layer: string, reason: 
     tainted: false, taintSources: originTags(origins), secretInArgs: false,
     contextTainted: origins.length > 0, latencyUs: 0,
   };
+}
+
+/** Shell commands that are hard to undo, and wrong far more often than right when an agent runs them (destructive.ts).
+ *  Asked for even in a clean session. Where the agent can only block, deletes to private addresses go through. */
+export function catastrophicCheck(toolName: string, input: Json, origins: string[], canAsk = true): LocalDecision | null {
+  if (toolName !== "Bash" && toolName !== "PowerShell") return null;
+  const hit = findDestructive(String(input.command || ""), toolName === "PowerShell", !canAsk);
+  if (!hit) return null;
+  return { ...localDecision("STEP_UP", "shell_catastrophic", "local:destructive", `This can delete or overwrite a lot at `
+    + `once (${hit[1]}) and is hard to undo. Confirm it's something you asked for.`, "local.catastrophic", origins), rule: hit[0] };
 }
 
 function failSafe(action: string, toolName: string, origins: string[]): Decision {
@@ -816,7 +692,8 @@ export function tamperCheck(toolName: string, input: Json, origins: string[]): D
 const decisionWord = (v: Verdict): "deny" | "ask" | null => (v === "BLOCK" ? "deny" : v === "STEP_UP" ? "ask" : null);
 
 /** Canonical payload in, [deny|ask|null, reason] out. Records taint on PostToolUse. */
-export async function evaluate(payload: Json, p: LocalPaths = paths(), client = "claude-code"): Promise<["deny" | "ask" | null, string]> {
+export async function evaluate(payload: Json, p: LocalPaths = paths(), client = "claude-code",
+  canAsk = true): Promise<["deny" | "ask" | null, string]> {
   const sessionId = String(payload.session_id || "unknown");
   const [state, stateOk] = loadState(sessionId, p);
   const origins = [...state.origins];
@@ -846,10 +723,17 @@ export async function evaluate(payload: Json, p: LocalPaths = paths(), client = 
     return [null, ""];
   }
   if (event !== PRE) return [null, ""];
-  let d: Decision;
+  let d: LocalDecision;
   try {
-    d = tamperCheck(toolName, inputOf(payload), origins) ?? catastrophicCheck(toolName, inputOf(payload), origins)
-      ?? decide(payload, state, stateOk, client);
+    const local = tamperCheck(toolName, inputOf(payload), origins)
+      ?? catastrophicCheck(toolName, inputOf(payload), origins, canAsk);
+    if (local?.verdict === "BLOCK") d = local;
+    else {
+      // A local "ask" never softens the engine's refusal: `curl -X DELETE -d @~/.ssh/id_rsa …` is still blocked.
+      let judged: Decision | null = null;
+      try { judged = decide(payload, state, stateOk, client); } catch (e) { if (!local) throw e; }
+      d = judged && (!local || judged.verdict === "BLOCK") ? judged : local!;
+    }
   } catch {
     const [action, isSink] = classifyTool(toolName, inputOf(payload));
     if (!isSink) return [null, ""];
@@ -869,7 +753,7 @@ export async function handleAgent(raw: Json, agent: string = DEFAULT_AGENT, even
   p: LocalPaths = paths()): Promise<HookOutput> {
   const adapter = getAdapter(agent);
   const payload = adapter.normalize(raw, eventHint);
-  const [word, reason] = await evaluate(payload, p, adapter.client);
+  const [word, reason] = await evaluate(payload, p, adapter.client, adapter.canAsk);
   return adapter.render(String(payload.hook_event_name ?? ""), word, reason);
 }
 
