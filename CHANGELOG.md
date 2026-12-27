@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.36.2] - 2026-12-27
+
 ### Security
 
 - **A payment is held for the amounts inside it, not only its top-level `amount`** (GHSA-g7p6-73hv-wv2c; `xtrom-engine`
