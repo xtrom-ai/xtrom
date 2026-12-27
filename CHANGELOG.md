@@ -8,16 +8,20 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- **A payment is held for the amounts inside it, not only its top-level `amount`** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4,
-  `xtrom-sdk` and `xtrom` 0.9.1, `@xtrom-ai/sdk` 0.11.2, gateway). `wire_transfer`, or a tool in `financial_actions`,
-  called with a small `amount` beside a list, object or JSON text of larger amounts was allowed; so was one with a
-  large `totalAmount` beside a small `amount`. Amounts anywhere in the call are now read, nested ones are added
-  together, and the larger of that sum and the largest top-level amount is compared with the threshold. A nested
-  amount that can't be read, or in a currency other than `threshold_currency`, asks a person.
-  **Upgrading:** payments that carry nested amounts above your threshold used to run and will now ask. A nested amount
-  whose name doesn't contain `amount` is read only when `amount_args` lists it. The Python fix is in `xtrom-engine`,
-  which `xtrom-sdk` 0.9.1 requires, so upgrade with pip: a hook's self-update delivers only the SDK and refuses it.
-  Calls with nested amounts no longer record an `amount_band`, since `amount` alone doesn't say what they move.
+- **A payment is held for the amounts inside it, not only its top-level `amount`** (GHSA-g7p6-73hv-wv2c; `xtrom-engine`
+  0.6.4, `xtrom-sdk` and `xtrom` 0.9.1, `@xtrom-ai/sdk` 0.11.2, the gateway's `/v1/authorize`). `wire_transfer`, or a
+  tool in `financial_actions`, called with a small `amount` beside a list, object or JSON text of larger amounts was
+  allowed; so was one with a large `totalAmount` beside a small `amount`. Amounts in lists, objects and JSON text
+  (code blocks and quoted JSON included) are now read, nested ones are added together, and the larger of that sum and
+  the largest top-level amount is compared with the threshold. A nested amount that can't be read, or in a currency
+  other than `threshold_currency`, asks a person, and so does a top-level `currencyCode` that differs.
+  - The reason says when nested amounts were added together, and names the argument an unreadable amount is in.
+  - `amount_band` is now the band of the amount the rule compares, for any amount argument (`payment_amount`,
+    `amount_args`), so the approval page shows what the whole call moves.
+  - **Upgrading:** payments that carry nested amounts above your threshold used to run and will now ask. A nested
+    amount whose name doesn't contain `amount` is read only when `amount_args` lists it. The Python fix is in
+    `xtrom-engine`, which `xtrom-sdk` 0.9.1 requires, so upgrade with pip: a hook's self-update delivers only the SDK
+    and refuses it.
 - **A deeply nested argument no longer stalls the Python engine** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4). The
   cloud-metadata check quoted a list or object again at every level, so each level doubled the work: a call whose
   argument was nested a few dozen levels deep could hang the agent. Each value is now quoted once. The TypeScript SDK

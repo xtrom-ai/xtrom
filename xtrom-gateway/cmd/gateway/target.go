@@ -20,7 +20,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -266,7 +265,7 @@ func bytesBucket(n int) string {
 	return "ge_100k"
 }
 
-func computeTarget(args map[string]Arg, allow map[string]bool) targetSignals {
+func computeTarget(args map[string]Arg, allow, amountArgs map[string]bool) targetSignals {
 	var t targetSignals
 	hosts := egressHosts(args)
 	host := hostOf(args)
@@ -310,7 +309,7 @@ func computeTarget(args map[string]Arg, allow map[string]bool) targetSignals {
 		t.PathClass = pathClassOf(path)
 	}
 	t.ArgBytes = bytesBucket(total)
-	if amt, ok := amountOf(args); ok && !math.IsInf(amt, 0) && !math.IsNaN(amt) && !hasNestedAmount(args) {
+	if amt, ok := amountMoved(args, amountArgs); ok {
 		t.AmountBand = amountBand(amt)
 	}
 	t.ArgData = argDataClasses(args)
@@ -323,7 +322,7 @@ func withTarget(d Decision, args map[string]Arg, allow map[string]bool) Decision
 	if d.ArgBytes != "" {
 		return d
 	}
-	t := computeTarget(args, allow)
+	t := computeTarget(args, allow, nil)
 	d.DestClass, d.DestFp, d.DestRootFp, d.DestCount, d.PathClass, d.ArgBytes = t.DestClass, t.DestFp, t.DestRootFp, t.DestCount, t.PathClass, t.ArgBytes
 	d.AmountBand = t.AmountBand
 	if len(t.ArgData) > 0 {

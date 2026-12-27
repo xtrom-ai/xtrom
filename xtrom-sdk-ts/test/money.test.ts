@@ -2,7 +2,7 @@
 // what a string vector can't express, kept identical to xtrom-engine/tests/test_money.py.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assessMoney, parseAmount, isAmountArg, type Policy } from "../src/enforce.ts";
+import { assessMoney, decide, targetSignals, trusted, parseAmount, isAmountArg, type Policy } from "../src/enforce.ts";
 
 test("readable amounts", () => {
   const cases: [unknown, number][] = [["10000", 10000], ["1,000,000", 1_000_000], ["$50,000.25", 50000.25],
@@ -35,7 +35,7 @@ test("a long untrusted amount is rejected in linear time (CodeQL js/polynomial-r
 
 const pay = (args: Record<string, unknown>, extra: Partial<Policy> = {}): [string, string] => {
   const [kind, amt, cur] = assessMoney(args, { capabilities: new Set(["wire_transfer"]), ...extra } as Policy);
-  return [kind, kind === "currency" ? cur : String(amt)];
+  return [kind, kind === "ok" ? String(amt) : cur];
 };
 
 test("amounts nested in values count (xtrom-engine/tests/test_money.py)", () => {
@@ -48,6 +48,19 @@ test("amounts nested in values count (xtrom-engine/tests/test_money.py)", () => 
   assert.deepEqual(pay({ amount: 900, lines: [{ amount: 400 }, { amount: "600" }] }), ["ok", "1000"]);
   assert.equal(pay({ payments: [{ amount: 5 }] })[0], "none");
   assert.deepEqual(pay({ amount: 5, lines: [{ currency: "KWD" }] }, { thresholdCurrency: "USD" }), ["currency", "KWD"]);
+});
+
+test("the reason says what was added up, or which argument can't be read", () => {
+  const why = (args: Record<string, unknown>): string => decide("wire_transfer", Object.fromEntries(Object.entries(args).map(([k, v]) => [k, trusted(v, "user")])), { capabilities: new Set(["wire_transfer"]) } as Policy).reason;
+  assert.match(why({ amount: 1, p: [{ amount: 990_000 }] }), /990000 \(nested amounts added together\) exceeds/);
+  assert.match(why({ amount: 1, lines: [{ amount: "lots" }] }), /cannot be read \(in 'lines'\)/);
+  assert.match(why({ amount: 1, "acct 4111111111111111": [{ amount: "lots" }] }), /cannot be read; approval/);
+});
+
+test("the band is the amount the rule compares, amountArgs included", () => {
+  const args = { amount: 1, lines: [{ value: 990_000 }] };
+  assert.equal(targetSignals(args, new Set(), new Set(["value"])).amount_band, "gt_10k");
+  assert.equal(targetSignals(args).amount_band, "lt_100");
 });
 
 test("a structure that contains itself or is too deep can't be read", () => {

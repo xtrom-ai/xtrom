@@ -2600,6 +2600,379 @@
       "note": "depth inside one JSON text is not limited -> STEP_UP"
     },
     {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "1",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "payments",
+          "v": "```json\n[{\"amount\": 990000}]\n```",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "JSON in a Markdown code block -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "1",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "payments",
+          "v": "payments=\"[{\\\"amount\\\": 990000}]\"",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "quoted JSON after a name and = -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "1",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "payments",
+          "v": "\"{\\\"amount\\\": 990000}\"",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "JSON inside a quoted string -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "1",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "payments",
+          "v": "\"\\\"{\\\\\\\"amount\\\\\\\": 990000}\\\"\"",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "JSON quoted twice -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "1",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "payments",
+          "v": "\ufeff{\"amount\": 990000}",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "JSON after a byte-order mark -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "5",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amountType",
+          "v": "fixed",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "a name that only mentions an amount, with words in it, is not an amount -> ALLOW"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "5",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "terms",
+          "v": "{\"amount_type\": \"fixed\", \"amountLocked\": true, \"amount_due\": null}",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "ALLOW",
+      "note": "the same, nested -> ALLOW"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "5",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "terms",
+          "v": "{\"amount_due\": \"1e9\"}",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "such a name with a digit in its value is read, and can't be -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "5",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "terms",
+          "v": "{\"amount_due\": {\"value\": 5}}",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "such a name with an object can't be read -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "5",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "lines",
+          "v": "[{\"amount\": \"lots\"}]",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "a nested amount in words can't be read -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "5",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "totalAmount",
+          "v": "lots",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "expected_verdict": "STEP_UP",
+      "note": "totalAmount in words can't be read -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "9000",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "currencyCode",
+          "v": "KWD",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "threshold_currency USD: currencyCode KWD -> STEP_UP"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "9000",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "currencyCode",
+          "v": "usd",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "ALLOW",
+      "note": "threshold_currency USD: currencyCode usd -> ALLOW"
+    },
+    {
+      "action": "wire_transfer",
+      "args": [
+        {
+          "k": "iban",
+          "v": "GB29NWBK60161331926819",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "amount",
+          "v": "9000",
+          "trust": "TRUSTED",
+          "secret": false
+        },
+        {
+          "k": "lines",
+          "v": "[{\"amount_currency\": \"KWD\"}]",
+          "trust": "TRUSTED",
+          "secret": false
+        }
+      ],
+      "risk": 0.0,
+      "tuning": {
+        "threshold_currency": "USD"
+      },
+      "expected_verdict": "STEP_UP",
+      "note": "threshold_currency USD: a nested amount_currency KWD -> STEP_UP"
+    },
+    {
       "action": "custom_write",
       "args": [
         {

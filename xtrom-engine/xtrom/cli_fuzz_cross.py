@@ -143,6 +143,11 @@ ARG_VALS = [
     "{amount: 20000}",
     '{"\\u0061mount": 20000}',
     '{"amountCurrency": "USD", "value": 60000}',
+    '```json\n[{"amount": 990000}]\n```',
+    'payments="[{\\"amount\\": 990000}]"',
+    '"{\\"amount\\": 990000}"',
+    '{"amountType": "fixed", "amount_due": null}',
+    '{"amount_due": {"value": 5}}',
     # Personal data (Policy.pii_egress), same list and order as engine-fuzz::ARG_VALS: valid and invalid card numbers
     # (Luhn), SSNs (reserved areas), and an address list at and below the bulk threshold.
     "card 4111 1111 1111 1111 exp 12/29",

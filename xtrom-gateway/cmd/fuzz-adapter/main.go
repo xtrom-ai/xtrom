@@ -395,8 +395,7 @@ var (
 )
 
 var (
-	currencyName = regexp.MustCompile(`(?i)(^|[_-])currency([_-]|$)`)
-	signNames    = map[string]string{"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?"}
+	signNames = map[string]string{"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?"}
 )
 
 // Amounts nested in JSON text — an INDEPENDENT (regex) replica of core._NestedMoney, compared with Python by the fuzz
@@ -413,6 +412,18 @@ var (
 func wideAmount(name string) bool {
 	n := strings.ToLower(name)
 	return strings.Contains(n, "amount") && !strings.Contains(n, "currency")
+}
+
+var (
+	namesAnAmount = regexp.MustCompile(`(?i)amounts?$`)
+	noDigits      = regexp.MustCompile(`^[\x00-\x2f\x3a-\x7f]*$`)
+	quotedFirst   = regexp.MustCompile(`^[ \t\r\n]*["']`)
+	structure     = regexp.MustCompile(`["'][ \t\r\n]*[\[{]|[\[{]`)
+)
+
+// wordsOnly: a name that only mentions an amount, with text that has no digit in it.
+func wordsOnly(name, v string, extra map[string]bool) bool {
+	return !namesAnAmount.MatchString(name) && !extra[strings.ToLower(name)] && noDigits.MatchString(v)
 }
 
 type nested struct {
@@ -462,9 +473,13 @@ func quotedToken(s string) (string, int) {
 }
 
 func (d *nested) text(v string, depth int) {
-	s := strings.TrimLeft(v, " \t\r\n")
-	if !strings.HasPrefix(s, "[") && !strings.HasPrefix(s, "{") {
+	at := structure.FindStringIndex(v)
+	if at == nil {
 		return
+	}
+	s := v[at[0]:]
+	if quotedFirst.MatchString(v) {
+		s = strings.TrimLeft(v, " \t\r\n")
 	}
 	if depth >= 32 {
 		d.bad = true
@@ -473,7 +488,7 @@ func (d *nested) text(v string, depth int) {
 	prev := byte(0)
 	for s != "" && !d.bad {
 		word, size, quoted := "", 0, false
-		if strings.IndexByte("[{(,:", prev) >= 0 {
+		if prev == 0 || strings.IndexByte("[{(,:=", prev) >= 0 {
 			word, size = quotedToken(s)
 			quoted = size > 0
 		}
@@ -509,6 +524,10 @@ func (d *nested) text(v string, depth int) {
 			s, prev = s[len(val):], 'a'
 		}
 		switch {
+		case isAmount && ok && wordsOnly(word, val, d.extra):
+			if strings.Contains(strings.ToLower(word), "currency") {
+				d.currencies = append(d.currencies, strings.ToUpper(strings.Trim(val, " \t\r\n")))
+			}
 		case isAmount:
 			f, cur, read := readAmount(val)
 			if !ok || !read {
@@ -791,14 +810,17 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 		for k, a := range args {
 			want := strings.ToUpper(strings.Trim(tun.currency, " \t\r\n"))
 			if !amountName.MatchString(k) && !tun.amountArgs[strings.ToLower(k)] {
-				if want != "" && currencyName.MatchString(k) && strings.ToUpper(strings.Trim(a.Value, " \t\r\n")) != want {
+				if want != "" && !wideAmount(k) && strings.Contains(strings.ToLower(k), "currency") && strings.ToUpper(strings.Trim(a.Value, " \t\r\n")) != want {
 					return "STEP_UP" // L4:policy currency argument differs from the threshold currency
 				}
-				if want != "" && currencyName.MatchString(k) {
+				if want != "" && strings.Contains(strings.ToLower(k), "currency") {
 					continue
 				}
 				if !wideAmount(k) {
 					deep.text(a.Value, 0)
+					continue
+				}
+				if wordsOnly(k, a.Value, nil) {
 					continue
 				}
 			} else {

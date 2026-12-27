@@ -545,7 +545,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 			allAllowed = false
 		}
 	}
-	tg := computeTarget(args, allow)
+	tg := computeTarget(args, allow, pol.tun.amountArgs)
 	callOnly := callOnlyArgs(args)
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, Action: tool, Dest: dest,

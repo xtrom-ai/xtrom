@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -101,5 +102,34 @@ func TestNestedAmountsFromMCPRawValues(t *testing.T) {
 	}
 	if kind, _ := assess(deep, tuning{}); kind != "unreadable" {
 		t.Errorf("too deep: got %s", kind)
+	}
+}
+
+func TestMoneyReasonAndBandCoverNestedAmounts(t *testing.T) {
+	caps := map[string]bool{"wire_transfer": true}
+	call := func(name string, raw any, tun tuning) Decision {
+		return decideTuned(Req{Action: "wire_transfer", Args: map[string]Arg{
+			"amount": {Trust: "TRUSTED", Raw: 1.0, Value: "1"},
+			name:     {Trust: "TRUSTED", Raw: raw, Value: stringify(raw)},
+		}}, caps, map[string]bool{}, "prod", nil, tun)
+	}
+	lots := []any{map[string]any{"amount": "lots"}}
+	for _, c := range []struct {
+		name string
+		raw  any
+		tun  tuning
+		why  string
+		band string
+	}{
+		{"lines", []any{map[string]any{"amount": 990000.0}}, tuning{}, "(nested amounts added together) exceeds", "gt_10k"},
+		{"lines", []any{map[string]any{"value": 990000.0}}, tuning{amountArgs: map[string]bool{"value": true}}, "exceeds", "gt_10k"},
+		{"totalAmount", 990000.0, tuning{}, "exceeds", "gt_10k"},
+		{"lines", lots, tuning{}, "cannot be read (in 'lines')", ""},
+		{"acct 4111111111111111", lots, tuning{}, "cannot be read; approval", ""},
+	} {
+		d := call(c.name, c.raw, c.tun)
+		if d.Verdict != "STEP_UP" || !strings.Contains(d.Reason, c.why) || d.AmountBand != c.band {
+			t.Errorf("%s: got %s %q band %q", c.name, d.Verdict, d.Reason, d.AmountBand)
+		}
 	}
 }

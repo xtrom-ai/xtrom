@@ -178,12 +178,25 @@ def _pay(args, **policy):
 def test_nested_amounts_make_a_payment_wait(nested):
     d = _pay({"amount": 1, "payments": nested})
     assert (d.verdict, d.reason_code) == (Verdict.STEP_UP, "policy.transfer_threshold_stepup")
-    assert "amount_band" not in d.target  # `amount` alone doesn't say how much this call moves
+    assert d.target.get("amount_band") in (None, "gt_10k")  # never the band of the small `amount` alone
 
 
 def test_readable_nested_amounts_within_the_threshold_still_run():
     assert _pay({"amount": 900, "lines": [{"amount": 400}, {"amount": "500"}]}).verdict is Verdict.ALLOW
     assert _pay({"amount": 900, "client": _Client(), "when": datetime.date(2026, 1, 1)}).verdict is Verdict.ALLOW
+
+
+def test_the_reason_says_what_was_added_up_or_which_argument_cannot_be_read():
+    assert "990000.0 (nested amounts added together) exceeds" in _pay({"amount": 1, "p": [{"amount": 990_000}]}).reason
+    assert "cannot be read (in 'lines')" in _pay({"amount": 1, "lines": [{"amount": "lots"}]}).reason
+    assert "cannot be read (in 'amount')" in _pay({"amount": "lots"}).reason
+    # The argument's name, never a nested one, and not when the name could carry data.
+    assert "cannot be read; approval" in _pay({"amount": 1, "acct 4111111111111111": [{"amount": "lots"}]}).reason
+
+
+def test_the_band_uses_the_policys_amount_args():
+    d = _pay({"amount": 1, "lines": [{"value": 990_000}]}, amount_args=frozenset({"value"}))
+    assert (d.verdict, d.target["amount_band"]) == (Verdict.STEP_UP, "gt_10k")
 
 
 def test_only_nested_amounts_is_still_no_amount():

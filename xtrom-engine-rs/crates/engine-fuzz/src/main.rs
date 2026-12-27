@@ -127,6 +127,11 @@ const ARG_VALS: &[&str] = &[
     "{amount: 20000}",
     "{\"\\u0061mount\": 20000}",
     "{\"amountCurrency\": \"USD\", \"value\": 60000}",
+    "```json\n[{\"amount\": 990000}]\n```",
+    "payments=\"[{\\\"amount\\\": 990000}]\"",
+    "\"{\\\"amount\\\": 990000}\"",
+    "{\"amountType\": \"fixed\", \"amount_due\": null}",
+    "{\"amount_due\": {\"value\": 5}}",
     // Personal data (Policy::pii_egress), same list and order as cli_fuzz_cross.py::ARG_VALS.
     "card 4111 1111 1111 1111 exp 12/29",
     "4111-1111-1111-1112",

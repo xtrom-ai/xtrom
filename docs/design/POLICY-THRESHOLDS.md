@@ -68,19 +68,29 @@ treated as no amount and the call was allowed.
 
 Since engine 0.6.4, amounts below the top level count too, so a small `amount` can't stand in for a large batch:
 
-- Lists, objects and text that starts with `[` or `{` are searched at every level. Text is scanned for `name: value`
-  pairs, not parsed: repeated names, a second document, single quotes and bare names are all seen.
+- Lists, objects and text with a `[` or `{` in it are searched at every level. Text is scanned from there for
+  `name: value` pairs, not parsed: a Markdown code block, JSON inside quotes, repeated names, a second document, single
+  quotes and bare names are all seen.
 - Nested amounts are added together. The larger of that sum and the largest top-level amount is compared with the
   threshold. A payment of 10,000 with lines of 4,000 and 6,000 is worth 10,000.
 - Below the top level, and for an extra top-level argument, a name counts when it contains `amount` anywhere
-  (`totalAmount`, `amounts`), unless it contains `currency`, or when it is in `amount_args`.
+  (`totalAmount`, `amounts`), unless it contains `currency`, or when it is in `amount_args`. A name that doesn't end
+  in `amount` (`amountType`, `amount_due`) is skipped when its value is words with no digit, true, false or null.
 - A nested amount that can't be read, a structure nested more than 32 deep, or (with `threshold_currency` set) a
   nested currency that differs, asks a person.
-- A call whose only amounts are nested still has no amount argument, and asks. Nested amounts only ever make a call wait.
+- A call whose only amounts are nested still has no amount argument, and asks. Nested amounts only ever make a call
+  wait.
+- An argument whose name contains `currency` (`currencyCode`) is a currency, at the top level too.
+- The reason names the top-level argument an unreadable amount is in, and says when nested amounts were added together.
+- `amount_band` is the band of the amount the rule compares, so an approver never sees a small `amount` in place of a
+  batch. It is left out when part of it can't be read, and when a call with no amount argument is within 10,000.
+
+A payment that carries its own invoice counts the invoice's total, tax and lines, so it can add up to more than it
+moves. That is deliberate: the rule asks when it isn't sure.
 
 Not seen: a nested amount under any other name (`value`, `total`) unless `amount_args` lists it, text in other formats
-(XML, CSV), and Python objects that aren't data (anything but mappings, sequences, bytes, dataclasses, Pydantic and
-attrs models). List such a tool in `destructive_actions` so that it always asks.
+(YAML, XML, CSV), and Python objects that aren't data (anything but mappings, lists, tuples, sets, bytes, dataclasses,
+Pydantic and attrs models). List such a tool in `destructive_actions` so that it always asks.
 
 ### Personal data leaving (`pii_egress`, 0.4.7)
 

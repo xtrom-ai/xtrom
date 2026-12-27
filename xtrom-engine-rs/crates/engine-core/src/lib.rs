@@ -754,10 +754,15 @@ impl<'p> Engine<'p> {
                         "money action '{action}' has no amount argument; approval required"
                     ))
                 }
-                Money::Unreadable => {
+                Money::Unreadable(name) => {
+                    let place = if name.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (in '{name}')")
+                    };
                     return step(format!(
-                    "money action '{action}' has an amount that cannot be read; approval required"
-                ))
+                        "money action '{action}' has an amount that cannot be read{place}; approval required"
+                    ));
                 }
                 Money::Currency(cur) => {
                     let cur = if cur == "?" {
@@ -770,11 +775,16 @@ impl<'p> Engine<'p> {
                         self.policy.threshold_currency.trim().to_uppercase()
                     ));
                 }
-                Money::Ok(amt) => {
+                Money::Ok { amt, nested } => {
                     if amt > limit {
+                        let added = if nested {
+                            " (nested amounts added together)"
+                        } else {
+                            ""
+                        };
                         // Python: f"{action} {amt} exceeds {limit:g} threshold" ("1000.0" style for amt).
                         return step(format!(
-                            "{action} {} exceeds {} threshold",
+                            "{action} {}{added} exceeds {} threshold",
                             format_python_float(amt),
                             limit
                         ));
@@ -1220,19 +1230,16 @@ pub fn is_amount_arg(name: &str) -> bool {
         .any(|t| t == "amount")
 }
 
-fn has_token(name: &str, token: &str) -> bool {
-    name.to_lowercase()
-        .replace('-', "_")
-        .split('_')
-        .any(|t| t == token)
-}
-
 /// The money rule's reading of a call (`xtrom.core.assess_money`).
 #[derive(Debug, PartialEq)]
 enum Money {
-    Ok(f64),
+    Ok {
+        amt: f64,
+        nested: bool,
+    },
     NoAmount,
-    Unreadable,
+    /// The argument it is in, or "".
+    Unreadable(String),
     Currency(String),
 }
 
@@ -1243,6 +1250,44 @@ fn mentions_amount(name: &str, extra: &[String]) -> bool {
     is_amount_arg(name)
         || extra.iter().any(|a| a.to_lowercase() == n)
         || (n.contains("amount") && !n.contains("currency"))
+}
+
+/// A name that only mentions an amount ("amountType", "`amount_status`"), with words that have no digit
+/// (`xtrom.core._not_an_amount`). A name that ends in amount, or is in `amount_args`, is always read.
+fn not_an_amount(name: &str, raw: &str, extra: &[String]) -> bool {
+    let n = name.to_lowercase();
+    !(n.ends_with("amount")
+        || n.ends_with("amounts")
+        || extra.iter().any(|a| a.to_lowercase() == n))
+        && raw.bytes().all(|c| c.is_ascii() && !c.is_ascii_digit())
+}
+
+/// An argument's name for a reason, or "" when it isn't a plain name or could carry data (stricter than
+/// `xtrom.core.arg_names_of`: at most five digits).
+fn shown_name(name: &str) -> String {
+    let plain = name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+        && name.bytes().filter(u8::is_ascii_digit).count() < 6;
+    if plain && (name.len() < 16 || name.bytes().any(|c| !c.is_ascii_hexdigit())) {
+        name.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Where the first list or object in a text starts, or the quote around it (`xtrom.core._structure_at`).
+fn structure_at(t: &[char]) -> Option<usize> {
+    let at = t.iter().position(|c| matches!(c, '[' | '{'))?;
+    let is_quote = |c: char| matches!(c, '"' | '\'');
+    let first = skip_ws_at(t, 0);
+    if is_quote(t[first]) {
+        return Some(first);
+    }
+    let before = t[..at].iter().rposition(|c| !is_ws(*c));
+    Some(before.filter(|&j| is_quote(t[j])).unwrap_or(at))
 }
 
 const NESTED_MONEY_DEPTH: usize = 32;
@@ -1296,9 +1341,9 @@ fn quoted_at(t: &[char], mut i: usize) -> Option<(String, usize)> {
     (i < t.len()).then_some((out, i + 1))
 }
 
-/// Every amount and currency inside a money call's JSON text (`xtrom.core._NestedMoney`). Text that starts with `[` or
-/// `{` is scanned for `name: value` pairs without parsing it, so repeated names, a second document, single quotes and
-/// bare names are all seen. Identical in every runtime (`fuzz_golden.json`).
+/// Every amount and currency inside a money call's JSON text (`xtrom.core._NestedMoney`). Text with a `[` or `{`
+/// in it is scanned from there for `name: value` pairs without parsing it, so a code block, quoted JSON, repeated
+/// names, a second document, single quotes and bare names are all seen. Identical in every runtime (`fuzz_golden.json`).
 struct NestedMoney<'p> {
     extra: &'p [String],
     amounts: Vec<f64>,
@@ -1314,19 +1359,26 @@ impl NestedMoney<'_> {
     }
 
     fn walk(&mut self, v: &str, depth: usize) {
-        let t = v.trim_start_matches(is_ws);
-        if !t.starts_with(['[', '{']) {
+        let t: Vec<char> = v.chars().collect();
+        let Some(start) = structure_at(&t) else {
             return;
-        }
+        };
         if depth >= NESTED_MONEY_DEPTH {
             self.unreadable = true;
             return;
         }
-        self.scan(&t.chars().collect::<Vec<_>>(), depth + 1);
+        self.scan(&t[start..], depth + 1);
     }
 
     fn pair(&mut self, name: &str, raw: Option<&str>) {
         if mentions_amount(name, self.extra) {
+            if let Some(words) = raw.filter(|r| not_an_amount(name, r, self.extra)) {
+                if name.to_lowercase().contains("currency") {
+                    self.currencies
+                        .push(words.trim_matches(is_ws).to_uppercase());
+                }
+                return;
+            }
             let Some((amt, cur)) = raw.and_then(read_amount) else {
                 self.unreadable = true;
                 return;
@@ -1343,11 +1395,12 @@ impl NestedMoney<'_> {
     }
 
     fn scan(&mut self, t: &[char], depth: usize) {
-        let mut prev = '\0'; // the last char that isn't whitespace: a quote opens only after [ { ( , or :
+        let mut prev = '\0'; // the last char that isn't whitespace: a quote opens first or after [ { ( , : =
         let mut i = 0;
         while i < t.len() && !self.unreadable {
             let c = t[i];
-            let opens = matches!(c, '"' | '\'') && matches!(prev, '[' | '{' | '(' | ',' | ':');
+            let opens =
+                matches!(c, '"' | '\'') && matches!(prev, '\0' | '[' | '{' | '(' | ',' | ':' | '=');
             let quoted = if opens { quoted_at(t, i) } else { None };
             let is_quoted = quoted.is_some();
             let word = if let Some((w, end)) = quoted {
@@ -1416,50 +1469,63 @@ fn assess_money(args: &[(&str, &Value<'_>)], p: &Policy) -> Money {
             "?".to_string()
         })
     };
-    let mut worst = 0.0_f64;
+    let mut largest = 0.0_f64;
     let mut named = false;
+    let mut unreadable_in = None;
     let mut nested = NestedMoney {
         extra: &p.amount_args,
         amounts: Vec::new(),
         currencies: Vec::new(),
         unreadable: false,
     };
-    for (k, v) in args {
+    let mut sorted: Vec<_> = args.iter().collect();
+    sorted.sort_by_key(|(k, _)| *k);
+    for (k, v) in sorted {
         let direct = is_amount_arg(k)
             || p.amount_args
                 .iter()
                 .any(|a| a.to_lowercase() == k.to_lowercase());
-        let is_currency = !want.is_empty() && has_token(k, "currency");
-        if direct || (!is_currency && mentions_amount(k, &[])) {
+        if direct || mentions_amount(k, &[]) {
+            if !direct && not_an_amount(k, v.data, &[]) {
+                continue;
+            }
             let Some((amt, cur)) = read_amount(v.data) else {
-                return Money::Unreadable;
+                return Money::Unreadable(shown_name(k));
             };
             if !want.is_empty() && !cur.is_empty() && cur != want {
                 return Money::Currency(cur);
             }
-            worst = worst.max(amt);
+            largest = largest.max(amt);
             named |= direct;
-        } else if is_currency {
+        } else if !want.is_empty() && k.to_lowercase().contains("currency") {
             let cur = v.data.trim_matches(is_ws).to_uppercase();
             if cur != want {
                 return bad_currency(&cur);
             }
         } else {
             nested.walk(v.data, 0);
+            if nested.unreadable && unreadable_in.is_none() {
+                unreadable_in = Some(shown_name(k));
+            }
         }
     }
     if !named {
         return Money::NoAmount;
     }
-    if nested.unreadable {
-        return Money::Unreadable;
+    if let Some(name) = unreadable_in {
+        return Money::Unreadable(name);
     }
     if !want.is_empty() {
+        nested.currencies.sort();
         if let Some(cur) = nested.currencies.iter().find(|c| **c != want) {
             return bad_currency(cur);
         }
     }
-    Money::Ok(worst.max(nested.total()))
+    let total = nested.total();
+    Money::Ok {
+        amt: largest.max(total),
+        nested: total > largest,
+    }
 }
 
 /// Extract a destination-host key from typical egress-argument shapes.

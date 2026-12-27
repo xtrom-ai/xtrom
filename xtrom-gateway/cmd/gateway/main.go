@@ -798,7 +798,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// trying to go regardless of the outcome (a BLOCKed reach is still lateral intent). "" when no
 	// host-bearing arg is present → emitted as omitempty, treated as unknown-destination downstream.
 	dest := hostOf(r.Args)
-	tg := computeTarget(r.Args, allow)
+	tg := computeTarget(r.Args, allow, tun.amountArgs)
 	callOnly := callOnlyArgs(r.Args)
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, CallOnly: v == "STEP_UP" && callOnly,
@@ -919,22 +919,30 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	}
 	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
 	if tun.isFinancial(r.Action) {
-		kind, amt, cur := assessMoney(r.Args, tun)
+		kind, amt, detail := assessMoney(r.Args, tun)
 		why := ""
 		switch kind {
 		case "none":
 			why = fmt.Sprintf("money action '%s' has no amount argument; approval required", r.Action)
 		case "unreadable":
-			why = fmt.Sprintf("money action '%s' has an amount that cannot be read; approval required", r.Action)
-		case "currency":
-			if cur == "?" {
-				cur = "an unclear currency"
+			where := ""
+			if detail != "" {
+				where = " (in '" + detail + "')"
 			}
-			why = fmt.Sprintf("money action '%s' is in %s, not the threshold currency %s; approval required", r.Action, cur,
+			why = fmt.Sprintf("money action '%s' has an amount that cannot be read%s; approval required", r.Action, where)
+		case "currency":
+			if detail == "?" {
+				detail = "an unclear currency"
+			}
+			why = fmt.Sprintf("money action '%s' is in %s, not the threshold currency %s; approval required", r.Action, detail,
 				strings.ToUpper(trimWs(tun.thresholdCurrency)))
 		default:
 			if amt > tun.threshold() {
-				why = fmt.Sprintf("%s exceeds %g threshold", r.Action, tun.threshold())
+				added := ""
+				if detail == "nested" {
+					added = " (nested amounts added together)"
+				}
+				why = fmt.Sprintf("%s%s exceeds %g threshold", r.Action, added, tun.threshold())
 			}
 		}
 		if why != "" {
