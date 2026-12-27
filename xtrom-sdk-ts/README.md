@@ -112,6 +112,16 @@ tool call the agent reports to its hooks and judges it from the command text. Kn
 
 For real isolation, pair it with your agent's sandboxing and permission rules.
 
+## Review MCP servers before agents use them
+
+```bash
+npx -y @xtrom-ai/sdk scan --fetch --format sarif --output mcp.sarif
+```
+
+`xtrom scan` judges each tool definition in the project's MCP configs exactly as the Xtrom gateway will (poisoned
+text, hidden characters, duplicate names), flags risky setup, and keeps a lock file (`xtrom-tools.lock`) of reviewed
+definitions. It never launches a server. See [`docs/reference/SCAN.md`](../docs/reference/SCAN.md).
+
 ## Wrap your agent's tools
 
 ```bash

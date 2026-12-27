@@ -6,6 +6,18 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`xtrom scan` reviews MCP servers before agents use them** (`xtrom-sdk` and `xtrom` 0.11.0, `@xtrom-ai/sdk` 0.13.0;
+  `docs/reference/SCAN.md`).
+  - **Checks:** each tool definition is judged exactly as the gateway will judge it, plus risky setup (plain HTTP,
+    credentials in the config, unpinned packages). Rules, hash and side-effect verdict are shared with the gateway
+    through `xtrom-engine/tool_integrity_golden.json`, so CI and the gateway agree.
+  - **Lock file:** `xtrom-tools.lock` records the definitions you reviewed, and later scans flag any change.
+  - **Output:** text, JSON or SARIF for GitHub code scanning. `--report` sends counts and hashes, never tool text,
+    to the console.
+  - **Safety:** it never launches a local server, and `--fetch` lists remote servers over HTTPS only.
+
 ## [0.37.0] - 2026-12-27
 
 ### Added

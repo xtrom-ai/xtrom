@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // xtrom — local coding-agent protection. `npx -y <console>/pkgs/npm/xtrom-sdk-<ver>.tgz install`
 // wires the hook into every supported coding agent found on the machine (see local/agents.ts).
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,12 @@ Usage:
   xtrom connect --url URL (--token-stdin | --token T)  |  xtrom connect --off
                                           Report decision metadata to your team's console, or stop
   xtrom discover [--json]                 List MCP servers in Claude/Cursor/Codex/VS Code configs
+  xtrom scan [--config FILE]... [--tools LABEL=FILE]... [--fetch] [--header-env NAME=VAR]...
+             [--format text|json|sarif] [--output FILE] [--fail-on high|medium|low|none]
+             [--lock [--allow-flagged]] [--lock-file FILE] [--report [--repo R] [--commit C]]
+                                          Review MCP servers before agents use them: poisoned tool
+                                          text, risky setup, drift from xtrom-tools.lock (checked
+                                          when present). --lock writes it. Never launches a server.
   xtrom hook                              Hook entrypoint (invoked by the coding agent)
   xtrom selftest                          Prove the hook still blocks (exit 0) or not (exit 1)
   xtrom version
@@ -130,6 +136,10 @@ export async function run(argv: string[]): Promise<number> {
         project: { type: "boolean" }, monitor: { type: "boolean" }, strict: { type: "boolean" }, json: { type: "boolean" },
         url: { type: "string" }, token: { type: "string" }, "token-stdin": { type: "boolean" }, agent: { type: "string" },
         all: { type: "boolean" }, since: { type: "string" }, limit: { type: "string" }, off: { type: "boolean" },
+        config: { type: "string", multiple: true }, tools: { type: "string", multiple: true }, fetch: { type: "boolean" },
+        "header-env": { type: "string", multiple: true }, format: { type: "string" }, output: { type: "string" },
+        "fail-on": { type: "string" }, lock: { type: "boolean" }, "allow-flagged": { type: "boolean" },
+        "lock-file": { type: "string" }, report: { type: "boolean" }, repo: { type: "string" }, commit: { type: "string" },
       },
     }));
   } catch (e) {
@@ -240,6 +250,8 @@ export async function run(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    case "scan":
+      return scanCommand(values);
     case "selftest": {
       // The bar a runtime must pass before it replaces a working one (deployRuntime): it must still BLOCK.
       const { blocksCanonicalAttack } = await import("./local/selftest.ts");
@@ -262,6 +274,72 @@ export async function run(argv: string[]): Promise<number> {
       return 2;
   }
 }
+
+/** `xtrom scan`: exit 0 clean, 1 findings at or above --fail-on (or the lock can't be written), 2 usage. */
+async function scanCommand(values: Record<string, unknown>): Promise<number> {
+  const S = await import("./local/scan.ts");
+  const fail = (msg: string) => { process.stderr.write(`xtrom scan: ${msg}\n`); return 2; };
+  const format = String(values.format ?? "text");
+  if (!["text", "json", "sarif"].includes(format)) return fail("--format is text, json or sarif");
+  const failOn = String(values["fail-on"] ?? "high");
+  if (![...S.SEVERITIES.filter((x) => x !== "info"), "none"].includes(failOn)) return fail("--fail-on is high, medium, low or none");
+  const headers: Record<string, string> = {};
+  for (const h of (values["header-env"] as string[] | undefined) ?? []) {
+    const m = /^([A-Za-z0-9-]{1,64})=([A-Za-z_][A-Za-z0-9_]*)$/.exec(h);
+    if (!m) return fail("--header-env takes NAME=ENV_VAR (the value is read from the environment, never the command line)");
+    const v = process.env[m[2]];
+    if (!v) return fail(`--header-env: ${m[2]} is not set`);
+    if (/[\r\n]/.test(v)) return fail(`--header-env: ${m[2]} contains a line break`);
+    headers[m[1]] = v;
+  }
+  const cwd = process.cwd();
+  const lockPath = join(cwd, String(values["lock-file"] ?? S.LOCK_FILE));
+  let lock = null;
+  try {
+    if (!values.lock && existsSync(lockPath)) lock = S.parseLock(readFileSync(lockPath, "utf8"));
+  } catch (e) { return fail((e as Error).message); }
+  let r;
+  try {
+    r = await S.scan({ cwd, configs: values.config as string[] | undefined, tools: values.tools as string[] | undefined,
+      fetch: !!values.fetch, headers, lock });
+  } catch (e) { return fail((e as Error).message); }
+  let code = S.failed(r, failOn as never) ? 1 : 0;
+  if (values.lock) {
+    const { lock: built, refused } = S.buildLock(r.servers, !!values["allow-flagged"]);
+    if (!Object.keys(built.servers).length) return fail("no tool lists to lock: pass --fetch or --tools LABEL=FILE");
+    writeFileSync(lockPath, S.lockText(built));
+    lock = built;
+    process.stderr.write(`Wrote ${lockPath}: ${Object.values(built.servers).reduce((n, s) => n + Object.keys(s.tools).length, 0)} tools.\n`);
+    if (refused.length) {
+      process.stderr.write(`Left out ${refused.length} flagged tool(s): ${refused.slice(0, 10).map(S.safeText).join(", ")}. `
+        + "Review them, then pass --allow-flagged to lock them anyway (duplicate names are never locked).\n");
+      code = 1;
+    }
+  }
+  const out = format === "json" ? JSON.stringify(r, null, 2) + "\n" : format === "sarif" ? JSON.stringify(S.sarif(r), null, 2) + "\n"
+    : S.textReport(r, failOn as never).join("\n") + "\n";
+  if (values.output) writeFileSync(String(values.output), out);
+  else process.stdout.write(out);
+  if (values.report) {
+    const cfg = readConfig(paths());
+    const url = String(process.env.XTROM_CONTROL_PLANE_URL ?? cfg.control_plane_url ?? "");
+    const token = String(process.env.XTROM_TOKEN ?? cfg.token ?? "");
+    if (!url || !token) return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)");
+    if (!S.fetchAllowed(url)) return fail("--report sends only over https://");
+    const repo = String(values.repo ?? process.env.GITHUB_REPOSITORY ?? basenameOf(cwd));
+    const commit = String(values.commit ?? process.env.GITHUB_SHA ?? "");
+    try {
+      const res = await fetch(url.replace(/\/+$/, "") + "/v1/scan-reports", { method: "POST", redirect: "manual",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-xtrom-api-version": "1" },
+        body: JSON.stringify(S.reportPayload(r, lock, repo, commit)), signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return fail(`--report: the console answered HTTP ${res.status}`);
+      process.stderr.write("Reported to the console: counts and tool hashes only.\n");
+    } catch (e) { return fail(`--report: ${(e as Error).message}`); }
+  }
+  return code;
+}
+
+function basenameOf(p: string): string { return p.split(/[\\/]/).filter(Boolean).pop() ?? "repository"; }
 
 function isMain(): boolean {
   // npm links bin entries via symlinks (node_modules/.bin/xtrom), so compare real paths.
