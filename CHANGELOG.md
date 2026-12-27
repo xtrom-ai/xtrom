@@ -30,6 +30,11 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refused, or held under a balanced policy.
   **Upgrading:** agents that pay through the proxy will start to see holds. Check that `financial_actions` lists your
   payment tools, and `amount_args` the names of their amounts: a payment tool with no amount argument always asks.
+- **A standing approval no longer covers a payment above the threshold** (GHSA-g7p6-73hv-wv2c; same versions, and the
+  gateway). When a session had read steering or untrusted content, that rule held a payment before the threshold was
+  checked. A `session` or `window` approval given for a small payment then covered any later amount to the same payee,
+  as did the SDKs' opt-in `inherit_approvals="destination"`. A payment the threshold rule would hold is now marked
+  `call_only` whichever rule holds it, so only an approval of that exact call covers it.
 - **A deeply nested argument no longer stalls the Python engine** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4). The
   cloud-metadata check quoted a list or object again at every level, so each level doubled the work: a call whose
   argument was nested a few dozen levels deep could hang the agent. Each value is now quoted once. The TypeScript SDK

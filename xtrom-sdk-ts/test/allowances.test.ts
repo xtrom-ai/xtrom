@@ -77,3 +77,19 @@ test("allowances from the control plane let a held call run; a block is never co
   await assert.rejects(() => post({ url: "https://api.github.com/issues", body: "release notes for v2" }),
     (e: unknown) => e instanceof BlockedError);
 });
+
+test("a standing approval never covers a payment above the threshold (GHSA-g7p6-73hv-wv2c)", async () => {
+  const asked: string[] = [];
+  const { s, fetch } = session(asked, { inheritApprovals: "destination" });
+  const wire = s.guard("wire_transfer", async () => "PAID");
+  const pay = async (amount: unknown) => {
+    const before = asked.length;
+    await wire({ to: "acme-supplier", amount });
+    return asked.length - before;
+  };
+  await fetch({ url: "https://docs.example/notes" });
+  assert.deepEqual([await pay(50), await pay(60)], [1, 0]);
+  assert.deepEqual([await pay(990_000), await pay("lots")], [1, 1]);
+  assert.deepEqual([...new Set(asked)], ["ifc.context_tainted_stepup"]);
+  assert.deepEqual([await pay(990_000), await pay(990_001)], [0, 1]);
+});

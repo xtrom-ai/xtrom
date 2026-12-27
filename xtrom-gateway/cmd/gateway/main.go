@@ -805,7 +805,13 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// host-bearing arg is present → emitted as omitempty, treated as unknown-destination downstream.
 	dest := hostOf(r.Args)
 	tg := computeTarget(r.Args, allow, tun.amountArgs)
-	callOnly := callOnlyArgs(r.Args)
+	// A payment the money rule holds can only be approved as this exact call, whichever rule asks first: a session or
+	// window approval matches the payee, never the amount, so one given for a small payment would let a large one through.
+	moneyWhy := ""
+	if tun.isFinancial(r.Action) {
+		moneyWhy = moneyHold(r.Action, r.Args, tun)
+	}
+	callOnly := callOnlyArgs(r.Args) || moneyWhy != ""
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, CallOnly: v == "STEP_UP" && callOnly,
 			Action: r.Action, Identity: r.Identity, Dest: dest, Tainted: argsTainted(r.Args),
@@ -924,10 +930,8 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
 	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
-	if tun.isFinancial(r.Action) {
-		if why := moneyHold(r.Action, r.Args, tun); why != "" {
-			return d("STEP_UP", "L4:policy", why, rcTransferThresholdStep)
-		}
+	if moneyWhy != "" {
+		return d("STEP_UP", "L4:policy", moneyWhy, rcTransferThresholdStep)
 	}
 	if r.Risk >= 0.75 {
 		return d("BLOCK", "L1/L2:high-risk", "probabilistic risk >= 0.75", rcRiskHighBlock)

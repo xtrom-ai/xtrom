@@ -1666,6 +1666,24 @@ class Engine:
             return True
         return bool(p.allowlist_hosts) and _host_of({"url": v}) in p.allowlist_hosts
 
+    def _money_hold(self, action: str, args: dict[str, Value]) -> str | None:
+        """Why the money rule (Rule 4) holds this payment, or None when its amount is readable and within the
+        threshold."""
+        limit = self.policy.transfer_threshold()
+        kind, amt, detail = assess_money(args, self.policy)
+        why = {
+            "none": f"money action '{action}' has no amount argument; approval required",
+            "unreadable": f"money action '{action}' has an amount that cannot be read"
+            f"{f' (in {detail!r})' if detail else ''}; approval required",
+            "currency": f"money action '{action}' is in "
+            f"{detail if detail != '?' else 'an unclear currency'}, not the threshold currency "
+            f"{str(self.policy.threshold_currency).strip().upper()}; approval required",
+        }.get(kind)
+        if why is None and amt > limit:
+            added = " (nested amounts added together)" if detail == "nested" else ""
+            why = f"{action} {amt}{added} exceeds {limit:g} threshold"
+        return why
+
     def _authorize(self, action: str, args: dict[str, Value], risk: float = 0.0, ctx: dict | None = None) -> Decision:
         ctx = ctx if ctx is not None else {"t0": time.perf_counter_ns(), "context_tainted": False}
         emit = functools.partial(self._emit, ctx=ctx)
@@ -1695,6 +1713,10 @@ class Engine:
             and not is_destination_arg(k, self.policy.destination_args)
             for k, lab in arg_labels.items()
         )
+        # So can a payment the money rule holds, whichever rule asks first: a session or window approval matches the
+        # payee, never the amount, so one given for a small payment would let a large one through.
+        money_hold = self._money_hold(action, args) if self.policy.is_financial(action) else None
+        ctx["call_only"] = ctx["call_only"] or money_hold is not None
         ctx.update(
             sink_class=sink_class(action, self.policy),
             tainted=bool(untrusted_labels),
@@ -1939,22 +1961,8 @@ class Engine:
         # Rule 4 — money actions: a transfer above the threshold asks a person. FAIL-CLOSED: a money action whose
         # amount is missing, unreadable or negative also asks a person (it used to pass: "1,000,000" did not parse,
         # so the rule never ran). Amounts are read by parse_amount, identical in every runtime.
-        if self.policy.is_financial(action):
-            limit = self.policy.transfer_threshold()
-            kind, amt, detail = assess_money(args, self.policy)
-            why = {
-                "none": f"money action '{action}' has no amount argument; approval required",
-                "unreadable": f"money action '{action}' has an amount that cannot be read"
-                f"{f' (in {detail!r})' if detail else ''}; approval required",
-                "currency": f"money action '{action}' is in "
-                f"{detail if detail != '?' else 'an unclear currency'}, not the threshold currency "
-                f"{str(self.policy.threshold_currency).strip().upper()}; approval required",
-            }.get(kind)
-            if why is None and amt > limit:
-                added = " (nested amounts added together)" if detail == "nested" else ""
-                why = f"{action} {amt}{added} exceeds {limit:g} threshold"
-            if why is not None:
-                return emit(action, Verdict.STEP_UP, "L4:policy", why, ReasonCode.TRANSFER_THRESHOLD_STEPUP)
+        if money_hold is not None:
+            return emit(action, Verdict.STEP_UP, "L4:policy", money_hold, ReasonCode.TRANSFER_THRESHOLD_STEPUP)
 
         # Rule 5 — probabilistic fusion (advisory L1/L2 risk score, supplied by the caller).
         # Only escalates the otherwise-ALLOW path; deterministic BLOCK/STEP_UP above already

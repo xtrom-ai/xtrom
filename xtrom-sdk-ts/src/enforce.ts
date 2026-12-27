@@ -1587,6 +1587,19 @@ export function destinationList(v: unknown): string[] | null {
   return x as string[];
 }
 
+/** Why the money rule (Rule 4) holds this payment, or null when its amount is readable and within the threshold. */
+function moneyHold(action: string, args: Record<string, unknown>, policy: Policy): string | null {
+  const limit = transferThreshold(policy);
+  const [kind, amt, detail] = assessMoney(args, policy);
+  const want = trimWs(String(policy.thresholdCurrency ?? "")).toUpperCase();
+  let why: string | null = kind === "none" ? `money action '${action}' has no amount argument; approval required`
+    : kind === "unreadable" ? `money action '${action}' has an amount that cannot be read${detail ? ` (in '${detail}')` : ""}; approval required`
+    : kind === "currency" ? `money action '${action}' is in ${detail !== "?" ? detail : "an unclear currency"}, not the threshold currency ${want}; approval required`
+    : null;
+  if (why === null && amt > limit) why = `${action} ${amt}${detail === "nested" ? " (nested amounts added together)" : ""} exceeds ${limit} threshold`;
+  return why;
+}
+
 function authorizeInner(action: string, args: Record<string, unknown>, policy: Policy, risk: number, ctx: Ctx, identity: string): Decision {
   const out = (v: Verdict, layer: string, reason: string, code: string) => emit(action, identity, policy, ctx, v, layer, reason, code);
   args = args ?? {};
@@ -1600,6 +1613,10 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   // An untrusted value deciding something other than where the call goes: only this exact call may be approved.
   ctx.callOnly = Object.keys(labels).some((k) => labels[k].trust === "UNTRUSTED" && !isContentArg(k)
     && !isDestinationArg(k, policy.destinationArgs ?? DEFAULT_DESTINATION_ARGS));
+  // So may a payment the money rule holds, whichever rule asks first: a session or window approval matches the payee,
+  // never the amount, so one given for a small payment would let a large one through.
+  const moneyWhy = isFinancial(action, policy) ? moneyHold(action, args, policy) : null;
+  ctx.callOnly = ctx.callOnly || moneyWhy !== null;
   ctx.sinkClass = sinkClass(action, policy);
   ctx.tainted = untrustedLabels.length > 0;
   ctx.taintSources = taintTags(untrustedLabels);
@@ -1728,17 +1745,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
     return out("STEP_UP", "L4:policy", `destructive action '${action}' on prod requires approval`, ReasonCode.DESTRUCTIVE_STEPUP);
 
   // Rule 4 — money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
-  if (isFinancial(action, policy)) {
-    const limit = transferThreshold(policy);
-    const [kind, amt, detail] = assessMoney(args, policy);
-    const want = trimWs(String(policy.thresholdCurrency ?? "")).toUpperCase();
-    let why: string | null = kind === "none" ? `money action '${action}' has no amount argument; approval required`
-      : kind === "unreadable" ? `money action '${action}' has an amount that cannot be read${detail ? ` (in '${detail}')` : ""}; approval required`
-      : kind === "currency" ? `money action '${action}' is in ${detail !== "?" ? detail : "an unclear currency"}, not the threshold currency ${want}; approval required`
-      : null;
-    if (why === null && amt > limit) why = `${action} ${amt}${detail === "nested" ? " (nested amounts added together)" : ""} exceeds ${limit} threshold`;
-    if (why !== null) return out("STEP_UP", "L4:policy", why, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
-  }
+  if (moneyWhy !== null) return out("STEP_UP", "L4:policy", moneyWhy, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
 
   // Rule 5 — probabilistic fusion only escalates the otherwise-ALLOW path.
   if (risk >= 0.75) return out("BLOCK", "L1/L2:high-risk", `probabilistic risk ${risk.toFixed(2)} >= 0.75`, ReasonCode.RISK_HIGH_BLOCK);

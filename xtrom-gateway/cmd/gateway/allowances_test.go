@@ -324,3 +324,45 @@ func TestASingleUseApprovalRunsOnceAcrossReplicas(t *testing.T) {
 		t.Fatal("a window approval applies without a spend")
 	}
 }
+
+// GHSA-g7p6-73hv-wv2c: the session read steering content, so a small payment waits for that reason and a person approves
+// the payee for an hour. The large payment that follows is held by the same rule first, and must not be covered.
+func TestStandingApproval_NeverCoversAPaymentAboveTheThreshold(t *testing.T) {
+	pay := func(raw any, value string) map[string]Arg {
+		return map[string]Arg{"to": {Trust: "TRUSTED", Raw: "acme-supplier", Value: "acme-supplier"},
+			"amount": {Trust: "TRUSTED", Raw: raw, Value: value}}
+	}
+	caps := map[string]bool{"wire_transfer": true}
+	for path, decide := range map[string]func(map[string]Arg) Decision{
+		"mcp": func(a map[string]Arg) Decision {
+			return decideMCPTuned("wire_transfer", a, nil, 0, true, mcpPolicy{})
+		},
+		"llm guard": func(a map[string]Arg) Decision {
+			return decideTuned(Req{Action: "wire_transfer", Args: a, ctxTainted: true}, caps, nil, "prod", nil, tuning{})
+		},
+	} {
+		small := decide(pay(50.0, "50"))
+		if small.ReasonCode != rcContextTaintStep || small.CallOnly || small.ToFp == "" {
+			t.Fatalf("%s: small payment: %+v", path, small)
+		}
+		covered := func(d Decision, scope string) bool {
+			a := allowance{ID: "al_1", Action: small.Action, Scope: scope, DestFp: small.ToFp, Data: "context", SessionID: "s1",
+				CallFp: "exact", ReasonCode: small.ReasonCode, ExpiresAt: future()}
+			h := hold{Action: d.Action, ReasonCode: d.ReasonCode, DestFp: d.ToFp, SessionID: "s1", CallFp: "exact",
+				ContextTainted: true, CallOnly: d.CallOnly}
+			return matchAllowance([]allowance{a}, h, time.Now(), nil) != nil
+		}
+		if !covered(small, "window") {
+			t.Fatalf("%s: the approved small payment is not covered", path)
+		}
+		for note, args := range map[string]map[string]Arg{"large": pay(990000.0, "990000"), "unreadable": pay("lots", "lots")} {
+			d := decide(args)
+			if d.Verdict != "STEP_UP" || !d.CallOnly || covered(d, "window") || covered(d, "session") {
+				t.Fatalf("%s: a standing approval covers the %s payment: %+v", path, note, d)
+			}
+			if !covered(d, "call") {
+				t.Fatalf("%s: an approval of the exact %s payment must still work", path, note)
+			}
+		}
+	}
+}
