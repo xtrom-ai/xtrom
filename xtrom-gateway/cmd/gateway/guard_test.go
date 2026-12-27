@@ -301,7 +301,7 @@ func TestGuard_AnApprovalIsSpentOnlyWhenTheWholeAnswerRuns(t *testing.T) {
 	fp := callFP("http_post", buildArgs(paraArgs, tr))
 	spent := 0
 	ac := NewAllowanceCache("https://cp", "demo", "svc-support", "tok", time.Minute, 5*time.Minute, nil)
-	ac.items = []allowance{{ID: "al_1", Action: "http_post", Scope: "call", Data: "clean", CallFp: fp, ExpiresAt: future()}}
+	ac.items = []allowance{{ID: "al_1", Action: "http_post", Scope: "call", Data: "context", CallFp: fp, ExpiresAt: future()}}
 	ac.lastOK, ac.spend = time.Now(), func(string) bool { spent++; return true }
 	g.d.allowances = ac
 
@@ -467,5 +467,35 @@ func TestUntrustedMarker_CannotBeEscapedByTheContent(t *testing.T) {
 	}
 	if e := conversationEntries([]llmMessage{{Role: "user", Content: json.RawMessage(`"no markers here"`)}}, "marked"); len(e) != 0 {
 		t.Fatalf("unmarked text is the user's own: %+v", e)
+	}
+}
+
+// An approval given for clean data covers the same call with clean data, never one from a conversation that has since
+// read steering content ("same or cleaner, never dirtier", docs/design/APPROVAL-ALLOWANCES.md).
+func TestGuard_AnApprovalForCleanDataDoesntCoverASteeredConversation(t *testing.T) {
+	initMetrics()
+	args := map[string]Arg{"url": {Trust: "TRUSTED", Value: "https://partner.example/in"}, "body": {Trust: "TRUSTED", Value: "hello"}}
+	decide := func(data string) Decision {
+		d := guardDeps()
+		d.agent = "svc-support"
+		req := Req{Identity: "svc-support", Action: "http_post", Args: args, ctxTainted: true, via: guardViaLiteLLM}
+		al := allowance{ID: "al_w", Action: "http_post", Scope: "window", Data: data, ExpiresAt: future(),
+			DestFp: decideTuned(req, d.caps, d.allow, d.env, nil, tuning{}).ToFp}
+		cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bundleFor(t, allowancePayload{Schema: allowanceSchema, Tenant: "demo", Agent: "svc-support",
+				SignedAt: time.Now().Unix(), Allowances: []allowance{al}}, true))
+		}))
+		defer cp.Close()
+		d.allowances = NewAllowanceCache(cp.URL, "demo", "svc-support", "tok", time.Minute, 5*time.Minute, &hmacVerifier{key: allowanceTestKey})
+		if err := d.allowances.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		return d.authorizeOne(req, "", "", time.Now()).dec
+	}
+	if dec := decide("context"); dec.Verdict != "ALLOW" {
+		t.Fatalf("an approval that saw a steered conversation covers it: %+v", dec)
+	}
+	if dec := decide("clean"); dec.Verdict != "STEP_UP" || dec.ReasonCode != rcContextTaintStep {
+		t.Fatalf("an approval for clean data must not cover a steered conversation: %+v", dec)
 	}
 }

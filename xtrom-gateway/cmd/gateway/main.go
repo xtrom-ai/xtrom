@@ -1290,7 +1290,7 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		}
 		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
 			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted,
-				CallOnly: dec.CallOnly}
+				ContextTainted: req.ctxTainted, CallOnly: dec.CallOnly}
 			switch {
 			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
 			case req.dry:

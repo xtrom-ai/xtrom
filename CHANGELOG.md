@@ -6,6 +6,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **An approval for clean data no longer covers a steered conversation in the LLM guards** (gateway). Through LiteLLM
+  or Portkey, a `window` approval given while the data was clean also covered the same tool and destination after the
+  conversation had read steering content. It now asks again, as the MCP proxy already did.
+
 ## [0.36.2] - 2026-12-27
 
 ### Security
