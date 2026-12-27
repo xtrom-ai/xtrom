@@ -106,6 +106,8 @@ export function verifyManifest(signedJson: string, opts: { keys?: Record<string,
     const payload = Buffer.from(wrapper.payload, "base64");
     const sig = Buffer.from(wrapper.sig, "base64");
     const key = createPublicKey(ring[kid]);
+    // ES256 only: a release key of any other type or curve is refused, never tried (mirrors updater.py).
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return null;
     if (!cryptoVerify("sha256", payload, key, sig)) return null; // ES256 over the RAW bytes (DER sig)
     const m = JSON.parse(payload.toString("utf8")) as Manifest;  // verify-then-parse
     if (!m || typeof m !== "object" || typeof m.artifacts !== "object") return null;
@@ -123,16 +125,33 @@ export function sha256Hex(bytes: Buffer | Uint8Array): string {
 
 export interface UpdatePlan { mediator: string; version: string; url: string; sha256: string }
 
+/** Only https, with a host and no credentials. Applied on the CLIENT to every update URL, the unsigned
+ *  manifest URL from the directive included: the threat model assumes a compromised control plane, so a
+ *  server-side check alone can't stop it pointing agents at file:, data: or http:. It doesn't judge the
+ *  host: an https URL on an internal host is fetched without credentials, and used only if it's signed. */
+export function secureUrl(url: unknown): boolean {
+  if (typeof url !== "string" || url.length > 2048) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && !!u.hostname && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
 /** Decide whether to update THIS mediator, given a verified manifest and the console directive.
- *  Pure + dependency-free (the security gate, independent of crypto). Returns null = do nothing. */
+ *  Pure + dependency-free (the security gate, independent of crypto). Returns null = do nothing.
+ *  Installs EXACTLY the operator's target: a manifest naming any other version (newer included) is
+ *  ignored, so pinning a known-good version holds under "auto" too. */
 export function planUpdate(
   manifest: Manifest | null, mediator: string, currentVersion: string,
-  policy: UpdatePolicy, approvedTarget?: string | null,
+  policy: UpdatePolicy, approvedTarget?: string | null, target?: string | null,
 ): UpdatePlan | null {
   if (!manifest || policy === "off") return null;
   const art = manifest.artifacts?.[mediator];
-  if (!art || !art.version || !art.url || !/^[0-9a-f]{64}$/.test(art.sha256 || "")) return null;
+  if (!art || !art.version || !secureUrl(art.url) || !/^[0-9a-f]{64}$/.test(art.sha256 || "")) return null;
   if (!versionBehind(currentVersion, art.version)) return null;         // forward-only (never downgrade/equal)
+  if (target != null && art.version !== target) return null;            // only the version the operator chose
   if (policy === "approve" && approvedTarget !== art.version) return null; // operator must approve THIS target
   return { mediator, version: art.version, url: art.url, sha256: art.sha256 };
 }
@@ -149,15 +168,52 @@ export interface UpdateDeps {
 }
 
 /** Download → hash-pin → apply. Returns the new version on success, else null (old runtime kept). */
-export async function applyUpdate(plan: UpdatePlan, deps: UpdateDeps): Promise<string | null> {
+/** Download → hash-pin → apply. `onRefused` hears a release that was downloaded and refused (bad hash, or the
+ *  applier said no), not a failed download, which is simply tried again. */
+export async function applyUpdate(plan: UpdatePlan, deps: UpdateDeps, onRefused?: (version: string) => void): Promise<string | null> {
+  let bytes: Buffer;
+  try { bytes = await deps.fetchArtifact(plan.url); } catch { return null; }   // network: try again next run
+  let ok = false;
   try {
-    const bytes = await deps.fetchArtifact(plan.url);
-    if (sha256Hex(bytes) !== plan.sha256) return null;          // artifact doesn't match the signed hash → refuse
-    const ok = await deps.applier.apply(plan, bytes);
-    return ok ? plan.version : null;
-  } catch {
-    return null;                                                // never let an update failure break the agent
-  }
+    ok = sha256Hex(bytes) === plan.sha256 && (await deps.applier.apply(plan, bytes));   // bytes must match the signed hash
+  } catch { ok = false; }                                       // never let an update failure break the agent
+  if (ok) return plan.version;
+  try { onRefused?.(plan.version); } catch { /* recording a refusal never breaks the check */ }
+  return null;
+}
+
+// A release downloaded and refused here isn't tried again for a day (each try costs a download and a swap
+// attempt). A new target is tried at once; a network error is retried on the next run. Mirrors updater.py.
+export const RETRY_FAILED_AFTER_MS = 24 * 3600 * 1000;
+
+function readFailure(path?: string): { version: string; at: number } | null {
+  if (!path) return null;
+  try {
+    const d = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof d?.version === "string" && d.version && typeof d?.at === "number") return { version: d.version, at: d.at * 1000 };
+  } catch { /* missing or corrupt: no failure on record */ }
+  return null;
+}
+
+export function recentlyFailed(path: string | undefined, version: string, nowMs: number): boolean {
+  const f = readFailure(path);
+  if (!f || f.version !== version) return false;
+  const age = nowMs - f.at;
+  return age >= 0 && age < RETRY_FAILED_AFTER_MS;
+}
+
+export function recordFailure(path: string | undefined, version: string, nowMs: number): void {
+  if (!path) return;
+  try { writeFileSync(path, JSON.stringify({ version, at: nowMs / 1000 })); } catch { /* tried again next run */ }
+}
+
+/** For the heartbeat: "ready", "no_key" (no release key in this build) or "failed" (a newer release was
+ *  downloaded here and refused). Node checks ES256 itself, so there is no "no_crypto" here. */
+export function updateReadiness(opts: { keys?: Record<string, string>; failedPath?: string; current?: string } = {}): string {
+  if (!Object.keys(pinnedKeys(opts.keys)).length) return "no_key";
+  const f = readFailure(opts.failedPath);
+  if (f && versionBehind(opts.current ?? "", f.version)) return "failed";
+  return "ready";
 }
 
 /** End-to-end gate used by the shipper: verify the signed manifest, plan under the directive, apply.
@@ -165,15 +221,15 @@ export async function applyUpdate(plan: UpdatePlan, deps: UpdateDeps): Promise<s
 export async function maybeUpdate(args: {
   signedManifestJson: string; mediator: string; currentVersion: string;
   policy: UpdatePolicy; approvedTarget?: string | null; keys?: Record<string, string>;
-  trustPath?: string; deps: UpdateDeps;
+  trustPath?: string; deps: UpdateDeps; target?: string | null; onRefused?: (version: string) => void;
 }): Promise<string | null> {
   // A verified manifest updates the trust file (revocations, newest issued_at) even with nothing to install.
   const trust = loadTrust(args.trustPath);
   const manifest = verifyManifest(args.signedManifestJson, { keys: args.keys, trust });
   if (manifest) saveTrust(args.trustPath, nextTrust(trust, manifest));
-  const plan = planUpdate(manifest, args.mediator, args.currentVersion, args.policy, args.approvedTarget);
+  const plan = planUpdate(manifest, args.mediator, args.currentVersion, args.policy, args.approvedTarget, args.target);
   if (!plan) return null;
-  return applyUpdate(plan, args.deps);
+  return applyUpdate(plan, args.deps, args.onRefused);
 }
 
 export interface Directive {
@@ -202,7 +258,8 @@ export interface UpdateCheckDeps extends UpdateDeps {
  *  (operator/platform-set) — the client never guesses a distribution URL. Fully testable offline. */
 export async function runUpdateCheck(args: {
   mediator: string; currentVersion: string; keys?: Record<string, string>; trustPath?: string;
-  stableId?: string; deps: UpdateCheckDeps;
+  stableId?: string; deps: UpdateCheckDeps; failedPath?: string;
+  clock?: () => number;   // ms; from the shipper, so this core stays clock-free (no clock → no backoff)
 }): Promise<string | null> {
   try {
     if (!Object.keys(pinnedKeys(args.keys)).length) return null;   // no release key → disabled, no traffic
@@ -212,11 +269,14 @@ export async function runUpdateCheck(args: {
     const target = d.targets?.[args.mediator];
     if (!target || !versionBehind(args.currentVersion, target)) return null;   // forward-only
     if (!inRolloutCohort(args.stableId ?? "", d.rollout_percent ?? 100)) return null;  // not in the canary cohort yet
-    if (!d.manifest_url) return null;                          // no distribution configured
+    const clock = args.clock;
+    if (clock && recentlyFailed(args.failedPath, target, clock())) return null;   // refused here within the day: don't fetch it again
+    if (!d.manifest_url || !secureUrl(d.manifest_url)) return null;   // no distribution configured, or not https
     const signed = await args.deps.fetchText(d.manifest_url);
     return maybeUpdate({
       signedManifestJson: signed, mediator: args.mediator, currentVersion: args.currentVersion,
       policy, approvedTarget: d.approved?.[args.mediator], keys: args.keys, trustPath: args.trustPath, deps: args.deps,
+      target, onRefused: clock ? (v) => recordFailure(args.failedPath, v, clock()) : undefined,
     });
   } catch {
     return null;                                              // an update check must never break the shipper

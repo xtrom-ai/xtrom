@@ -107,6 +107,7 @@ def _heartbeat(
     status: str = "",
     mode_source: str = "",
     accounting: dict | None = None,
+    failed_path: str | None = None,
 ) -> dict:
     hb = {
         "kind": "heartbeat",
@@ -124,6 +125,10 @@ def _heartbeat(
     from .. import __version__
 
     hb["mediator_version"] = __version__
+    from .updater import readiness
+
+    # ready | no_key | no_crypto | failed: whether this install can update itself
+    hb["self_update"] = readiness(failed_path=failed_path, current=__version__)
     if ids:
         hb["identities"] = sorted(ids)[:HEARTBEAT_MAX_IDENTITIES]
     # A clean idle-exit sends status="stopped" so the console retires this (stable) point instead of
@@ -131,6 +136,42 @@ def _heartbeat(
     if status:
         hb["status"] = status
     return hb
+
+
+UPDATE_FAILED_FILE = "update-failed.json"  # the last release downloaded and refused here, and when
+
+# Size caps for self-update downloads (the directive and signed manifest are small JSON; a wheel is ~1 MB).
+_MAX_DIRECTIVE = 64 * 1024
+_MAX_MANIFEST = 256 * 1024
+_MAX_ARTIFACT = 64 * 1024 * 1024
+
+
+def _public_opener():
+    """An opener for the public signed objects: https only, and a redirect may only go to https. No
+    file://, ftp:// or data: handlers, and no downgrade to http on a redirect."""
+    import urllib.error
+    import urllib.request
+
+    class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            from .updater import secure_url
+
+            if not secure_url(newurl):
+                raise urllib.error.HTTPError(newurl, code, "update redirect must stay on https", headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.OpenerDirector()
+    # ProxyHandler honours HTTPS_PROXY/NO_PROXY, as the default opener did: hooks behind a corporate proxy
+    # must still reach the signed objects. It only routes; the URL and every redirect stay https-checked.
+    for h in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPSHandler(),
+        _HttpsOnlyRedirect(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(h)
+    return opener
 
 
 def _update_check(p, base_url: str, token: str) -> None:
@@ -151,26 +192,36 @@ def _update_check(p, base_url: str, token: str) -> None:
 
         from ..reporter import token_opener
 
-        def _get(u: str, headers: dict, timeout: float) -> bytes:
-            req = urllib.request.Request(u, headers=headers)  # noqa: S310 — https enforced by the directive/base (require_secure_url)
+        def _get(u: str, headers: dict, timeout: float, limit: int) -> bytes:
+            # Every update URL is https on the client, whatever the directive says (updater.secure_url), and
+            # so is every hop of a redirect (_public_opener). Bodies are capped: a hostile host can't make
+            # the hook buffer an unbounded response.
+            if not updater.secure_url(u):
+                raise ValueError("update URL must be https")
+            req = urllib.request.Request(u, headers=headers)  # noqa: S310 — https checked above (secure_url)
             # The token never follows a redirect; the public signed objects may (they carry no credential).
-            opener = token_opener if "authorization" in headers else urllib.request.build_opener()
-            # nosemgrep: dynamic-urllib-use-detected -- https enforced by the directive/base (require_secure_url)
+            opener = token_opener if "authorization" in headers else _public_opener()
+            # nosemgrep: dynamic-urllib-use-detected -- https checked above (secure_url) and on every redirect
             with opener.open(req, timeout=timeout) as r:
-                return r.read()
+                data = r.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("update response too large")
+            return data
 
         directive_url = base_url.rstrip("/") + "/v1/update-directive"
         updater.run_update_check(
             MEDIATOR,
             __version__,
-            fetch_directive=lambda: json.loads(_get(directive_url, auth, 10)),
+            fetch_directive=lambda: json.loads(_get(directive_url, auth, 10, _MAX_DIRECTIVE)),
             # The signed manifest + artifact are PUBLIC signed objects — fetched with NO token, so the
             # enrollment token is never sent to the (operator-set) pkgs host.
-            fetch_text=lambda u: _get(u, {}, 15).decode("utf-8"),
-            fetch_artifact=lambda u: _get(u, {}, 60),
+            fetch_text=lambda u: _get(u, {}, 15, _MAX_MANIFEST).decode("utf-8"),
+            fetch_artifact=lambda u: _get(u, {}, 60, _MAX_ARTIFACT),
             applier=PipApplier(p.base).apply,
             stable_id=_spool.stable_id(),
             trust_path=str(p.base / "update-trust.json"),  # revocations + newest manifest seen
+            failed_path=str(p.base / UPDATE_FAILED_FILE),  # a refused release waits a day before another try
+            clock=time.time,
         )
     except Exception:  # noqa: S110 — the update check is advisory: it never stops shipping
         pass
@@ -317,7 +368,14 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                     token,
                     [
                         _heartbeat(
-                            instance, counts, ids, now(), mode, mode_source=mode_source, accounting=_spool.ledger(p)
+                            instance,
+                            counts,
+                            ids,
+                            now(),
+                            mode,
+                            mode_source=mode_source,
+                            accounting=_spool.ledger(p),
+                            failed_path=str(p.base / UPDATE_FAILED_FILE),
                         )
                     ],
                     on_workspace_mode=hear,
@@ -343,6 +401,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                             status="stopped",
                             mode_source=mode_source,
                             accounting=_spool.ledger(p),
+                            failed_path=str(p.base / UPDATE_FAILED_FILE),
                         )
                     ],
                 )

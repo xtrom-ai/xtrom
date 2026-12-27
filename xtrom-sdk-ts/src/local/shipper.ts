@@ -22,7 +22,9 @@ import { hooked } from "./install.ts";
 import { buildInventory, inventoryFingerprint, type Inventory } from "./inventory.ts";
 import type { WorkspaceMode } from "../workspace.ts";
 import { ensureBase, instanceId, ledger, lockPath, LOCK_STALE_MS, recordDropped, spoolFiles } from "./spool.ts";
-import { pinnedKeys, runUpdateCheck } from "./updater.ts";
+import { pinnedKeys, runUpdateCheck, secureUrl, updateReadiness } from "./updater.ts";
+
+const UPDATE_FAILED_FILE = "update-failed.json";   // the last release downloaded and refused here, and when
 
 export const BATCH = 50;
 export const POLL_MS = 1000;
@@ -73,9 +75,11 @@ function isoNow(now: number): string {
   return new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function heartbeat(instance: string, counts: Record<string, number>, ids: Set<string>, now: number, mode: string, status?: string, modeSource?: string, accounting: Record<string, unknown> = {}): WireEvent {
+function heartbeat(instance: string, counts: Record<string, number>, ids: Set<string>, now: number, mode: string, status?: string, modeSource?: string, accounting: Record<string, unknown> = {}, failedPath?: string): WireEvent {
   const hb: WireEvent = {
     kind: "heartbeat", mediator: MEDIATOR, mediator_version: SDK_VERSION,
+    // ready | no_key | failed: whether this install can update itself (Node verifies ES256 itself, no extra needed)
+    self_update: updateReadiness({ failedPath, current: SDK_VERSION }),
     instance_id: instance, interval_s: HEARTBEAT_INTERVAL_MS / 1000,
     ts: isoNow(now), counts: { ...counts }, dropped: 0, mode,
     ...accounting,   // stream / last_seq / dropped_total / pending (see spool.ledger)
@@ -86,6 +90,42 @@ function heartbeat(instance: string, counts: Record<string, number>, ids: Set<st
   // paging it as "enforcement stopped reporting" — going quiet is normal for an ephemeral hook.
   if (status) hb.status = status;
   return hb;
+}
+
+// Size caps for self-update downloads (the signed manifest is small JSON; a runtime tarball is ~1 MB).
+export const MAX_DIRECTIVE = 64 * 1024;
+export const MAX_MANIFEST = 256 * 1024;
+export const MAX_ARTIFACT = 64 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+
+/** GET a PUBLIC signed object (no token): https on every hop (redirects are followed by hand and each
+ *  Location must be https), a capped body, and a hard timeout. Mirrors shipper.py's _get/_public_opener. */
+export async function fetchPublic(url: string, timeoutMs: number, limit: number, f: typeof fetch = fetch): Promise<Buffer> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let u = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!secureUrl(u)) throw new Error("update URL must be https");
+    const res = await f(u, { redirect: "manual", signal });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});   // release the connection before the next hop
+      if (!loc) throw new Error("update redirect without a location");
+      u = new URL(loc, u).toString();
+      continue;
+    }
+    if (!res.ok || !res.body) throw new Error(`update fetch: ${res.status}`);
+    const declared = Number(res.headers.get("content-length") || "0");
+    if (declared > limit) throw new Error("update response too large");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > limit) throw new Error("update response too large");
+      chunks.push(Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
+  throw new Error("too many update redirects");
 }
 
 /** Console-driven SDK self-update. INERT unless a release key is pinned in this build —
@@ -102,16 +142,20 @@ async function updateCheck(p: LocalPaths, baseUrl: string, token: string): Promi
     await runUpdateCheck({
       mediator: MEDIATOR, currentVersion: SDK_VERSION, stableId: hostname(),
       trustPath: join(p.base, "update-trust.json"),   // revocations + newest manifest seen
+      failedPath: join(p.base, UPDATE_FAILED_FILE),   // a refused release waits a day before another try
+      clock: Date.now,
       deps: {
         fetchDirective: async () => {
           const res = await fetch(directiveUrl, { headers: auth, redirect: "manual", signal: AbortSignal.timeout(10_000) });
           if (!res.ok) throw new Error(`update directive: ${res.status}`); // a redirect never carries the token
-          return res.json();
+          const body = await res.text();
+          if (body.length > MAX_DIRECTIVE) throw new Error("update directive too large");
+          return JSON.parse(body);
         },
         // The signed manifest + artifact are PUBLIC signed objects — fetched with NO token, so the
         // enrollment token is never sent to the (operator-set) pkgs host.
-        fetchText: async (u) => (await fetch(u, { signal: AbortSignal.timeout(15_000) })).text(),
-        fetchArtifact: async (u) => Buffer.from(await (await fetch(u, { signal: AbortSignal.timeout(60_000) })).arrayBuffer()),
+        fetchText: async (u) => (await fetchPublic(u, 15_000, MAX_MANIFEST)).toString("utf8"),
+        fetchArtifact: async (u) => fetchPublic(u, 60_000, MAX_ARTIFACT),
         applier: new RuntimeSwapApplier({
           extract: systemTarExtract, deploy: deployRuntime,
           runtimeTarget, tmpRoot: join(p.base, "updates"),
@@ -217,7 +261,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
         await sleep(POLL_MS);
       }
       if (now() >= hbNext) {
-        await post(full, token, [heartbeat(instance, counts, ids, now(), mode, undefined, modeSource, ledger(p))],
+        await post(full, token, [heartbeat(instance, counts, ids, now(), mode, undefined, modeSource, ledger(p), join(p.base, UPDATE_FAILED_FILE))],
           undefined, undefined, hear);
         counts = { allow: 0, step_up: 0, block: 0 };
         ids = new Set();
@@ -227,7 +271,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
     if (!broke) {
       // Clean idle-exit: tell the console so this point goes "stopped" rather than aging into a stale
       // "enforcement stopped reporting" page. (On a break a final POST would only fail.)
-      try { await post(full, token, [heartbeat(instance, counts, ids, now(), mode, "stopped", modeSource, ledger(p))]); }
+      try { await post(full, token, [heartbeat(instance, counts, ids, now(), mode, "stopped", modeSource, ledger(p), join(p.base, UPDATE_FAILED_FILE))]); }
       catch { /* best effort */ }
     }
   } finally {
