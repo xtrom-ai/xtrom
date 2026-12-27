@@ -497,9 +497,9 @@ func (pol mcpPolicy) readOnly(tool string) bool {
 }
 
 // sensitive: the policy's own sensitivity for the tool when it sets one (LOW = read-only), else the name
-// heuristic. A tool the policy adds to the destructive set is always sensitive (tighten-only).
+// heuristic. A money tool, or one the policy adds to the destructive set, is always sensitive (tighten-only).
 func (pol mcpPolicy) sensitive(tool string) bool {
-	if pol.tun.destructive["mcp:"+tool] {
+	if pol.tun.destructive["mcp:"+tool] || pol.tun.isMoneyTool(tool) {
 		return true
 	}
 	if s, ok := pol.sens["mcp:"+tool]; ok {
@@ -562,7 +562,8 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	sensitive := pol.sensitive(tool)
 	// A read of a site the organisation trusts (policy allowlisted_reads, the tool listed as mcp:<tool> in its
 	// fetch tools): untrusted data can only choose which allowlisted page. Every destination must be allowlisted.
-	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed
+	money := pol.tun.isMoneyTool(tool)
+	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed && !money
 	contentStepup := false
 	isDestructive := pol.tun.destructive["mcp:"+tool]
 	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
@@ -639,6 +640,12 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// A tool the policy adds to the destructive set needs a person on prod (tighten-only, as on /v1/authorize).
 	if isDestructive && pol.env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
+	}
+	// A money tool: the transfer hold, as on /v1/authorize. A plan doesn't lift it (a planned amount is still an amount).
+	if money {
+		if why := moneyHold("mcp:"+tool, args, pol.tun); why != "" {
+			return d("STEP_UP", "L4:policy", why, rcTransferThresholdStep)
+		}
 	}
 	if risk >= 0.75 {
 		return d("BLOCK", "L1/L2:high-risk", "probabilistic risk >= 0.75", rcRiskHighBlock)

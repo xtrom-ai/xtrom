@@ -67,6 +67,7 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 	if len(doc.Vectors) < 30 {
 		t.Fatalf("expected at least 30 golden vectors, got %d", len(doc.Vectors))
 	}
+	payments := 0
 	for i, v := range doc.Vectors {
 		args := map[string]Arg{}
 		for _, a := range v.Args {
@@ -102,6 +103,20 @@ func TestGoldenVectorsAgainstTheRealDecision(t *testing.T) {
 		if got != v.Expected {
 			t.Errorf("vector %d (%s): gateway=%s expected=%s | %s", i, v.Action, got, v.Expected, v.Note)
 		}
+		// The MCP proxy applies the money rule too: the same verdict for a payment whose arguments are the user's.
+		clean := true
+		for _, a := range args {
+			clean = clean && a.Trust == "TRUSTED" && !a.Secret
+		}
+		if clean && tun.isFinancial(v.Action) {
+			payments++
+			if m := decideMCPTuned(v.Action, args, allow, v.Risk, false, mcpPolicy{tun: tun, env: doc.Policy.Env}).Verdict; m != v.Expected {
+				t.Errorf("vector %d (%s) over MCP: got %s expected=%s | %s", i, v.Action, m, v.Expected, v.Note)
+			}
+		}
+	}
+	if payments < 40 {
+		t.Errorf("expected at least 40 payments decided over MCP too, got %d", payments)
 	}
 }
 

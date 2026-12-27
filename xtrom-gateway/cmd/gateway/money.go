@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -412,4 +413,34 @@ func amountMoved(args map[string]Arg, amountArgs map[string]bool) (float64, bool
 	}
 	moved = math.Max(moved, nested.total())
 	return moved, !math.IsInf(moved, 0) && (named || moved > transferStepupThreshold)
+}
+
+// moneyHold is the money rule for a call that moves money, the same on every gateway path: why it waits for a person,
+// or "" when its amount can be read and is within the threshold.
+func moneyHold(action string, args map[string]Arg, tun tuning) string {
+	kind, amt, detail := assessMoney(args, tun)
+	switch kind {
+	case "none":
+		return fmt.Sprintf("money action '%s' has no amount argument; approval required", action)
+	case "unreadable":
+		where := ""
+		if detail != "" {
+			where = " (in '" + detail + "')"
+		}
+		return fmt.Sprintf("money action '%s' has an amount that cannot be read%s; approval required", action, where)
+	case "currency":
+		if detail == "?" {
+			detail = "an unclear currency"
+		}
+		return fmt.Sprintf("money action '%s' is in %s, not the threshold currency %s; approval required", action, detail,
+			strings.ToUpper(trimWs(tun.thresholdCurrency)))
+	}
+	if amt <= tun.threshold() {
+		return ""
+	}
+	added := ""
+	if detail == "nested" {
+		added = " (nested amounts added together)"
+	}
+	return fmt.Sprintf("%s%s exceeds %g threshold", action, added, tun.threshold())
 }

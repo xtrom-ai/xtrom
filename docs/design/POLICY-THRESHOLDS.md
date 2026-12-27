@@ -21,7 +21,9 @@ A policy may make these holds stricter, never looser than the built-in default:
   a person, and each is a sink (untrusted data reaching it is gated like any other write). The built-in four
   can't be removed.
 - **Extra money tools** (`financial_actions`): tool names added to the built-in `wire_transfer`. Each gets the transfer
-  hold below and is a sink. `wire_transfer` can't be removed.
+  hold below and is a sink. `wire_transfer` can't be removed. The hold applies on every path: the SDKs, the gateway's
+  `/v1/authorize`, its LLM guards, and (since gateway 0.36.2) its MCP proxy and AgentCore hook, where a tool may be
+  listed as `mcp:<tool>` or by its plain name.
 - **Amount arguments** (`amount_args`): argument names, matched exactly in any case, that carry an amount besides
   those named by the token `amount`. This is the one setting here that can let a call through that would otherwise be
   held: without it, a money tool whose amount is named `value` has no amount and always asks.

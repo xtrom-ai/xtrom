@@ -9,7 +9,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 
 - **A payment is held for the amounts inside it, not only its top-level `amount`** (GHSA-g7p6-73hv-wv2c; `xtrom-engine`
-  0.6.4, `xtrom-sdk` and `xtrom` 0.9.1, `@xtrom-ai/sdk` 0.11.2, the gateway's `/v1/authorize`). `wire_transfer`, or a
+  0.6.4, `xtrom-sdk` and `xtrom` 0.9.1, `@xtrom-ai/sdk` 0.11.2, the gateway). `wire_transfer`, or a
   tool in `financial_actions`, called with a small `amount` beside a list, object or JSON text of larger amounts was
   allowed; so was one with a large `totalAmount` beside a small `amount`. Amounts in lists, objects and JSON text
   (code blocks and quoted JSON included) are now read, nested ones are added together, and the larger of that sum and
@@ -22,6 +22,14 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     amount whose name doesn't contain `amount` is read only when `amount_args` lists it. The Python fix is in
     `xtrom-engine`, which `xtrom-sdk` 0.9.1 requires, so upgrade with pip: a hook's self-update delivers only the SDK
     and refuses it.
+- **The gateway's MCP proxy and AgentCore hook hold payments** (GHSA-g7p6-73hv-wv2c; gateway). The transfer threshold
+  was applied on `/v1/authorize` and in the LLM guards but not to MCP tool calls, so a payment of any size ran there
+  unless another rule stopped it. `wire_transfer`, and tools in `financial_actions` (listed as `mcp:<tool>` or by plain
+  name), now ask a person above the threshold, with no amount, or with one that can't be read. A plan doesn't lift the
+  hold. These tools are also always sinks on MCP, whatever their name or sensitivity says, so untrusted data in one is
+  refused, or held under a balanced policy.
+  **Upgrading:** agents that pay through the proxy will start to see holds. Check that `financial_actions` lists your
+  payment tools, and `amount_args` the names of their amounts: a payment tool with no amount argument always asks.
 - **A deeply nested argument no longer stalls the Python engine** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4). The
   cloud-metadata check quoted a list or object again at every level, so each level doubled the work: a call whose
   argument was nested a few dozen levels deep could hang the agent. Each value is now quoted once. The TypeScript SDK

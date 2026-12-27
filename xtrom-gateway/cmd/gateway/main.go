@@ -335,6 +335,12 @@ func (t tuning) isFinancial(action string) bool {
 	return financialActions[action] || t.financial[action]
 }
 
+// isMoneyTool: an MCP tool that moves money. Tighten-only, so wider than the "mcp:<tool>" names other settings need: a
+// money tool listed without the prefix, and a tool named like a built-in one, count too.
+func (t tuning) isMoneyTool(tool string) bool {
+	return t.isFinancial(tool) || t.financial["mcp:"+tool]
+}
+
 // writeVerbs: name tokens that make a tool a write, never a fetch. Keep in sync with the control plane's
 // policy_bundle.WRITE_VERBS (a test there compares the two lists).
 var writeVerbs = map[string]bool{
@@ -919,33 +925,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	}
 	// Money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
 	if tun.isFinancial(r.Action) {
-		kind, amt, detail := assessMoney(r.Args, tun)
-		why := ""
-		switch kind {
-		case "none":
-			why = fmt.Sprintf("money action '%s' has no amount argument; approval required", r.Action)
-		case "unreadable":
-			where := ""
-			if detail != "" {
-				where = " (in '" + detail + "')"
-			}
-			why = fmt.Sprintf("money action '%s' has an amount that cannot be read%s; approval required", r.Action, where)
-		case "currency":
-			if detail == "?" {
-				detail = "an unclear currency"
-			}
-			why = fmt.Sprintf("money action '%s' is in %s, not the threshold currency %s; approval required", r.Action, detail,
-				strings.ToUpper(trimWs(tun.thresholdCurrency)))
-		default:
-			if amt > tun.threshold() {
-				added := ""
-				if detail == "nested" {
-					added = " (nested amounts added together)"
-				}
-				why = fmt.Sprintf("%s%s exceeds %g threshold", r.Action, added, tun.threshold())
-			}
-		}
-		if why != "" {
+		if why := moneyHold(r.Action, r.Args, tun); why != "" {
 			return d("STEP_UP", "L4:policy", why, rcTransferThresholdStep)
 		}
 	}
