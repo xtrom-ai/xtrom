@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-27
+
 ### Added
 
 - **Coding-agent hooks can update themselves** (`xtrom-sdk` and `xtrom` 0.9.0, `@xtrom-ai/sdk` 0.11.0). These builds
