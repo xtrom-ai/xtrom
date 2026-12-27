@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-27
+
 ### Fixed
 
 - **The npm page for `@xtrom-ai/sdk` shows its README again** (`@xtrom-ai/sdk` 0.11.1). npm's site didn't render the
