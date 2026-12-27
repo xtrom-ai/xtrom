@@ -35,6 +35,7 @@ const (
 	rcToolDuplicate   = "tool.duplicate_name"
 	rcToolUnverified  = "tool.unverified"
 	rcToolProvisional = "tool.provisional_pin"
+	rcToolUnreadable  = "tool.unreadable_definition"
 	layerToolInteg    = "L3:tool-integrity"
 	maxInventory      = 500
 	// Memory bounds: a hostile MCP server can mint unlimited names/definitions. Names beyond
@@ -258,6 +259,9 @@ type remotePin struct {
 	Name              string `json:"name"`
 	PinnedHash        string `json:"pinned_hash"`
 	AcceptedFlagsHash string `json:"accepted_flags_hash"`
+	// State is "approved" (an operator reviewed this definition) or "provisional" (the control plane only
+	// recorded the first definition it saw). Absent → approved, as control planes before this field meant it.
+	State string `json:"state,omitempty"`
 }
 
 type observedTool struct {
@@ -329,10 +333,10 @@ func (ti *ToolIntegrity) quarantineLocked(name string, sensitive bool) (code, re
 	if len(obs.flags) > 0 && accepted != obs.hash {
 		return rcToolPoisoned, "tool description carries hidden-instruction markers: " + strings.Join(obs.flags, ",")
 	}
-	if ti.mode == "enforce" && sensitive {
-		if _, remote := ti.remote[name]; !remote && ti.localState[name] == "provisional" && pinned == obs.hash {
-			return rcToolProvisional, "first-seen tool definition is provisional; sensitive/side-effecting calls require operator approval"
-		}
+	// A pin nobody reviewed stays provisional wherever it came from: this gateway's first sight, or the control
+	// plane's durable record of another replica's first sight. Only an operator approval lifts it.
+	if ti.mode == "enforce" && sensitive && ti.localState[name] == "provisional" && pinned == obs.hash {
+		return rcToolProvisional, "first-seen tool definition is provisional; sensitive/side-effecting calls require operator approval"
 	}
 	return "", ""
 }
@@ -445,8 +449,22 @@ func (ti *ToolIntegrity) observe(tools []json.RawMessage) ([]json.RawMessage, []
 	done := map[string]bool{}
 	for _, e := range entries {
 		if !e.ok {
-			// No usable name → the client cannot call it by name; nothing to pin.
-			kept = append(kept, e.raw)
+			// A definition the gateway can't analyse — no usable name, not an object, or a value encoding/json
+			// can't represent (a number beyond float64, nesting past its depth limit) — was never scanned, yet the
+			// model would still read its text, and text can steer OTHER tools. Never show it (fail closed).
+			sum := sha256.Sum256(e.raw)
+			h := hex.EncodeToString(sum[:])
+			if key := "|" + h + "|" + rcToolUnreadable; !ti.reported[key] {
+				if len(ti.reported) >= maxReported {
+					ti.reported = map[string]bool{}
+				}
+				ti.reported[key] = true
+				fresh = append(fresh, quarantined{"(unreadable)", h, rcToolUnreadable,
+					"tool definition can't be analysed (no usable name, or a value outside what JSON decoding supports)"})
+			}
+			if ti.mode == "monitor" {
+				kept = append(kept, e.raw)
+			}
 			continue
 		}
 		dup := count[e.name] > 1
@@ -530,9 +548,6 @@ func (ti *ToolIntegrity) inventoryLocked(force bool) map[string]any {
 	for _, n := range names {
 		o := ti.seen[n]
 		state := ti.localState[n]
-		if _, remote := ti.remote[n]; remote {
-			state = "approved"
-		}
 		tools = append(tools, map[string]any{"name": n, "hash": o.hash, "flags": o.flags, "state": state})
 		sig.WriteString(n + ":" + o.hash + ":" + strings.Join(o.flags, ",") + ":" + state + ";")
 	}
@@ -580,8 +595,17 @@ func (ti *ToolIntegrity) ApplyRemotePins(pins []remotePin) {
 	for _, p := range pins {
 		if p.Server == ti.server && p.Name != "" && p.PinnedHash != "" {
 			next[p.Name] = p
+			state := "approved"
+			if p.State == "provisional" {
+				state = "provisional"
+				// An approval made on this gateway's admin endpoint for this same definition stands until the
+				// control plane records it (the next inventory reports it); never downgrade it here.
+				if ti.localState[p.Name] == "approved_local" && ti.local[p.Name] == p.PinnedHash {
+					state = "approved_local"
+				}
+			}
 			ti.local[p.Name] = p.PinnedHash
-			ti.localState[p.Name] = "approved"
+			ti.localState[p.Name] = state
 			if d := ti.defs[p.Name]; d != nil && d.pinnedHash != p.PinnedHash {
 				if obs, ok := ti.seen[p.Name]; ok && obs.hash == p.PinnedHash {
 					d.pinnedHash, d.pinned = p.PinnedHash, d.current
@@ -653,11 +677,7 @@ func (ti *ToolIntegrity) Describe(name string) []ToolReview {
 		r := ToolReview{Name: n, Server: ti.server, Status: "ok", PinnedHash: pinned, Hash: obs.hash,
 			Flags: append([]string{}, obs.flags...), Pinned: json.RawMessage("null"),
 			Current: json.RawMessage("null"), Findings: []Finding{}}
-		if _, remote := ti.remote[n]; remote {
-			r.State = "approved"
-		} else {
-			r.State = ti.localState[n]
-		}
+		r.State = ti.localState[n]
 		if code, reason := ti.quarantineLocked(n, false); code != "" {
 			r.Status, r.Code, r.Reason = "quarantined", code, reason
 		}

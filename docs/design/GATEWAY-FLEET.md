@@ -110,7 +110,8 @@ Exactly one record either way.
 round trip), so the configured rate is the fleet's rate.
 
 **Provisional tool pins.** `HSETNX` per server and tool: the first definition any task saw is the one every
-task compares against.
+task compares against. Each control-plane pin carries `state`. A pin recorded from a first sight is `provisional`, and
+it keeps side-effecting calls behind approval on every task until an operator approves that definition (`approved`).
 
 ### Failure: fail closed, visibly
 

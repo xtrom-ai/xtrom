@@ -29,6 +29,19 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - **Trust:** a signed bundle is verified against `GET /v1/signing-keys` by `kid`, or the test refuses it.
     `--report` sends counts and the policy version, never tool text or values.
 
+### Security
+
+- **A tool definition the gateway can't analyse no longer reaches the model** (gateway). The MCP proxy and the
+  AgentCore interceptor passed through any `tools/list` entry they couldn't decode unchecked: a number beyond what
+  JSON decoding represents (such as `1e400`), a missing name, or an entry that isn't an object. A server could add
+  one such value to a poisoned tool to skip the scan; the tool itself stayed uncallable, but its text still reached
+  the model and could steer other tools. In enforce mode such entries are now removed and reported once, as
+  `tool.unreadable_definition`. Monitor mode reports them.
+- **A tool nobody reviewed stays provisional after the control plane syncs** (gateway). A pin the control plane served
+  back was always treated as approved, so a first-seen tool's side-effecting calls stopped needing approval at the
+  first sync. Pins now carry `state` (`approved` or `provisional`), and only an operator's approval lifts the gate.
+  A pin without `state`, from an older control plane, is still treated as approved.
+
 ## [0.37.0] - 2026-12-27
 
 ### Added
