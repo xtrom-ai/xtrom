@@ -51,6 +51,11 @@ value other than its destination (a hotel from a listing, an amount from a named
 the next one unseen. The SDKs' automatic inheritance then covers only the exact repeat. Every matcher (Python,
 TypeScript, Go, Rust) honours it; `allowance_golden.json` pins it.
 
+**Payments** (engine 0.6.4, gateway 0.36.2). A payment the money rule would hold (`docs/design/POLICY-THRESHOLDS.md`)
+is also `call_only`, whichever rule holds it first. A `session` or `window` approval matches the tool and the payee,
+never the amount, so one given for a small payment held because the session read steering content must not cover a
+large one.
+
 **Data condition.** The allowance records how the held call was tainted: `clean`, `untrusted` (proven
 untrusted arguments) or `context` (session read untrusted content). It covers calls whose condition
 is the same or cleaner (`clean` < `context` < `untrusted`), never dirtier.

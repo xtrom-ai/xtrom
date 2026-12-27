@@ -6,6 +6,40 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A payment is held for the amounts inside it, not only its top-level `amount`** (GHSA-g7p6-73hv-wv2c; `xtrom-engine`
+  0.6.4, `xtrom-sdk` and `xtrom` 0.9.1, `@xtrom-ai/sdk` 0.11.2, the gateway). `wire_transfer`, or a
+  tool in `financial_actions`, called with a small `amount` beside a list, object or JSON text of larger amounts was
+  allowed; so was one with a large `totalAmount` beside a small `amount`. Amounts in lists, objects and JSON text
+  (code blocks and quoted JSON included) are now read, nested ones are added together, and the larger of that sum and
+  the largest top-level amount is compared with the threshold. A nested amount that can't be read, or in a currency
+  other than `threshold_currency`, asks a person, and so does a top-level `currencyCode` that differs.
+  - The reason says when nested amounts were added together, and names the argument an unreadable amount is in.
+  - `amount_band` is now the band of the amount the rule compares, for any amount argument (`payment_amount`,
+    `amount_args`), so the approval page shows what the whole call moves.
+  - **Upgrading:** payments that carry nested amounts above your threshold used to run and will now ask. A nested
+    amount whose name doesn't contain `amount` is read only when `amount_args` lists it. The Python fix is in
+    `xtrom-engine`, which `xtrom-sdk` 0.9.1 requires, so upgrade with pip: a hook's self-update delivers only the SDK
+    and refuses it.
+- **The gateway's MCP proxy and AgentCore hook hold payments** (GHSA-g7p6-73hv-wv2c; gateway). The transfer threshold
+  was applied on `/v1/authorize` and in the LLM guards but not to MCP tool calls, so a payment of any size ran there
+  unless another rule stopped it. `wire_transfer`, and tools in `financial_actions` (listed as `mcp:<tool>` or by plain
+  name), now ask a person above the threshold, with no amount, or with one that can't be read. A plan doesn't lift the
+  hold. These tools are also always sinks on MCP, whatever their name or sensitivity says, so untrusted data in one is
+  refused, or held under a balanced policy.
+  **Upgrading:** agents that pay through the proxy will start to see holds. Check that `financial_actions` lists your
+  payment tools, and `amount_args` the names of their amounts: a payment tool with no amount argument always asks.
+- **A standing approval no longer covers a payment above the threshold** (GHSA-g7p6-73hv-wv2c; same versions, and the
+  gateway). When a session had read steering or untrusted content, that rule held a payment before the threshold was
+  checked. A `session` or `window` approval given for a small payment then covered any later amount to the same payee,
+  as did the SDKs' opt-in `inherit_approvals="destination"`. A payment the threshold rule would hold is now marked
+  `call_only` whichever rule holds it, so only an approval of that exact call covers it.
+- **A deeply nested argument no longer stalls the Python engine** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4). The
+  cloud-metadata check quoted a list or object again at every level, so each level doubled the work: a call whose
+  argument was nested a few dozen levels deep could hang the agent. Each value is now quoted once. The TypeScript SDK
+  and the gateway were not affected.
+
 ## [0.36.1] - 2026-12-27
 
 ### Fixed

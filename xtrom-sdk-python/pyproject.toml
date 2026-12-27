@@ -1,13 +1,13 @@
 [project]
 name = "xtrom-sdk"
-version = "0.9.0"
+version = "0.9.1"
 description = "Xtrom SDK: AI detection and response (AIDR) for AI agents. Checks tool calls before they run (taint/IFC + policy)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Xtrom" }]
 keywords = ["ai-agents", "security", "prompt-injection", "taint-tracking", "mcp", "guardrails", "llm"]
-dependencies = ["xtrom-engine>=0.6.2"]  # 0.6.2: cloud metadata destinations found wherever a call names them
+dependencies = ["xtrom-engine>=0.6.4"]  # 0.6.4: a payment is held for the amounts nested inside it
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

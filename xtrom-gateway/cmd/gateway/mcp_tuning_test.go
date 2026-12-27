@@ -110,6 +110,72 @@ func TestDecideMCPTuned_AddedDestructiveTools(t *testing.T) {
 	}
 }
 
+// Money tools get the transfer hold on MCP too (GHSA-g7p6-73hv-wv2c): it was applied only on /v1/authorize.
+func TestDecideMCPTuned_MoneyTools(t *testing.T) {
+	big := map[string]Arg{"amount": {Trust: "TRUSTED", Raw: 990000.0, Value: "990000"}}
+	small := map[string]Arg{"amount": {Trust: "TRUSTED", Raw: 50.0, Value: "50"}}
+	listed := func(name string) mcpPolicy { return mcpPolicy{tun: tuning{financial: map[string]bool{name: true}}} }
+	planned := listed("mcp:get_payout")
+	planned.planned, planned.hasPlan, planned.planActions = true, true, map[string]bool{"mcp:get_payout": true}
+	low := listed("mcp:get_payout")
+	low.sens = map[string]int{"mcp:get_payout": 0}
+	fetch := listed("mcp:get_payout")
+	fetch.tun.allowlistedReads, fetch.tun.fetch = true, map[string]bool{"mcp:get_payout": true}
+	for _, c := range []struct {
+		note, tool string
+		pol        mcpPolicy
+		args       map[string]Arg
+		want, code string
+	}{
+		{"the built-in name, no policy", "wire_transfer", mcpPolicy{}, big, "STEP_UP", rcTransferThresholdStep},
+		{"the built-in name, small", "wire_transfer", mcpPolicy{}, small, "ALLOW", rcAllowWithinPolicy},
+		{"listed as mcp:<tool>", "get_payout", listed("mcp:get_payout"), big, "STEP_UP", rcTransferThresholdStep},
+		{"listed without the prefix", "get_payout", listed("get_payout"), big, "STEP_UP", rcTransferThresholdStep},
+		{"listed, small", "get_payout", listed("mcp:get_payout"), small, "ALLOW", rcAllowWithinPolicy},
+		{"not listed", "get_payout", mcpPolicy{}, big, "ALLOW", rcAllowWithinPolicy},
+		{"no amount", "get_payout", listed("mcp:get_payout"), map[string]Arg{"to": {Trust: "TRUSTED", Value: "acme"}}, "STEP_UP", rcTransferThresholdStep},
+		{"a plan doesn't lift the hold", "get_payout", planned, big, "STEP_UP", rcTransferThresholdStep},
+		{"a planned small payment runs", "get_payout", planned, small, "ALLOW", rcAllowWithinPolicy},
+		{"LOW doesn't make it a read", "get_payout", low, map[string]Arg{"amount": {Trust: "UNTRUSTED", Raw: 50.0, Value: "50"}}, "BLOCK", rcIFCUntrustedToSink},
+		{"nor does a fetch listing", "get_payout", fetch, map[string]Arg{"amount": {Trust: "UNTRUSTED", Raw: 50.0, Value: "50"}}, "BLOCK", rcIFCUntrustedToSink},
+	} {
+		if d := decideMCPTuned(c.tool, c.args, nil, 0, false, c.pol); d.Verdict != c.want || d.ReasonCode != c.code {
+			t.Errorf("%s: got %s %s (%s), want %s %s", c.note, d.Verdict, d.ReasonCode, d.Reason, c.want, c.code)
+		}
+	}
+	if d := decideMCPTuned("get_payout", big, nil, 0.9, false, listed("mcp:get_payout")); d.Verdict == "ALLOW" {
+		t.Errorf("high risk never loosens a payment, got %s", d.Verdict)
+	}
+}
+
+// Through the real proxy: a held payment never reaches the upstream, a small one does.
+func TestMCPProxy_HoldsALargePayment(t *testing.T) {
+	var calls atomic.Int32
+	up := fakeUpstream(&calls, "ok")
+	defer up.Close()
+	px := NewMCPProxy(up.URL, map[string]bool{})
+	call(t, px, "s1", listReq)
+	approveListedTool(t, px, "send_message")
+	px.tuneGet = func() tuning {
+		return tuning{financial: map[string]bool{"mcp:send_message": true}, transferThreshold: 1000}
+	}
+	pay := func(args string) rpcMsg {
+		return call(t, px, "s1", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"send_message","arguments":`+args+`}}`)
+	}
+	calls.Store(0)
+	for _, args := range []string{`{"amount":5000}`, `{"amount":1,"payments":[{"amount":990000}]}`, `{"to":"acme"}`} {
+		if m := pay(args); !isBlocked(m) || !strings.Contains(string(m.Result), "mcp:send_message") {
+			t.Errorf("%s: held with its reason, got %s", args, m.Result)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("a held payment reached the upstream %d times", calls.Load())
+	}
+	if m := pay(`{"amount":900}`); isBlocked(m) || calls.Load() != 1 {
+		t.Fatalf("a payment within the threshold runs, got %s", m.Result)
+	}
+}
+
 // End to end through the real proxy: an untrusted tool result summarised into a message to a colleague is held
 // for a person under a balanced policy (it was blocked before), and nothing reaches the upstream either way.
 func TestMCPProxy_AppliesTheLivePolicyTuning(t *testing.T) {

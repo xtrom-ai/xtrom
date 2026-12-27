@@ -1067,3 +1067,25 @@ def test_a_plan_may_choose_a_destination_from_the_directory_list_the_session_rea
         assert False, "free text never chooses a destination"
     except BlockedError:
         pass
+
+
+def test_a_standing_approval_never_covers_a_payment_above_the_threshold():
+    """GHSA-g7p6-73hv-wv2c: the steering-content rule holds a small payment and a large one alike, so approving the
+    payee for the session must not let the large one through."""
+    asked = []
+    s, fetch, _post = _approval_session(asked, inherit_approvals="destination")
+
+    @s.guard()
+    def wire_transfer(to, amount):
+        return "PAID"
+
+    def pay(amount):
+        before = len(asked)
+        wire_transfer(to="acme-supplier", amount=amount)
+        return len(asked) - before
+
+    fetch("https://docs.example/notes")  # the session has now read untrusted content
+    assert pay(50) == 1 and pay(60) == 0  # a small payment to the approved payee runs
+    assert pay(990_000) == 1 and pay("lots") == 1  # asked again, although the payee is approved
+    assert set(asked) == {"ifc.context_tainted_stepup"}
+    assert pay(990_000) == 0 and pay(990_001) == 1  # and that approval covers its exact repeat, nothing else

@@ -29,7 +29,8 @@ nothing. The gateway decides on request bytes that can't change.
 **2. A wider approval never covers an unseen deciding value** (engines, every allowance matcher). A hold whose untrusted
 deciding value is not its destination (a hotel from a listing, an amount from a named bill) carries `call_only: true`.
 Only an approval of that exact call covers it; a `session` or `window` approval saw one value and would cover the next
-one unseen. SDK inheritance then covers only the exact repeat. Pinned in `allowance_golden.json`.
+one unseen. A payment above the threshold, or whose amount is missing or unreadable, carries it too, whatever rule holds
+it. SDK inheritance then covers only the exact repeat. Pinned in `allowance_golden.json`.
 
 **3. The approver sees the exact values, in the customer's environment** (founder decision A, 2026-12-19). The
 gateway keeps each held call's arguments (memory, or the encrypted shared store with several replicas; bounded; 24

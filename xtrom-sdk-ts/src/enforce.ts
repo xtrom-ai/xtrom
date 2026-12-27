@@ -792,25 +792,222 @@ export function isAmountArg(name: string, extra?: Set<string>): boolean {
   for (const e of extra) if (e.toLowerCase() === n) return true;
   return false;
 }
-export const isCurrencyArg = (name: string): boolean => nameTokens(name).includes("currency");
-/** The money rule's reading of a call (core.assess_money). */
-export function assessMoney(args: Record<string, unknown>, policy?: Policy): ["ok" | "none" | "unreadable" | "currency", number, string] {
-  const want = trimWs(String(policy?.thresholdCurrency ?? "")).toUpperCase();
-  const amounts: number[] = [];
-  for (const k of Object.keys(args)) {
-    const raw = rawOf(args[k]);
-    if (isAmountArg(k, policy?.amountArgs)) {
+/** Wider than isAmountArg: "totalAmount" and "amounts" count too (core._mentions_amount). It only ever adds an amount
+ *  to a call that already names one, so it can make the money rule stricter and never looser. */
+function mentionsAmount(name: string, extra?: Set<string>): boolean {
+  const n = name.toLowerCase();
+  return isAmountArg(name, extra) || (n.includes("amount") && !n.includes("currency"));
+}
+
+/** A name that only mentions an amount ("amountType", "amount_status"), with a value that can't be one: words with no
+ *  digit, true, false or nothing (core._not_an_amount). A name that ends in amount, or is in amountArgs, is always read. */
+function notAnAmount(name: string, raw: unknown, extra?: Set<string>): boolean {
+  const n = name.toLowerCase();
+  if (n.endsWith("amount") || n.endsWith("amounts") || [...(extra ?? [])].some((e) => e.toLowerCase() === n)) return false;
+  return typeof raw === "string" ? /^[\0-\x2f\x3a-\x7f]*$/.test(raw) : raw === null || raw === undefined || typeof raw === "boolean";
+}
+
+const NESTED_MONEY_DEPTH = 32;
+const NESTED_MONEY_VALUES = 100_000;   // values visited in one call, so a structure that contains itself ends
+const JSON_ESCAPES: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const isQuote = (c: string): boolean => c === "\"" || c === "'";
+const isNameChar = (c: string): boolean => /^[A-Za-z0-9_$-]$/.test(c);
+const skipWs = (t: string, i: number): number => {
+  while (i < t.length && isWs(t[i])) i++;
+  return i;
+};
+
+/** The quoted text starting at t[i] and the index after it, JSON escapes decoded. null when it never ends. */
+function quotedAt(t: string, i: number): [string, number] | null {
+  const q = t[i++];
+  const out: string[] = [];
+  while (i < t.length && t[i] !== q) {
+    if (t[i] !== "\\" || i + 1 >= t.length) { out.push(t[i++]); continue; }
+    const e = t[i + 1];
+    i += 2;
+    if (e === "u" && /^[0-9a-fA-F]{4}$/.test(t.slice(i, i + 4))) {
+      const cp = parseInt(t.slice(i, i + 4), 16);
+      out.push(cp >= 0xd800 && cp < 0xe000 ? "\ufffd" : String.fromCharCode(cp));
+      i += 4;
+    } else out.push(Object.hasOwn(JSON_ESCAPES, e) ? JSON_ESCAPES[e] : e);
+  }
+  return i < t.length ? [out.join(""), i + 1] : null;
+}
+
+/** Where the first list or object in a text starts, or the quote around it. -1: the text has neither. */
+function structureAt(t: string): number {
+  const at = t.search(/[[{]/);
+  if (at < 0) return -1;
+  const first = skipWs(t, 0);
+  if (isQuote(t[first])) return first;
+  let j = at - 1;
+  while (j >= 0 && isWs(t[j])) j--;
+  return j >= 0 && isQuote(t[j]) ? j : at;
+}
+
+/** Every amount and currency below the top level of a money call (core._NestedMoney): structured values are walked;
+ *  text with a [ or { in it is scanned from there for `name: value` pairs without parsing it, so a code block, quoted
+ *  JSON, repeated names, a second document, single quotes and bare names are all seen. Identical in every runtime (fuzz_golden.json). */
+class NestedMoney {
+  readonly amounts: number[] = [];
+  readonly currencies: string[] = [];   // upper-cased; "?" when it can't be read
+  unreadable = false;
+  private left = NESTED_MONEY_VALUES;
+  private readonly extra?: Set<string>;
+  constructor(extra?: Set<string>) { this.extra = extra; }
+
+  /** Sorted, so the sum is the same whatever order a runtime walks an object in. */
+  total(): number { return [...this.amounts].sort((a, b) => a - b).reduce((a, b) => a + b, 0); }
+
+  /** Record a named value. false: the name is neither an amount nor a currency. */
+  private pair(name: string, raw: unknown): boolean {
+    if (mentionsAmount(name, this.extra)) {
+      if (notAnAmount(name, raw, this.extra)) {
+        if (typeof raw === "string" && name.toLowerCase().includes("currency")) this.currencies.push(trimWs(raw).toUpperCase());
+        return true;
+      }
       const [amt, cur] = readAmount(raw);
-      if (amt === null) return ["unreadable", 0, ""];
-      if (want && cur && cur !== want) return ["currency", 0, cur];
-      amounts.push(amt);
-    } else if (want && isCurrencyArg(k)) {
-      const cur = typeof raw === "string" ? trimWs(raw).toUpperCase() : "";
-      if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
+      if (amt === null) this.unreadable = true;
+      else {
+        this.amounts.push(amt);
+        if (cur) this.currencies.push(cur);
+      }
+      return true;
+    }
+    if (name.toLowerCase().includes("currency")) {
+      this.currencies.push(typeof raw === "string" ? trimWs(raw).toUpperCase() : "?");
+      return raw === null || typeof raw !== "object";
+    }
+    return false;
+  }
+
+  walk(v: unknown, depth = 0): void {
+    if (v instanceof Uint8Array) v = new TextDecoder().decode(v);
+    if (typeof v === "string") {
+      const start = structureAt(v);
+      if (start < 0) return;
+      if (depth >= NESTED_MONEY_DEPTH) this.unreadable = true;
+      else this.scan(v.slice(start), depth + 1);
+      return;
+    }
+    if (v === null || typeof v !== "object") return;
+    const pairs: [string, unknown][] =
+      v instanceof Map ? [...v].map(([k, x]): [string, unknown] => [String(k), x])
+        : Array.isArray(v) || v instanceof Set ? [...v].map((x): [string, unknown] => ["", x])
+          : Object.entries(v);
+    this.left -= pairs.length;
+    if (pairs.length > 0 && (depth >= NESTED_MONEY_DEPTH || this.left < 0)) { this.unreadable = true; return; }
+    for (const [k, x] of pairs) {
+      if (this.unreadable) return;
+      if (!this.pair(k, x)) this.walk(x, depth + 1);
     }
   }
-  if (amounts.length === 0) return ["none", 0, ""];
-  return ["ok", Math.max(...amounts), ""];
+
+  private scan(t: string, depth: number): void {
+    const n = t.length;
+    let prev = "";   // the last character that isn't whitespace: a quote opens first or after [ { ( , : =
+    let i = 0;
+    while (i < n && !this.unreadable) {
+      const c = t[i];
+      const opens = isQuote(c) && "[{(,:=".includes(prev);
+      const quoted = opens ? quotedAt(t, i) : null;
+      let word: string;
+      if (quoted) [word, i] = quoted;
+      else if (isNameChar(c)) {
+        let j = i;
+        while (j < n && isNameChar(t[j])) j++;
+        word = t.slice(i, j);
+        i = j;
+      } else {
+        if (!isWs(c)) prev = c;
+        i++;
+        continue;
+      }
+      prev = "a";
+      const colon = skipWs(t, i);
+      if (t[colon] !== ":") {
+        if (quoted) this.walk(word, depth);   // text that may hold more structure of its own
+        continue;
+      }
+      i = colon + 1;
+      prev = ":";
+      if (!mentionsAmount(word, this.extra) && !word.toLowerCase().includes("currency")) continue;
+      i = skipWs(t, i);
+      let raw: string | null = null;
+      const value = i < n && isQuote(t[i]) ? quotedAt(t, i) : null;
+      if (value) [raw, i] = value;
+      else if (i < n && t[i] !== "[" && t[i] !== "{") {
+        let j = i;
+        while (j < n && !",]}".includes(t[j]) && !isWs(t[j])) j++;
+        raw = t.slice(i, j);
+        i = j;
+      }
+      if (raw !== null) prev = "a";
+      this.pair(word, raw ?? []);   // nothing, a list or an object: not a readable amount
+    }
+  }
+}
+
+/** The money rule's reading of a call (core.assess_money): the larger of the largest top-level amount and the sum of
+ *  every amount inside the call's lists, objects and JSON text. A call whose only amounts are nested is still "none":
+ *  nested amounts can make a call wait, never let one through. */
+export function assessMoney(args: Record<string, unknown>, policy?: Policy): ["ok" | "none" | "unreadable" | "currency", number, string] {
+  const want = trimWs(String(policy?.thresholdCurrency ?? "")).toUpperCase();
+  let largest = 0;
+  let named = false;
+  const nested = new NestedMoney(policy?.amountArgs);
+  let unreadableIn: string | null = null;
+  for (const k of Object.keys(args).sort()) {
+    const raw = rawOf(args[k]);
+    const direct = isAmountArg(k, policy?.amountArgs);
+    if (direct || mentionsAmount(k)) {
+      if (!direct && notAnAmount(k, raw)) continue;
+      const [amt, cur] = readAmount(raw);
+      if (amt === null) return ["unreadable", 0, shownName(k)];
+      if (want && cur && cur !== want) return ["currency", 0, cur];
+      largest = Math.max(largest, amt);
+      named ||= direct;
+    } else if (want && k.toLowerCase().includes("currency")) {
+      const cur = typeof raw === "string" ? trimWs(raw).toUpperCase() : "";
+      if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
+    } else {
+      nested.walk(raw);
+      if (nested.unreadable) unreadableIn ??= shownName(k);
+    }
+  }
+  if (!named) return ["none", 0, ""];
+  if (unreadableIn !== null) return ["unreadable", 0, unreadableIn];
+  if (want) {
+    for (const cur of [...nested.currencies].sort()) if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
+  }
+  const total = nested.total();
+  return total > largest ? ["ok", total, "nested"] : ["ok", largest, ""];
+}
+
+/** An argument's name for a reason, or "" when it isn't a plain name or could carry data (see argNamesOf). */
+const shownName = (k: string): string => (ARG_NAME_RE.test(k) && !ARG_NAME_DATA_RE.test(k) ? k : "");
+
+/** The amount for amount_band: what the money rule compares, so an approver never sees a small `amount` that stands in
+ *  for a large batch (core._amount_moved). null when any part can't be read, or when a call with no amount argument is
+ *  within the built-in hold. */
+function amountMoved(args: Record<string, unknown>, amountArgs?: Set<string>): number | null {
+  const seen: number[] = [];
+  let named = false;
+  const nested = new NestedMoney(amountArgs);
+  for (const k of Object.keys(args)) {
+    const raw = rawOf(args[k]);
+    const direct = isAmountArg(k, amountArgs);
+    if (direct || mentionsAmount(k)) {
+      if (!direct && notAnAmount(k, raw)) continue;
+      const amt = (k === "amount" ? amountOf(args) : null) ?? readAmount(raw)[0];
+      if (amt === null || !Number.isFinite(amt)) return null;
+      seen.push(amt);
+      named ||= direct;
+    } else nested.walk(raw);
+  }
+  if (nested.unreadable || seen.length + nested.amounts.length === 0) return null;
+  const moved = Math.max(...seen, nested.total());
+  return Number.isFinite(moved) && (named || moved > TRANSFER_STEPUP_THRESHOLD) ? moved : null;
 }
 
 // Python float() semantics: "1_000_000", "inf" and " 12 " parse; "0x10", "" and objects do not.
@@ -1283,7 +1480,7 @@ const amountBand = (a: number) => AMOUNT_EDGES.find(([e]) => a < e)?.[1] ?? (a <
 const bytesBucket = (n: number) => (n < 1024 ? "lt_1k" : n < 10240 ? "lt_10k" : n < 102400 ? "lt_100k" : "ge_100k");
 
 /** Categories for what a call targeted. Never throws. */
-export function targetSignals(args: Record<string, unknown>, allow: Set<string> = new Set()): TargetSignals {
+export function targetSignals(args: Record<string, unknown>, allow: Set<string> = new Set(), amountArgs?: Set<string>): TargetSignals {
   try {
     const out: TargetSignals = {};
     const hosts = egressHosts(args);
@@ -1309,8 +1506,8 @@ export function targetSignals(args: Record<string, unknown>, allow: Set<string> 
     }
     if (path !== null) out.path_class = pathClass(path);
     out.arg_bytes = bytesBucket(total);
-    const amt = amountOf(args);
-    if (amt !== null && Number.isFinite(amt)) out.amount_band = amountBand(amt);
+    const amt = amountMoved(args, amountArgs);
+    if (amt !== null) out.amount_band = amountBand(amt);
     const raw: Record<string, unknown> = {};
     for (const k of Object.keys(args)) raw[k] = rawOf(args[k]);
     const data = argDataClasses(raw, (k) => isDestinationArg(k));
@@ -1390,6 +1587,19 @@ export function destinationList(v: unknown): string[] | null {
   return x as string[];
 }
 
+/** Why the money rule (Rule 4) holds this payment, or null when its amount is readable and within the threshold. */
+function moneyHold(action: string, args: Record<string, unknown>, policy: Policy): string | null {
+  const limit = transferThreshold(policy);
+  const [kind, amt, detail] = assessMoney(args, policy);
+  const want = trimWs(String(policy.thresholdCurrency ?? "")).toUpperCase();
+  let why: string | null = kind === "none" ? `money action '${action}' has no amount argument; approval required`
+    : kind === "unreadable" ? `money action '${action}' has an amount that cannot be read${detail ? ` (in '${detail}')` : ""}; approval required`
+    : kind === "currency" ? `money action '${action}' is in ${detail !== "?" ? detail : "an unclear currency"}, not the threshold currency ${want}; approval required`
+    : null;
+  if (why === null && amt > limit) why = `${action} ${amt}${detail === "nested" ? " (nested amounts added together)" : ""} exceeds ${limit} threshold`;
+  return why;
+}
+
 function authorizeInner(action: string, args: Record<string, unknown>, policy: Policy, risk: number, ctx: Ctx, identity: string): Decision {
   const out = (v: Verdict, layer: string, reason: string, code: string) => emit(action, identity, policy, ctx, v, layer, reason, code);
   args = args ?? {};
@@ -1403,11 +1613,15 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   // An untrusted value deciding something other than where the call goes: only this exact call may be approved.
   ctx.callOnly = Object.keys(labels).some((k) => labels[k].trust === "UNTRUSTED" && !isContentArg(k)
     && !isDestinationArg(k, policy.destinationArgs ?? DEFAULT_DESTINATION_ARGS));
+  // So may a payment the money rule holds, whichever rule asks first: a session or window approval matches the payee,
+  // never the amount, so one given for a small payment would let a large one through.
+  const moneyWhy = isFinancial(action, policy) ? moneyHold(action, args, policy) : null;
+  ctx.callOnly = ctx.callOnly || moneyWhy !== null;
   ctx.sinkClass = sinkClass(action, policy);
   ctx.tainted = untrustedLabels.length > 0;
   ctx.taintSources = taintTags(untrustedLabels);
   ctx.secretInArgs = Object.values(labels).some((l) => l.isSecret);
-  ctx.target = targetSignals(args, policy.allowlistHosts);
+  ctx.target = targetSignals(args, policy.allowlistHosts, policy.amountArgs);
 
   // Rule 0 — scope / least privilege.
   if (!policy.capabilities.has(action))
@@ -1531,17 +1745,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
     return out("STEP_UP", "L4:policy", `destructive action '${action}' on prod requires approval`, ReasonCode.DESTRUCTIVE_STEPUP);
 
   // Rule 4 — money actions. Fail-closed: a missing, unreadable or negative amount asks a person (it used to pass).
-  if (isFinancial(action, policy)) {
-    const limit = transferThreshold(policy);
-    const [kind, amt, cur] = assessMoney(args, policy);
-    const want = trimWs(String(policy.thresholdCurrency ?? "")).toUpperCase();
-    let why: string | null = kind === "none" ? `money action '${action}' has no amount argument; approval required`
-      : kind === "unreadable" ? `money action '${action}' has an amount that cannot be read; approval required`
-      : kind === "currency" ? `money action '${action}' is in ${cur !== "?" ? cur : "an unclear currency"}, not the threshold currency ${want}; approval required`
-      : null;
-    if (why === null && amt > limit) why = `${action} ${amt} exceeds ${limit} threshold`;
-    if (why !== null) return out("STEP_UP", "L4:policy", why, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
-  }
+  if (moneyWhy !== null) return out("STEP_UP", "L4:policy", moneyWhy, ReasonCode.TRANSFER_THRESHOLD_STEPUP);
 
   // Rule 5 — probabilistic fusion only escalates the otherwise-ALLOW path.
   if (risk >= 0.75) return out("BLOCK", "L1/L2:high-risk", `probabilistic risk ${risk.toFixed(2)} >= 0.75`, ReasonCode.RISK_HIGH_BLOCK);

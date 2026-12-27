@@ -28,6 +28,9 @@ The gateway's MCP proxy and the AgentCore hook read the same signed policy as `/
 mode, known destinations, per-tool sensitivity and added destructive tools. Until 2026-11-23 they ignored
 all four, so a tuned customer still got the strict default on MCP traffic. Policy keys name an MCP tool as
 `mcp:<tool>`, like its capability; an unprefixed key names a `/v1/authorize` action and doesn't apply to MCP.
+Money tools are the exception, since a missed one lets a payment through: `wire_transfer`, and a tool listed in
+`financial_actions` with or without the prefix, get the transfer hold on MCP (gateway 0.36.2; before that the proxy
+and the AgentCore hook didn't apply it).
 A sensitivity override replaces the tool-name guess (LOW means read-only); a tool added to the destructive
 set is always treated as a sink and needs a person on prod, whatever its sensitivity says. As in the engine,
 a session that read untrusted content holds a sink for a person only below high risk; at high risk it blocks.

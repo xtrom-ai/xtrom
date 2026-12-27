@@ -1,5 +1,7 @@
 """Unit tests for the deterministic enforcement guarantee."""
 
+import time
+
 from xtrom import Engine, Policy, Verdict, looks_like_secret
 from xtrom.core import SINK_ACTIONS, Label, PlanStep, ReasonCode, Sensitivity, Trust, Value
 
@@ -1078,6 +1080,19 @@ def test_git_push_is_classed_egress_for_reporting_without_changing_decisions():
     assert sink_class("git_push") == "egress"
     assert "git_push" not in EGRESS_ACTIONS and "git_push" not in SINK_ACTIONS
     assert sink_class("write_file") == "write" and sink_class("git_commit") == "write"
+
+
+def test_a_deeply_nested_argument_is_read_quickly_and_its_metadata_address_found():
+    # GHSA-g7p6-73hv-wv2c: the text was quoted again at every level, so each level doubled the work (22 levels: 0.4 s).
+    e = Engine(Policy(capabilities={"read_file"}), "t")
+    for depth in (1, 3, 25, 200):
+        for leaf, want in (('it\'s "x"', Verdict.ALLOW), ("http://169.254.169.254/", Verdict.BLOCK)):
+            v: object = leaf
+            for i in range(depth):
+                v = [v] if i % 2 else {"k": v}
+            t = time.perf_counter()
+            assert e.authorize("read_file", {"path": e.trusted(v, "user")}).verdict is want, (depth, leaf)
+            assert time.perf_counter() - t < 1, depth
 
 
 def test_cloud_metadata_destinations_wherever_the_call_names_them():

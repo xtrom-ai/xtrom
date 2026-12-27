@@ -22,6 +22,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"math"
 	"os"
 	"regexp"
 	"sort"
@@ -394,9 +395,156 @@ var (
 )
 
 var (
-	currencyName = regexp.MustCompile(`(?i)(^|[_-])currency([_-]|$)`)
-	signNames    = map[string]string{"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?"}
+	signNames = map[string]string{"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u20b9": "INR", "\u00a5": "?"}
 )
+
+// Amounts nested in JSON text — an INDEPENDENT (regex) replica of core._NestedMoney, compared with Python by the fuzz
+// gate. Every token is matched at the current position.
+var (
+	jsonDouble = regexp.MustCompile(`^"((?:[^"\\]|\\[\s\S])*)"`)
+	jsonSingle = regexp.MustCompile(`^'((?:[^'\\]|\\[\s\S])*)'`)
+	jsonEscape = regexp.MustCompile(`\\(?:u([0-9a-fA-F]{4})|([\s\S]))`)
+	bareName   = regexp.MustCompile(`^[A-Za-z0-9_$-]+`)
+	bareValue  = regexp.MustCompile(`^[^,\]} \t\r\n]*`)
+	colonNext  = regexp.MustCompile(`^[ \t\r\n]*:[ \t\r\n]*`)
+)
+
+func wideAmount(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "amount") && !strings.Contains(n, "currency")
+}
+
+var (
+	namesAnAmount = regexp.MustCompile(`(?i)amounts?$`)
+	noDigits      = regexp.MustCompile(`^[\x00-\x2f\x3a-\x7f]*$`)
+	quotedFirst   = regexp.MustCompile(`^[ \t\r\n]*["']`)
+	structure     = regexp.MustCompile(`["'][ \t\r\n]*[\[{]|[\[{]`)
+)
+
+// wordsOnly: a name that only mentions an amount, with text that has no digit in it.
+func wordsOnly(name, v string, extra map[string]bool) bool {
+	return !namesAnAmount.MatchString(name) && !extra[strings.ToLower(name)] && noDigits.MatchString(v)
+}
+
+type nested struct {
+	extra      map[string]bool
+	amounts    []float64
+	currencies []string
+	bad        bool
+}
+
+func (d *nested) sum() float64 {
+	sort.Float64s(d.amounts)
+	t := 0.0
+	for _, a := range d.amounts {
+		t += a
+	}
+	return t
+}
+
+func (d *nested) currencyOtherThan(want string) bool {
+	for _, c := range d.currencies {
+		if want != "" && c != want {
+			return true
+		}
+	}
+	return false
+}
+
+// quotedToken matches a quoted string at the start of s: its decoded text and its length (0: none).
+func quotedToken(s string) (string, int) {
+	m := jsonDouble.FindStringSubmatch(s)
+	if m == nil {
+		m = jsonSingle.FindStringSubmatch(s)
+	}
+	if m == nil {
+		return "", 0
+	}
+	return jsonEscape.ReplaceAllStringFunc(m[1], func(e string) string {
+		if p := jsonEscape.FindStringSubmatch(e); p[1] != "" {
+			cp, _ := strconv.ParseInt(p[1], 16, 32)
+			return string(rune(cp))
+		}
+		if i := strings.IndexByte("bfnrt", e[1]); i >= 0 {
+			return "\b\f\n\r\t"[i : i+1]
+		}
+		return e[1:]
+	}), len(m[0])
+}
+
+func (d *nested) text(v string, depth int) {
+	at := structure.FindStringIndex(v)
+	if at == nil {
+		return
+	}
+	s := v[at[0]:]
+	if quotedFirst.MatchString(v) {
+		s = strings.TrimLeft(v, " \t\r\n")
+	}
+	if depth >= 32 {
+		d.bad = true
+		return
+	}
+	prev := byte(0)
+	for s != "" && !d.bad {
+		word, size, quoted := "", 0, false
+		if prev == 0 || strings.IndexByte("[{(,:=", prev) >= 0 {
+			word, size = quotedToken(s)
+			quoted = size > 0
+		}
+		if !quoted {
+			word = bareName.FindString(s)
+			size = len(word)
+		}
+		if size == 0 {
+			if strings.IndexByte(" \t\r\n", s[0]) < 0 {
+				prev = s[0]
+			}
+			s = s[1:]
+			continue
+		}
+		s, prev = s[size:], 'a'
+		gap := colonNext.FindString(s)
+		if gap == "" {
+			if quoted {
+				d.text(word, depth+1)
+			}
+			continue
+		}
+		s, prev = s[len(gap):], ':'
+		isAmount := amountName.MatchString(word) || d.extra[strings.ToLower(word)] || wideAmount(word)
+		if !isAmount && !strings.Contains(strings.ToLower(word), "currency") {
+			continue
+		}
+		val, ok := "", false
+		if q, n := quotedToken(s); n > 0 {
+			val, ok, s, prev = q, true, s[n:], 'a'
+		} else if s != "" && s[0] != '[' && s[0] != '{' {
+			val, ok = bareValue.FindString(s), true
+			s, prev = s[len(val):], 'a'
+		}
+		switch {
+		case isAmount && ok && wordsOnly(word, val, d.extra):
+			if strings.Contains(strings.ToLower(word), "currency") {
+				d.currencies = append(d.currencies, strings.ToUpper(strings.Trim(val, " \t\r\n")))
+			}
+		case isAmount:
+			f, cur, read := readAmount(val)
+			if !ok || !read {
+				d.bad = true
+				return
+			}
+			d.amounts = append(d.amounts, f)
+			if cur != "" {
+				d.currencies = append(d.currencies, cur)
+			}
+		case ok:
+			d.currencies = append(d.currencies, strings.ToUpper(strings.Trim(val, " \t\r\n")))
+		default:
+			d.currencies = append(d.currencies, "?")
+		}
+	}
+}
 
 // readAmount returns the amount and its currency (code, else the sign's, else "").
 func readAmount(raw string) (float64, string, bool) {
@@ -658,15 +806,26 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 	}
 	if action == "wire_transfer" || tun.financial[action] {
 		seen, worst := false, -1.0
+		deep := nested{extra: tun.amountArgs}
 		for k, a := range args {
 			want := strings.ToUpper(strings.Trim(tun.currency, " \t\r\n"))
 			if !amountName.MatchString(k) && !tun.amountArgs[strings.ToLower(k)] {
-				if want != "" && currencyName.MatchString(k) && strings.ToUpper(strings.Trim(a.Value, " \t\r\n")) != want {
+				if want != "" && !wideAmount(k) && strings.Contains(strings.ToLower(k), "currency") && strings.ToUpper(strings.Trim(a.Value, " \t\r\n")) != want {
 					return "STEP_UP" // L4:policy currency argument differs from the threshold currency
 				}
-				continue
+				if want != "" && strings.Contains(strings.ToLower(k), "currency") {
+					continue
+				}
+				if !wideAmount(k) {
+					deep.text(a.Value, 0)
+					continue
+				}
+				if wordsOnly(k, a.Value, nil) {
+					continue
+				}
+			} else {
+				seen = true
 			}
-			seen = true
 			f, cur, ok := readAmount(a.Value)
 			if !ok {
 				return "STEP_UP" // L4:policy unreadable amount (fail-closed)
@@ -678,6 +837,10 @@ func decide(action string, args map[string]arg, risk float64, tun caseTuning) st
 				worst = f
 			}
 		}
+		if deep.bad || deep.currencyOtherThan(strings.ToUpper(strings.Trim(tun.currency, " \t\r\n"))) {
+			return "STEP_UP" // L4:policy a nested amount that can't be read, or in another currency
+		}
+		worst = math.Max(worst, deep.sum())
 		if !seen || worst > tun.transferThreshold() {
 			return "STEP_UP" // L4:policy no amount (fail-closed) / transfer threshold
 		}

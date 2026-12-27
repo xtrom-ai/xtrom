@@ -497,9 +497,9 @@ func (pol mcpPolicy) readOnly(tool string) bool {
 }
 
 // sensitive: the policy's own sensitivity for the tool when it sets one (LOW = read-only), else the name
-// heuristic. A tool the policy adds to the destructive set is always sensitive (tighten-only).
+// heuristic. A money tool, or one the policy adds to the destructive set, is always sensitive (tighten-only).
 func (pol mcpPolicy) sensitive(tool string) bool {
-	if pol.tun.destructive["mcp:"+tool] {
+	if pol.tun.destructive["mcp:"+tool] || pol.tun.isMoneyTool(tool) {
 		return true
 	}
 	if s, ok := pol.sens["mcp:"+tool]; ok {
@@ -545,8 +545,14 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 			allAllowed = false
 		}
 	}
-	tg := computeTarget(args, allow)
-	callOnly := callOnlyArgs(args)
+	tg := computeTarget(args, allow, pol.tun.amountArgs)
+	// A payment the money rule holds can only be approved as this exact call, whichever rule asks first: a session or
+	// window approval matches the payee, never the amount, so one given for a small payment would let a large one through.
+	money, moneyWhy := pol.tun.isMoneyTool(tool), ""
+	if money {
+		moneyWhy = moneyHold("mcp:"+tool, args, pol.tun)
+	}
+	callOnly := callOnlyArgs(args) || moneyWhy != ""
 	d := func(v, l, reason, code string) Decision {
 		return Decision{Verdict: v, Layer: l, Reason: reason, ReasonCode: code, Action: tool, Dest: dest,
 			CallOnly:  v == "STEP_UP" && callOnly,
@@ -562,7 +568,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	sensitive := pol.sensitive(tool)
 	// A read of a site the organisation trusts (policy allowlisted_reads, the tool listed as mcp:<tool> in its
 	// fetch tools): untrusted data can only choose which allowlisted page. Every destination must be allowlisted.
-	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed
+	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed && !money
 	contentStepup := false
 	isDestructive := pol.tun.destructive["mcp:"+tool]
 	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
@@ -639,6 +645,10 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// A tool the policy adds to the destructive set needs a person on prod (tighten-only, as on /v1/authorize).
 	if isDestructive && pol.env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
+	}
+	// A money tool: the transfer hold, as on /v1/authorize. A plan doesn't lift it (a planned amount is still an amount).
+	if moneyWhy != "" {
+		return d("STEP_UP", "L4:policy", moneyWhy, rcTransferThresholdStep)
 	}
 	if risk >= 0.75 {
 		return d("BLOCK", "L1/L2:high-risk", "probabilistic risk >= 0.75", rcRiskHighBlock)

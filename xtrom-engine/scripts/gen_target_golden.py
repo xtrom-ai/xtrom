@@ -157,6 +157,41 @@ VECTORS: list[dict] = [
     {"note": "amount above the built-in hold", "args": {"amount": "10000.01"}, "want": {"amount_band": "gt_10k"}},
     {"note": "amount with spaces", "args": {"amount": " 750 "}, "want": {"amount_band": "lt_1k"}},
     {"note": "negative amount", "args": {"amount": "-5"}, "want": {"amount_band": "lt_100"}},
+    {
+        "note": "the band covers nested amounts",
+        "args": {"amount": 1, "lines": [{"amount": 700}, {"amount": 700}]},
+        "want": {"amount_band": "lt_2500"},
+    },
+    {
+        "note": "a large nested amount beside a small one",
+        "args": {"amount": "1", "lines": '[{"amount": 990000}]'},
+        "want": {"amount_band": "gt_10k"},
+    },
+    {
+        "note": "a large totalAmount beside a small amount",
+        "args": {"amount": 1, "totalAmount": 990000},
+        "want": {"amount_band": "gt_10k"},
+    },
+    {
+        "note": "an amount named with another word",
+        "args": {"payment_amount": "$20,000"},
+        "want": {"amount_band": "gt_10k"},
+    },
+    {
+        "note": "a nested amount that can't be read has no band",
+        "args": {"amount": 5, "lines": [{"amount": "lots"}]},
+        "want": {"amount_band": None},
+    },
+    {
+        "note": "only nested amounts, above the built-in hold",
+        "args": {"lines": [{"amount": 6000}, {"amount": 6000}]},
+        "want": {"amount_band": "gt_10k"},
+    },
+    {
+        "note": "only nested amounts, within it: held as no amount, so no band",
+        "args": {"lines": [{"amount": 6}]},
+        "want": {"amount_band": None},
+    },
     {"note": "unparseable amount has no band", "args": {"amount": "lots"}, "want": {}},
     {"note": "infinite amount has no band", "args": {"amount": "inf"}, "want": {}},
     # arg_data: personal data carried IN the arguments, as classes (the result `pii` rules), destinations skipped
