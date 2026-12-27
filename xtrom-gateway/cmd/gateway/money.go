@@ -199,7 +199,7 @@ func quotedAt(t string, i int) (string, int, bool) {
 		e := t[i+1]
 		i += 2
 		if e == 'u' && i+4 <= len(t) {
-			if cp, err := strconv.ParseUint(t[i:i+4], 16, 32); err == nil {
+			if cp, err := strconv.ParseUint(t[i:i+4], 16, 16); err == nil {
 				out.WriteRune(rune(cp)) // a surrogate half is written as U+FFFD
 				i += 4
 				continue
