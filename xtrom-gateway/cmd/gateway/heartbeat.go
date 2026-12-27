@@ -162,6 +162,7 @@ type dataPlaneLoop struct {
 	every     time.Duration
 	instance  string
 	mode      func() string
+	stopped   func() bool // every agent is stopped: how the console sees the stop arrive
 	policyVer func() string
 	// policyState reports last-known-good operation: state ("" | "offline" | "expired") and until when.
 	policyState func() (string, time.Time)
@@ -199,6 +200,9 @@ func (l *dataPlaneLoop) beatWithStatus(status string) {
 		if l.forced != nil {
 			ev["forced_egress"] = l.forced.status(mode == "enforce")
 		}
+	}
+	if l.stopped != nil && l.stopped() {
+		ev["agents_stopped"] = true
 	}
 	if l.inboundAuth != "" {
 		ev["inbound_auth"] = l.inboundAuth

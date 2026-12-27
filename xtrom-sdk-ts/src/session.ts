@@ -279,7 +279,7 @@ export interface SessionOpts {
 
 // Never loosened by monitor (docs/design/WORKSPACE-MODE.md): containment, and cloud metadata / link-local
 // destinations, an attack control.
-const HELD_CODES = new Set(["agent.quarantined", "agent.held", "egress.cloud_metadata"]);
+const HELD_CODES = new Set(["workspace.stopped", "agent.quarantined", "agent.held", "egress.cloud_metadata"]);
 
 export class Session {
   readonly decisions: Decision[] = [];
@@ -413,6 +413,10 @@ export class Session {
   private applyHold(d: Decision): Decision {
     const [wm] = this.reporter?.workspaceMode?.() ?? [null, null];
     const how = heldAs(wm, this.identity, this.clock());
+    if (how === "stopped") {
+      return { ...d, verdict: "BLOCK", layer: "L0:stopped", reason: "every agent in this workspace is stopped",
+        reasonCode: "workspace.stopped" };
+    }
     if (how === "block") {
       return { ...d, verdict: "BLOCK", layer: "L0:quarantine", reason: "the agent is quarantined",
         reasonCode: "agent.quarantined" };
@@ -518,7 +522,14 @@ export class Session {
             reasonCode: "approval.changed" };
           this.decisions[this.decisions.length - 1] = d;
           approved = null;
-        } else if (approved) this.inherit(d, key);
+        } else if (approved) {
+          const now = this.applyHold(d);
+          if (now.verdict === "BLOCK") {   // quarantined, or every agent stopped, while the call waited for its answer
+            d = now;
+            this.decisions[this.decisions.length - 1] = d;
+            approved = null;
+          } else this.inherit(d, key);
+        }
       }
       const priorFlags = [...this.contextFlags];
       // A quarantine or SOC hold is enforced in monitor mode too.

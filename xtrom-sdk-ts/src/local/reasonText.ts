@@ -8,6 +8,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   "ifc.free_text_value": "A value from untrusted text would decide this action — blocked",
   "ifc.unrequested_action": "Untrusted content tried to add an action you didn't ask for — blocked",
   "approval.changed": "The call changed after it was approved — blocked",
+  "workspace.stopped": "Your security team has stopped every agent in this workspace",
   "agent.held": "Your security team is reviewing this agent — needs approval",
   "agent.quarantined": "This agent is quarantined — blocked",
   "egress.host_not_allowlisted": "Destination isn't on the allowlist — blocked",

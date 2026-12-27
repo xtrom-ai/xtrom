@@ -221,13 +221,41 @@ export function writeWorkspaceMode(p: LocalPaths, wm: WorkspaceMode, now = Date.
   const expires = wm.expires_at === null || (typeof wm.expires_at === "string" && /^[0-9TZ:.+-]{1,40}$/.test(wm.expires_at))
     ? wm.expires_at : undefined;
   if (expires === undefined) return;
+  // A stop (design/STOP-ALL-AGENTS.md) is kept when `wm` says nothing about it: an answer that didn't verify.
+  const stop = wm.held ? wm.stopped === true : stopped(p);
   try {
     const file = join(p.base, WORKSPACE_FILE), tmp = `${file}.${process.pid}.new`;
     // received_at in epoch SECONDS: the Python hook shares this file (~/.xtrom/local) and reads seconds.
-    writeFileSync(tmp, JSON.stringify({ mode: wm.mode, expires_at: expires, received_at: now / 1000 }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ mode: wm.mode, expires_at: expires, received_at: now / 1000,
+      ...(stop ? { stopped: true } : {}) }), { mode: 0o600 });
     renameSync(tmp, file);
     chmodQuiet(file, 0o600);
   } catch { /* the hook keeps what it had */ }
+}
+
+/** Whether the workspace stopped every agent, as last heard. It never goes stale: only a later answer releases it. */
+export function stopped(p: LocalPaths): boolean {
+  try { return JSON.parse(readFileSync(join(p.base, WORKSPACE_FILE), "utf8"))?.stopped === true; } catch { return false; }
+}
+
+/** Drop a stop when the install disconnects from its workspace: nothing could release it afterwards. */
+export function forgetStop(p: LocalPaths): void {
+  const file = join(p.base, WORKSPACE_FILE);
+  try {
+    const { stopped: was, ...rest } = JSON.parse(readFileSync(file, "utf8"));
+    if (was === undefined) return;
+    const tmp = `${file}.${process.pid}.new`;
+    writeFileSync(tmp, JSON.stringify(rest), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch { /* never heard from a workspace */ }
+}
+
+/** Every tool call is refused while the workspace has stopped every agent (docs/design/STOP-ALL-AGENTS.md). */
+function stopCheck(toolName: string, toolInput: Json, origins: string[], p: LocalPaths): LocalDecision | null {
+  if (!stopped(p)) return null;
+  return localDecision("BLOCK", classifyTool(toolName, toolInput)[0], "L0:stopped", "Your security team has stopped "
+    + "every agent in this workspace. Nothing is wrong with this call: wait until they release it, then try again.",
+    "workspace.stopped", origins);
 }
 
 function workspaceDecision(p: LocalPaths, now: number): [Mode, ModeSource] | null {
@@ -235,6 +263,7 @@ function workspaceDecision(p: LocalPaths, now: number): [Mode, ModeSource] | nul
   try { raw = JSON.parse(readFileSync(join(p.base, WORKSPACE_FILE), "utf8")); } catch { return null; }
   const wm = raw && typeof raw === "object" ? parseWorkspaceMode({ workspace_mode: raw }) : null;
   if (!wm) return null;
+  wm.stopped = raw.stopped === true;
   const at = typeof raw.received_at === "number" ? raw.received_at * 1000 : null;   // seconds on disk
   const [mode, source] = resolveWorkspaceMode("enforce", wm, at, now);
   return [mode, source === "local" ? "workspace" : source];
@@ -725,7 +754,8 @@ export async function evaluate(payload: Json, p: LocalPaths = paths(), client = 
   if (event !== PRE) return [null, ""];
   let d: LocalDecision;
   try {
-    const local = tamperCheck(toolName, inputOf(payload), origins)
+    const local = stopCheck(toolName, inputOf(payload), origins, p)
+      ?? tamperCheck(toolName, inputOf(payload), origins)
       ?? catastrophicCheck(toolName, inputOf(payload), origins, canAsk);
     if (local?.verdict === "BLOCK") d = local;
     else {

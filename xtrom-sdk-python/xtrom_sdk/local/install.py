@@ -12,6 +12,7 @@ from typing import Any
 from ..reporter import require_secure_url
 from . import agents as _agents
 from .hook import paths
+from .state import forget_stop
 
 MARKER = _agents.MARKER_PY
 
@@ -177,6 +178,8 @@ def set_reporting(control_plane_url: str | None, token: str | None, *, home: Pat
         cfg_paths.config.chmod(0o600)
     except OSError:
         pass
+    if not control_plane_url:
+        forget_stop(cfg_paths.base)
     return bool(control_plane_url)
 
 

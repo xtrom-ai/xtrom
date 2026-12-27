@@ -25,7 +25,7 @@ import time
 
 from ..reporter import _OK, _PAUSE, _REJECT, BACKOFF_MAX_S, BACKOFF_MIN_S, INGEST_PATH, post_events, require_secure_url
 from . import spool as _spool
-from .state import paths, resolve_mode, write_workspace_mode
+from .state import paths, resolve_mode, stopped, write_workspace_mode
 
 BATCH = 50  # events per POST (the edge caps a request; stay well under it)
 POLL_S = 1.0  # how often to re-scan the spool when it's empty
@@ -96,6 +96,10 @@ def _release_lock(p) -> None:
 def _mode(p) -> str:
     """Report the SAME mode the hook enforces in, so the console's health view isn't misleading."""
     return resolve_mode(p.config)[0]
+
+
+def _stop_seen(p) -> dict:
+    return {"agents_stopped": True} if stopped(p.config) else {}  # how the console sees a stop arrive
 
 
 def _heartbeat(
@@ -374,7 +378,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                             now(),
                             mode,
                             mode_source=mode_source,
-                            accounting=_spool.ledger(p),
+                            accounting={**_spool.ledger(p), **_stop_seen(p)},
                             failed_path=str(p.base / UPDATE_FAILED_FILE),
                         )
                     ],
@@ -400,7 +404,7 @@ def run(p=None, now=time.time, sleep=time.sleep, monotonic=time.monotonic, inven
                             mode,
                             status="stopped",
                             mode_source=mode_source,
-                            accounting=_spool.ledger(p),
+                            accounting={**_spool.ledger(p), **_stop_seen(p)},
                             failed_path=str(p.base / UPDATE_FAILED_FILE),
                         )
                     ],

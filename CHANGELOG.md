@@ -6,6 +6,23 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Stop all agents** (gateway, `xtrom-sdk` 0.10.0, `@xtrom-ai/sdk` 0.12.0; `docs/design/STOP-ALL-AGENTS.md`). A
+  signed, workspace-wide stop refuses every call by every agent: `/v1/authorize`, the MCP proxy, the AgentCore hook, the
+  LLM guards, the egress proxy, the credential broker, both SDKs and the coding-agent hooks. It outranks the kill
+  switch, monitor mode and approvals, never goes stale, and is released only by a newer accepted answer. The reason
+  code is `workspace.stopped`, and heartbeats carry `agents_stopped`.
+
+### Fixed
+
+- **An approval no longer outruns a quarantine** (`xtrom-sdk` 0.10.0, `@xtrom-ai/sdk` 0.12.0). An agent quarantined
+  while one of its calls waited for `on_step_up` still ran that call once the person approved it. The SDKs now check
+  again after the approval.
+- **A long list of quarantined agents no longer hides itself from the SDKs** (`xtrom-sdk` 0.10.0, `@xtrom-ai/sdk`
+  0.12.0). The SDKs read only the first 16 KB of the control plane's answer, so with roughly a hundred or more held
+  agents they couldn't parse it and kept their previous state. They now read up to 1 MB.
+
 ### Security
 
 - **An approval for clean data no longer covers a steered conversation in the LLM guards** (gateway). Through LiteLLM

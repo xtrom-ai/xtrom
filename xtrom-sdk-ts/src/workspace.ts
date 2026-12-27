@@ -9,7 +9,20 @@
 export type HeldAgent = { mode: "block" | "hold"; until: number | null };
 /** `held` is present only in an answer the SDK accepted (verified, or unsigned without a key): an unverifiable
  *  answer leaves the agents held before held. */
-export type WorkspaceMode = { mode: "enforce" | "monitor"; expires_at: string | null; held?: Record<string, HeldAgent> };
+export type WorkspaceMode = { mode: "enforce" | "monitor"; expires_at: string | null; held?: Record<string, HeldAgent>;
+  /** true while every agent is stopped (design/STOP-ALL-AGENTS.md), absent otherwise; an answer without `held` wasn't
+   *  accepted and says nothing about it (see carryHolds). */
+  stopped?: boolean };
+
+/** `wm` with the holds and the stop of `prev` where `wm` says nothing about them: an answer that didn't verify never
+ *  releases an agent. */
+export function carryHolds(wm: WorkspaceMode, prev: WorkspaceMode | null | undefined): WorkspaceMode {
+  if (wm.held || !prev) return wm;
+  const out = { ...wm };
+  if (prev.held) out.held = prev.held;
+  if (prev.stopped) out.stopped = true;
+  return out;
+}
 
 function parseHeld(raw: unknown): Record<string, HeldAgent> {
   const out: Record<string, HeldAgent> = {};
@@ -23,8 +36,11 @@ function parseHeld(raw: unknown): Record<string, HeldAgent> {
   return out;
 }
 
-/** How the workspace holds `identity` at `nowSeconds`: "block", "hold" (until its end) or "". */
-export function heldAs(wm: WorkspaceMode | null | undefined, identity: string, nowSeconds: number): "block" | "hold" | "" {
+/** How the workspace holds `identity` at `nowSeconds`: "stopped" (every agent is), "block", "hold" (until its end) or
+ *  "". */
+export function heldAs(wm: WorkspaceMode | null | undefined, identity: string,
+  nowSeconds: number): "stopped" | "block" | "hold" | "" {
+  if (wm?.stopped === true) return "stopped";
   const h = wm?.held?.[identity];
   if (!h) return "";
   if (h.mode === "hold" && h.until !== null && nowSeconds >= h.until) return "";
@@ -41,13 +57,16 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 export function parseWorkspaceMode(payload: unknown,
   verifier?: { verify(envelope: unknown): Record<string, unknown> | null } | null): WorkspaceMode | null {
   let held: Record<string, HeldAgent> | undefined;
+  let stopped = false;
   if (verifier) {
     const d = verifier.verify(payload && typeof payload === "object" ? (payload as Record<string, unknown>).directive : null);
     if (!d) return { mode: "enforce", expires_at: null };
     held = parseHeld(d.held_agents);
+    stopped = d.stop_all === true;
     payload = { workspace_mode: d.workspace_mode };
   } else if (payload && typeof payload === "object") {
     held = parseHeld((payload as Record<string, unknown>).held_agents);
+    stopped = (payload as Record<string, unknown>).stop_all === true;
   }
   const wm = payload && typeof payload === "object" ? (payload as Record<string, unknown>).workspace_mode : null;
   if (!wm || typeof wm !== "object") return null;
@@ -56,6 +75,7 @@ export function parseWorkspaceMode(payload: unknown,
   if (mode === "monitor" && !(typeof exp === "string" && ISO.test(exp))) return null;
   const out: WorkspaceMode = { mode, expires_at: mode === "monitor" ? (exp as string) : null };
   if (held) out.held = held;
+  if (stopped) out.stopped = true;
   return out;
 }
 
@@ -64,7 +84,7 @@ export function parseWorkspaceMode(payload: unknown,
 export function resolveWorkspaceMode(localMode: "enforce" | "monitor", wm: WorkspaceMode | null | undefined,
   receivedAt: number | null | undefined, now: number): ["enforce" | "monitor", WorkspaceSource] {
   if (!wm || (wm.mode !== "enforce" && wm.mode !== "monitor")) return [localMode, "local"];
-  if (wm.mode === "enforce") return ["enforce", "workspace"];
+  if (wm.mode === "enforce" || wm.stopped === true) return ["enforce", "workspace"];   // a stop is never a would-block
   const exp = Date.parse(String(wm.expires_at ?? ""));
   const fresh = typeof receivedAt === "number" && Number.isFinite(receivedAt) && now - receivedAt <= FRESH_MS;
   const live = Number.isFinite(exp) && now < exp;

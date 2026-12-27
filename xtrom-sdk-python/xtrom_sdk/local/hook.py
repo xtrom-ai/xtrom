@@ -43,6 +43,7 @@ from xtrom_sdk.local.state import (  # noqa: F401
     paths,
     resolve_mode,
     save_state,
+    stopped,
 )
 from xtrom_sdk.reporter import attribution, decision_event
 
@@ -866,6 +867,21 @@ def _decision_word(verdict: Any) -> str | None:
     return None
 
 
+def stop_check(tool_name: str, tool_input: dict[str, Any], origins: list[str], p: LocalPaths) -> LocalDecision | None:
+    """Every tool call is refused while the workspace has stopped every agent (docs/design/STOP-ALL-AGENTS.md)."""
+    if not stopped(p.config):
+        return None
+    return LocalDecision(
+        Verdict.BLOCK,
+        classify_tool(tool_name, tool_input)[0],
+        "L0:stopped",
+        "Your security team has stopped every agent in this workspace. Nothing is wrong with this call: wait until "
+        "they release it, then try again.",
+        "workspace.stopped",
+        origins,
+    )
+
+
 def evaluate(
     payload: dict[str, Any], p: LocalPaths | None = None, client: str = "claude-code", can_ask: bool = True
 ) -> tuple[str | None, str]:
@@ -904,8 +920,10 @@ def evaluate(
     if event != _agents.PRE:
         return None, ""
     try:
-        decision: Any = tamper_check(tool_name, tool_input, origins) or catastrophic_check(
-            tool_name, tool_input, origins, can_ask
+        decision: Any = (
+            stop_check(tool_name, tool_input, origins, p)
+            or tamper_check(tool_name, tool_input, origins)
+            or catastrophic_check(tool_name, tool_input, origins, can_ask)
         )
         if decision is None or decision.verdict is not Verdict.BLOCK:
             # A local "ask" never softens the engine's refusal: `curl -X DELETE -d @~/.ssh/id_rsa …` is still blocked.
