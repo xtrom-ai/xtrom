@@ -45,11 +45,15 @@ def parse(payload, verifier=None) -> dict | None:
     elif isinstance(payload, dict):
         held, stopped = _held(payload.get("held_agents")), payload.get("stop_all") is True
     wm = payload.get("workspace_mode") if isinstance(payload, dict) else None
-    if not isinstance(wm, dict) or wm.get("mode") not in ("enforce", "monitor"):
-        return None
-    exp = wm.get("expires_at")
-    if wm["mode"] == "monitor" and not (isinstance(exp, str) and _ISO.match(exp)):
-        return None
+    exp = wm.get("expires_at") if isinstance(wm, dict) else None
+    if (
+        not isinstance(wm, dict)
+        or wm.get("mode") not in ("enforce", "monitor")
+        or (wm["mode"] == "monitor" and not (isinstance(exp, str) and _ISO.match(exp)))
+    ):
+        if not stopped:
+            return None
+        wm = {"mode": "enforce"}  # a stop holds whatever the answer says about the mode
     out = {"mode": wm["mode"], "expires_at": exp if wm["mode"] == "monitor" else None}
     if held is not None:
         out["held"] = held

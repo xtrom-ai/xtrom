@@ -69,11 +69,13 @@ export function parseWorkspaceMode(payload: unknown,
     stopped = (payload as Record<string, unknown>).stop_all === true;
   }
   const wm = payload && typeof payload === "object" ? (payload as Record<string, unknown>).workspace_mode : null;
-  if (!wm || typeof wm !== "object") return null;
-  const { mode, expires_at: exp } = wm as Record<string, unknown>;
-  if (mode !== "enforce" && mode !== "monitor") return null;
-  if (mode === "monitor" && !(typeof exp === "string" && ISO.test(exp))) return null;
-  const out: WorkspaceMode = { mode, expires_at: mode === "monitor" ? (exp as string) : null };
+  const { mode: sent, expires_at: exp } = (wm && typeof wm === "object" ? wm : {}) as Record<string, unknown>;
+  let mode = sent;
+  if ((mode !== "enforce" && mode !== "monitor") || (mode === "monitor" && !(typeof exp === "string" && ISO.test(exp)))) {
+    if (!stopped) return null;
+    mode = "enforce";   // a stop holds whatever the answer says about the mode
+  }
+  const out: WorkspaceMode = { mode: mode as WorkspaceMode["mode"], expires_at: mode === "monitor" ? (exp as string) : null };
   if (held) out.held = held;
   if (stopped) out.stopped = true;
   return out;

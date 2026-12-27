@@ -37,6 +37,15 @@ def test_the_stop_is_read_only_from_an_accepted_answer():
     assert W.parse({"workspace_mode": MON, "stop_all": True}, Verifier(None)) == {"mode": "enforce", "expires_at": None}
 
 
+@pytest.mark.parametrize("mode", [None, "off", {"mode": "off"}, {"mode": "monitor", "expires_at": "soon"}])
+def test_a_stop_doesnt_depend_on_a_valid_mode(mode):
+    want = {"mode": "enforce", "expires_at": None, "held": {}, "stopped": True}
+    answer = {"workspace_mode": mode, "stop_all": True}
+    assert W.parse(answer) == want
+    assert W.parse({"directive": {}}, Verifier(answer)) == want
+    assert W.parse({"workspace_mode": mode}) is None  # without a stop, a malformed mode still says nothing
+
+
 def test_a_stop_is_enforced_in_monitor_and_never_goes_stale():
     assert W.held_as(STOP, "anyone", NOW + 90 * 86400) == "stopped"
     assert W.resolve("monitor", STOP, NOW - 90 * 86400, NOW) == ("enforce", "workspace")

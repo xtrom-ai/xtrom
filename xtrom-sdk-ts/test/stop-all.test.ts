@@ -25,6 +25,16 @@ test("the stop is read only from an accepted answer", () => {
   assert.deepEqual(parseWorkspaceMode({ workspace_mode: MON, stop_all: true }, verifier(null)), { mode: "enforce", expires_at: null });
 });
 
+test("a stop doesn't depend on a valid mode", () => {
+  const want = { mode: "enforce", expires_at: null, held: {}, stopped: true };
+  for (const mode of [null, "off", { mode: "off" }, { mode: "monitor", expires_at: "soon" }]) {
+    const answer = { workspace_mode: mode, stop_all: true };
+    assert.deepEqual(parseWorkspaceMode(answer), want);
+    assert.deepEqual(parseWorkspaceMode({ directive: {} }, verifier(answer)), want);
+    assert.equal(parseWorkspaceMode({ workspace_mode: mode }), null);   // without a stop, it still says nothing
+  }
+});
+
 test("a stop is enforced in monitor, never goes stale, and an unverifiable answer keeps it", () => {
   assert.equal(heldAs(STOP, "anyone", (NOW + 90 * DAY) / 1000), "stopped");
   assert.deepEqual(resolveWorkspaceMode("monitor", STOP, NOW - 90 * DAY, NOW), ["enforce", "workspace"]);
