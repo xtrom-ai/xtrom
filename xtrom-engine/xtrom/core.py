@@ -2497,16 +2497,37 @@ def _parse_host(s: str) -> str | None:
 
 
 def _arg_text(v: Any) -> str:
-    """An argument as text for the metadata check: its value, or each element of a list or mapping, so a URL
-    nested in either is read."""
+    """An argument as text for the metadata check: its value, or a list or mapping with each value in it quoted once,
+    however deep it is, so a URL nested in either is read and the text stays the size of the argument."""
     d = v.data if isinstance(v, Value) else v
-    if isinstance(d, str):
-        return d
-    if isinstance(d, (list, tuple, set, frozenset)):
-        return "[" + ", ".join(repr(_arg_text(x)) for x in d) + "]"
+    if not isinstance(d, _CONTAINERS):
+        return d if isinstance(d, str) else str(d)
+    out: list[str] = []
+    _nested_text(d, out)
+    return "".join(out)
+
+
+_CONTAINERS = (list, tuple, set, frozenset, dict)
+
+
+def _nested_text(v: Any, out: list[str]) -> None:
+    d = v.data if isinstance(v, Value) else v
     if isinstance(d, dict):
-        return "{" + ", ".join(f"{_arg_text(k)!r}: {_arg_text(x)!r}" for k, x in d.items()) + "}"
-    return str(d)
+        out.append("{")
+        for k, x in d.items():
+            _nested_text(k, out)
+            out.append(": ")
+            _nested_text(x, out)
+            out.append(", ")
+        out.append("}")
+    elif isinstance(d, _CONTAINERS):
+        out.append("[")
+        for x in d:
+            _nested_text(x, out)
+            out.append(", ")
+        out.append("]")
+    else:
+        out.append(repr(d if isinstance(d, str) else str(d)))
 
 
 def _host_of(args: dict[str, Value]) -> str | None:

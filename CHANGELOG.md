@@ -18,6 +18,10 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whose name doesn't contain `amount` is read only when `amount_args` lists it. The Python fix is in `xtrom-engine`,
   which `xtrom-sdk` 0.9.1 requires, so upgrade with pip: a hook's self-update delivers only the SDK and refuses it.
   Calls with nested amounts no longer record an `amount_band`, since `amount` alone doesn't say what they move.
+- **A deeply nested argument no longer stalls the Python engine** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4). The
+  cloud-metadata check quoted a list or object again at every level, so each level doubled the work: a call whose
+  argument was nested a few dozen levels deep could hang the agent. Each value is now quoted once. The TypeScript SDK
+  and the gateway were not affected.
 
 ## [0.36.1] - 2026-12-27
 
