@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireSecureUrl } from "../reporter.ts";
-import { paths, readConfig } from "./hook.ts";
+import { forgetStop, paths, readConfig } from "./hook.ts";
 import {
   AGENTS, DEFAULT_AGENT, HookCommand, MARKER_PY, MARKER_TS, PRE, applyEntries, isInstalled, isOurs as isOursFor,
   onlyXtrom, ourScripts, removeEntries,
@@ -210,6 +210,7 @@ export function setReporting(controlPlaneUrl: string | undefined, token: string 
   if (!cfg.mode) cfg.mode = "enforce";
   if (controlPlaneUrl) { cfg.control_plane_url = controlPlaneUrl; cfg.token = token; }
   writePrivate(p.config, JSON.stringify(cfg, null, 2) + "\n");
+  if (!controlPlaneUrl) forgetStop(p);
   return !!controlPlaneUrl;
 }
 

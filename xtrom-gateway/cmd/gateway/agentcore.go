@@ -326,7 +326,8 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 		if in.MCP.GatewayResponse != nil { // each streamed event is its own invocation
 			key += "\x00" + bodyHash(in.MCP.GatewayResponse.Body)
 		}
-		if out, ok := replay.get(key); ok {
+		stopped := phase == "request" && hp.held != nil && hp.held("") == heldStopped // an answer from before the stop is not replayed
+		if out, ok := replay.get(key); ok && !stopped {
 			w.Header().Set("content-type", "application/json")
 			_, _ = w.Write(out)
 			return
@@ -342,7 +343,11 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 				out = hookRequestOut(in.MCP.GatewayRequest.Body)
 			}
 		case phase == "request":
-			out = hookRequestOut(in.MCP.GatewayRequest.Body)
+			if d, refused := hp.stoppedRequest(msg, sess, gatewayOf(header(hdr, "Host"))); refused {
+				out = hookResponseOut(http.StatusOK, rpcErrorBody(msg.ID, d.Layer, d.Reason))
+			} else {
+				out = hookRequestOut(in.MCP.GatewayRequest.Body)
+			}
 		case msg.Method == "tools/call":
 			var tp toolCallParams
 			_ = json.Unmarshal(msg.Params, &tp)
@@ -369,7 +374,9 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 		default:
 			out = hookResponseOut(in.MCP.GatewayResponse.StatusCode, in.MCP.GatewayResponse.Body)
 		}
-		replay.put(key, out)
+		if !stopped { // nor is a stop's refusal, once it is released
+			replay.put(key, out)
+		}
 		w.Header().Set("content-type", "application/json")
 		_, _ = w.Write(out)
 	}

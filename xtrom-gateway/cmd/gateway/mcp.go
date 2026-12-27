@@ -1094,6 +1094,10 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if d, stopped := p.stoppedRequest(msg, sess, ""); stopped {
+		p.writeRPCError(w, msg.ID, d.Layer, d.Reason)
+		return
+	}
 	// passthrough for initialize / prompts / etc.; tools/list is pinned + filtered on the way back.
 	resp, err := p.forward(body, up, accept)
 	if err != nil {
@@ -1117,7 +1121,7 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				audit(d)
 			} else {
 				audit(d)
-				p.writeRPCError(w, msg.ID, d.Reason)
+				p.writeRPCError(w, msg.ID, layerToolInteg, d.Reason)
 				return
 			}
 		} else if !p.killed() {
@@ -1132,6 +1136,24 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Mcp-Session-Id", resp.sid)
 	}
 	_, _ = w.Write(out)
+}
+
+// stoppedPasses are the MCP methods that only open, keep or describe a session. While every agent is stopped, any other
+// method (reading a resource, getting a prompt, a method this gateway doesn't know) is refused like a tool call.
+var stoppedPasses = map[string]bool{"initialize": true, "ping": true, "server/discover": true, "tools/list": true,
+	"resources/list": true, "resources/templates/list": true, "prompts/list": true}
+
+// stoppedRequest refuses, and audits, a request that isn't a tool call while every agent is stopped
+// (docs/design/STOP-ALL-AGENTS.md). Tool calls are refused by decideCall.
+func (p *MCPProxy) stoppedRequest(msg rpcMsg, sess, via string) (Decision, bool) {
+	if p.held == nil || p.held("") != heldStopped || stoppedPasses[msg.Method] ||
+		strings.HasPrefix(msg.Method, "notifications/") {
+		return Decision{}, false
+	}
+	d := p.mcpDecisionVia(via, Decision{Verdict: "BLOCK", Layer: layerStopped, Reason: reasonWorkspaceStopped,
+		ReasonCode: rcWorkspaceStopped, Action: "mcp:" + msg.Method}, sess)
+	audit(d)
+	return d, true
 }
 
 // decideCall is the decision for one tools/call, shared by the MCP proxy and the AgentCore hook: kill switch,
@@ -1162,9 +1184,9 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 	if p.held != nil {
 		heldAs = p.held(whose)
 	}
-	if heldAs == "block" {
-		d := p.mcpDecisionVia(via, Decision{Verdict: "BLOCK", Layer: layerQuarantine, Reason: reasonAgentQuarantd,
-			ReasonCode: rcAgentQuarantined, Action: "mcp:" + tp.Name}, sess)
+	if layer, reason, code := heldRefusal(heldAs); code != "" {
+		d := p.mcpDecisionVia(via, Decision{Verdict: "BLOCK", Layer: layer, Reason: reason,
+			ReasonCode: code, Action: "mcp:" + tp.Name}, sess)
 		heartbeat.observe(time.Since(start))
 		audit(d)
 		return d, name, false
@@ -1400,14 +1422,18 @@ func (p *MCPProxy) mcpDecisionVia(via string, d Decision, sess string) Decision 
 	return d
 }
 
-func (p *MCPProxy) writeRPCError(w http.ResponseWriter, id json.RawMessage, reason string) {
+func (p *MCPProxy) writeRPCError(w http.ResponseWriter, id json.RawMessage, layer, reason string) {
+	w.Header().Set("content-type", "application/json")
+	_, _ = w.Write(rpcErrorBody(id, layer, reason))
+}
+
+func rpcErrorBody(id json.RawMessage, layer, reason string) []byte {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
-	eb, _ := json.Marshal(map[string]any{"code": -32001, "message": "Blocked by Xtrom [" + layerToolInteg + "]: " + reason})
+	eb, _ := json.Marshal(map[string]any{"code": -32001, "message": "Blocked by Xtrom [" + layer + "]: " + reason})
 	out, _ := json.Marshal(map[string]json.RawMessage{"jsonrpc": json.RawMessage(`"2.0"`), "id": id, "error": eb})
-	w.Header().Set("content-type", "application/json")
-	_, _ = w.Write(out)
+	return out
 }
 
 // refuseHeaderMismatch answers a request whose MCP headers disagree with its body (mcpheaders.go): HTTP 400 with the

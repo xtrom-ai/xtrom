@@ -57,6 +57,7 @@ type SettingsCache struct {
 	// Agent sign-in from the verified directive: the issuers last accepted, and who to tell when they change.
 	signin     []*idpIssuer
 	held       map[string]heldAgent // agent → its hold, from the last accepted directive
+	stopAll    bool                 // every agent is stopped, from the last accepted directive
 	signinSeen bool
 	onSignin   func([]*idpIssuer)
 	signinFile string // the last verified directive, so sign-in survives a restart during an outage
@@ -106,6 +107,9 @@ type directivePayload struct {
 	// HeldAgents: agents every call of which is refused (block, a quarantine) or held for a person (hold, a SOC
 	// step-up, until its end). Present only when there are any (design/CONTAINMENT-ENFORCEMENT.md).
 	HeldAgents []heldAgent `json:"held_agents"`
+	// StopAll: every agent in the workspace is stopped, named above or not (docs/design/STOP-ALL-AGENTS.md).
+	// Present only while it is on.
+	StopAll bool `json:"stop_all"`
 }
 
 type heldAgent struct {
@@ -193,6 +197,9 @@ func (c *SettingsCache) Enabled() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.stopAll { // "stop every agent" outranks "let every call through"
+		return true
+	}
 	if time.Since(c.lastRefreshOK) > c.maxStale && c.lastRefreshErr != nil {
 		return true
 	}
@@ -226,7 +233,7 @@ func (c *SettingsCache) Monitor() bool {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if !c.monitor || c.monitorExpires == nil || !time.Now().Before(*c.monitorExpires) {
+	if c.stopAll || !c.monitor || c.monitorExpires == nil || !time.Now().Before(*c.monitorExpires) {
 		return false
 	}
 	return time.Since(c.lastRefreshOK) <= c.maxStale
@@ -306,7 +313,7 @@ func (c *SettingsCache) Refresh() error {
 				log.Printf("settings_cache: directive rejected, enforcing: %v", derr)
 			} else {
 				c.acceptSignin(d.AgentSignin)
-				c.acceptHeld(d.HeldAgents)
+				c.acceptHeld(d.HeldAgents, d.StopAll)
 				c.keepDirective(env.Directive)
 				e := d.EnforcementEnabled
 				enforcementEnabled, signedAt = &e, d.SignedAt
@@ -325,7 +332,7 @@ func (c *SettingsCache) Refresh() error {
 			if raw, err := base64.StdEncoding.DecodeString(env.Directive.Payload); err == nil {
 				var d directivePayload
 				if json.Unmarshal(raw, &d) == nil {
-					c.acceptHeld(d.HeldAgents)
+					c.acceptHeld(d.HeldAgents, d.StopAll)
 				}
 			}
 		}
@@ -455,7 +462,7 @@ func (c *SettingsCache) loadSigninFile() error {
 		return errors.New("kept directive was signed too long ago")
 	}
 	c.acceptSignin(d.AgentSignin)
-	c.acceptHeld(d.HeldAgents) // a quarantine survives a restart during an outage
+	c.acceptHeld(d.HeldAgents, d.StopAll) // a quarantine or a stop survives a restart during an outage
 	c.mu.Lock()
 	if d.SignedAt > c.minSignedAt { // and an older directive can't be replayed to release it
 		c.minSignedAt = d.SignedAt
@@ -465,8 +472,8 @@ func (c *SettingsCache) loadSigninFile() error {
 }
 
 // acceptHeld replaces the held agents with those of a directive just accepted (verified and not older than the
-// last one: the rollback guard), so only a newer signed directive can release an agent.
-func (c *SettingsCache) acceptHeld(list []heldAgent) {
+// last one: the rollback guard), so only a newer signed directive can release an agent, or every agent.
+func (c *SettingsCache) acceptHeld(list []heldAgent, stopAll bool) {
 	m := make(map[string]heldAgent, len(list))
 	for _, h := range list {
 		if h.Agent != "" && (h.Mode == "block" || h.Mode == "hold") {
@@ -474,19 +481,43 @@ func (c *SettingsCache) acceptHeld(list []heldAgent) {
 		}
 	}
 	c.mu.Lock()
-	c.held = m
+	if stopAll != c.stopAll {
+		if stopAll {
+			log.Printf("STOP ALL AGENTS: the workspace stopped every agent; every call is refused until it is released")
+		} else {
+			log.Printf("stop all agents released: agents run under their policy again")
+		}
+	}
+	c.held, c.stopAll = m, stopAll
 	c.mu.Unlock()
 }
 
-// Held is how an agent is held: "block" (every call refused), "hold" (every call waits for a person) or "".
+// Stopped reports whether the workspace stopped every agent. Unlike the bypass and monitor it never goes stale: only a
+// newer signed directive releases it, so losing the control plane keeps agents stopped.
+func (c *SettingsCache) Stopped() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.stopAll
+}
+
+// Held is how an agent is held: "stopped" (every agent is), "block" (its every call refused), "hold" (its every call
+// waits for a person) or "".
 func (c *SettingsCache) Held(agent string) string {
-	if c == nil || agent == "" {
+	if c == nil {
 		return ""
 	}
 	c.mu.RLock()
 	h, ok := c.held[agent]
+	stopped := c.stopAll
 	c.mu.RUnlock()
 	switch {
+	case stopped: // whoever the caller is, named or not
+		return heldStopped
+	case agent == "":
+		return ""
 	case !ok:
 		return ""
 	case h.Mode == "hold" && h.Until > 0 && time.Now().Unix() >= h.Until:

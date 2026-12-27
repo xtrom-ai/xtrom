@@ -1001,7 +1001,8 @@ type authzDeps struct {
 	// monitor reports whether the workspace has every agent in monitor (docs/design/WORKSPACE-MODE.md).
 	// nil → enforce. In monitor the full decision is computed and recorded, and the call goes through.
 	monitor func() bool
-	// held: how the signed directive holds an agent, "block" | "hold" | "" (design/CONTAINMENT-ENFORCEMENT.md).
+	// held: how the signed directive holds an agent, "stopped" (every agent is) | "block" | "hold" | ""
+	// (design/CONTAINMENT-ENFORCEMENT.md, design/STOP-ALL-AGENTS.md).
 	held func(agent string) string
 	// intel: the workspace's signed destination intel, enforced inline (intel.go). nil → none.
 	intel *IntelCache
@@ -1015,7 +1016,24 @@ const (
 	rcAgentHeld         = "agent.held"
 	reasonAgentHeld     = "the agent is held by the SOC: every call waits for a person"
 	reasonAgentQuarantd = "the agent is quarantined"
+
+	// Every agent in the workspace is stopped (docs/design/STOP-ALL-AGENTS.md): heldStopped is what `held` answers.
+	heldStopped            = "stopped"
+	layerStopped           = "L0:stopped"
+	rcWorkspaceStopped     = "workspace.stopped"
+	reasonWorkspaceStopped = "every agent in this workspace is stopped"
 )
+
+// heldRefusal is why a call by an agent held this way is refused outright ("" when it isn't).
+func heldRefusal(how string) (layer, reason, code string) {
+	switch how {
+	case heldStopped:
+		return layerStopped, reasonWorkspaceStopped, rcWorkspaceStopped
+	case "block":
+		return layerQuarantine, reasonAgentQuarantd, rcAgentQuarantined
+	}
+	return "", "", ""
+}
 
 // bindIdentity settles whose decision this is. An authenticated caller (inbound token) IS its agent: a body
 // naming another agent is refused (ok=false, the claim returned for the audit). Without inbound auth the
@@ -1182,14 +1200,16 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		}
 		return authorizeOutcome{dec: dec, status: 200}
 	}
-	// A held agent (quarantine, SOC hold) is held in monitor mode too: only the kill switch above outranks it.
+	// A held agent (quarantine, SOC hold) is held in monitor mode too: only the kill switch above outranks it. A
+	// workspace-wide stop outranks the kill switch as well (SettingsCache.Enabled answers true while it is on).
 	holdAll := false
 	if d.held != nil {
-		switch d.held(req.Identity) {
-		case "block":
+		switch how := d.held(req.Identity); how {
+		case "block", heldStopped:
+			layer, reason, code := heldRefusal(how)
 			dec := stampDecision(Decision{
-				Verdict: "BLOCK", Layer: layerQuarantine, Reason: reasonAgentQuarantd,
-				ReasonCode: rcAgentQuarantined, Action: req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
+				Verdict: "BLOCK", Layer: layer, Reason: reason,
+				ReasonCode: code, Action: req.Action, Identity: req.Identity, ClaimedIdentity: claimed,
 			})
 			dec.Tenant = d.tenant
 			dec = req.annotate(dec)
@@ -1969,6 +1989,7 @@ func main() {
 			inboundAuth: inboundMode, heldView: heldViewURL(getenv("XTROM_PUBLIC_URL", ""), policyKey != nil)}
 		dpLoop = loop
 		loop.mode = effectiveMode
+		loop.stopped = scache.Stopped
 		if pcache != nil {
 			loop.policyVer = func() string { _, v, _ := pcache.Get(); return v }
 			loop.policyState = pcache.PolicyState
@@ -2008,6 +2029,10 @@ func main() {
 		// TTL, not at the next restart.
 		ep.policyGet, ep.sensGet = d.policyGet, d.sensGet
 		ep.monitor = d.monitor
+		if scache != nil {
+			ep.stopped = scache.Stopped
+			ep.controlPlane = urlHostPort(getenv("XTROM_CONTROL_PLANE_URL", ""))
+		}
 		ep.agent, ep.intel = gwAgent, intelCache
 		esrv = &http.Server{
 			Addr:              egressAddr,

@@ -495,6 +495,10 @@ func liteLLMGuard(g *llmGuard) http.HandlerFunc {
 				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: guardBlockLine("(the prompt)", dec)})
 				return
 			}
+			if why := g.stoppedPrompt(d, agent, guardViaLiteLLM); why != "" {
+				writeJSON(w, http.StatusOK, liteLLMGuardOutput{Action: "BLOCKED", BlockedReason: why})
+				return
+			}
 			tun := depsTuning(d)
 			g.recordConversation(sess, in.StructuredMessages, tun.untrustedUser)
 			masked, res, out := g.judgePrompt(d, agent, guardViaLiteLLM, in.Texts, tun)
@@ -586,6 +590,12 @@ func portkeyGuard(g *llmGuard) http.HandlerFunc {
 		if err != nil || len(raw) > maxUpstreamBody || json.Unmarshal(raw, &in) != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a Portkey webhook payload"})
 			return
+		}
+		if in.EventType == "beforeRequestHook" { // every kind of request, the ones that can't call a tool included
+			if why := g.stoppedPrompt(g.d, agent, guardViaPortkey); why != "" {
+				writeJSON(w, http.StatusOK, portkeyGuardOutput{Explanation: why})
+				return
+			}
 		}
 		switch portkeyRequestTypes[in.RequestType] {
 		case "pass":
@@ -726,6 +736,15 @@ func (g *llmGuard) recordPrompt(d authzDeps, agent, via string, res dlpResult) s
 	return res.verdict
 }
 
+// stoppedPrompt refuses a prompt while every agent is stopped: a stopped agent has no use for an answer, and its tool
+// calls would be refused anyway. "" when agents run.
+func (g *llmGuard) stoppedPrompt(d authzDeps, agent, via string) string {
+	if d.held == nil || d.held(agent) != heldStopped {
+		return ""
+	}
+	return guardBlockLine("(the prompt)", g.promptDecision(agent, via, "BLOCK", rcWorkspaceStopped, reasonWorkspaceStopped, nil, false))
+}
+
 // promptDecision records a decision about a prompt (action "llm:prompt"): classes and counts, never values.
 func (g *llmGuard) promptDecision(agent, via, verdict, code, reason string, found map[string]int, monitor bool) Decision {
 	dec := stampDecision(Decision{Tenant: g.d.tenant, Identity: agent, Action: "llm:prompt", Verdict: verdict,
@@ -733,6 +752,9 @@ func (g *llmGuard) promptDecision(agent, via, verdict, code, reason string, foun
 	if code == rcFailClosed {
 		dec.Layer = "L0:fail-closed"
 		failClosedTotal.Inc()
+	}
+	if code == rcWorkspaceStopped {
+		dec.Layer = layerStopped
 	}
 	if monitor {
 		dec.Mode = "monitor"

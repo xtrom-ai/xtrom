@@ -59,7 +59,7 @@ from xtrom.core import (
 
 # Never loosened by monitor (docs/design/WORKSPACE-MODE.md): containment, and cloud metadata / link-local
 # destinations, an attack control.
-_HELD_CODES = ("agent.quarantined", "agent.held", "egress.cloud_metadata")
+_HELD_CODES = ("workspace.stopped", "agent.quarantined", "agent.held", "egress.cloud_metadata")
 
 try:
     from xtrom.core import inspect_result as _inspect_result
@@ -556,6 +556,11 @@ class Session:
                         )
                         self.decisions[-1] = decision
                         approved = None
+                    elif approved and self._apply_hold(decision).verdict is Verdict.BLOCK:
+                        # The agent was quarantined, or every agent stopped, while the call waited for its answer.
+                        decision = self._apply_hold(decision)
+                        self.decisions[-1] = decision
+                        approved = None
                     elif approved:
                         self._inherit(decision, call_key)
                 prior_flags = tuple(self.context_flags)
@@ -604,6 +609,14 @@ class Session:
         source = getattr(self._reporter, "workspace_mode", None)
         wm, _at = source() if callable(source) else (None, None)
         how = held_as(wm, self.identity, self._clock())
+        if how == "stopped":
+            return dataclasses.replace(
+                d,
+                verdict=Verdict.BLOCK,
+                layer="L0:stopped",
+                reason="every agent in this workspace is stopped",
+                reason_code="workspace.stopped",
+            )
         if how == "block":
             return dataclasses.replace(
                 d,

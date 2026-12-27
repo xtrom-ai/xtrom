@@ -84,7 +84,12 @@ type EgressProxy struct {
 	// monitor: the workspace has every agent in monitor (docs/design/WORKSPACE-MODE.md). Policy and
 	// allowlist decisions are recorded with their real verdict and the request goes through; fail-closed
 	// refusals and the cloud-metadata dial guard never loosen. nil → enforce.
-	monitor  func() bool
+	monitor func() bool
+	// stopped: every agent is stopped (docs/design/STOP-ALL-AGENTS.md): no new request or tunnel, except to Xtrom's own
+	// control plane, which is how an SDK behind this proxy hears of the release.
+	stopped      func() bool
+	controlPlane string // host[:port] of XTROM_CONTROL_PLANE_URL
+
 	liveMu   sync.Mutex
 	liveVer  string
 	liveNorm map[string]bool // normalized allowlist for liveVer, rebuilt only when the version changes
@@ -157,6 +162,20 @@ func NewEgressProxy(caps, allow map[string]bool, env, tenant string, allowlistOn
 // anywhere in adjudication or forwarding becomes a BLOCK (503 for plain HTTP, refused tunnel
 // for CONNECT) and the upstream is never contacted on a non-ALLOW.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.stopped != nil && p.stopped() {
+		target, defaultPort := r.Host, "443"
+		if r.Method != http.MethodConnect {
+			target, defaultPort = "", "80"
+			if r.URL != nil {
+				target = r.URL.Host
+			}
+		}
+		if !p.toControlPlane(target, defaultPort) {
+			p.audit(egressDecision("BLOCK", layerStopped, reasonWorkspaceStopped, rcWorkspaceStopped, r.Method, hostOnly(target)))
+			writeBlockedHTTP(w, layerStopped, reasonWorkspaceStopped)
+			return
+		}
+	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
@@ -432,6 +451,29 @@ func spliceAndClose(dst io.WriteCloser, src io.Reader) {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────
+
+// toControlPlane: target (host[:port]) is exactly the control plane's host and port. It still goes through policy.
+func (p *EgressProxy) toControlPlane(target, defaultPort string) bool {
+	if p.controlPlane == "" || target == "" {
+		return false
+	}
+	at := func(hostport, port string) string {
+		if e := explicitPort(hostport); e != "" {
+			port = e
+		}
+		return normHost(hostOnly(hostport)) + ":" + port
+	}
+	return at(target, defaultPort) == at(p.controlPlane, "443")
+}
+
+// urlHostPort is a URL's host[:port], or "".
+func urlHostPort(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
 
 // egressAction maps an HTTP method onto the engine's action vocabulary. Read-ish methods
 // are http_fetch; mutating methods are http_post — both are egress + sink actions in the

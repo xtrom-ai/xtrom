@@ -82,7 +82,9 @@ def _classify(code: int) -> str:
     return _REJECT
 
 
-_RESPONSE_CAP = 16 * 1024  # an ingest answer is a few hundred bytes; never read more than this
+# An ingest answer is a few hundred bytes, plus about 120 per held agent. One cut short can't be parsed, and the SDK
+# would miss a quarantine or a stop, so this leaves room for a long list while still bounding the read.
+_RESPONSE_CAP = 1024 * 1024
 
 
 def post_events(
@@ -258,6 +260,8 @@ class DecisionReporter:
             ev["mode"] = mode
         if policy:
             ev["policy_version"] = policy
+        if self._workspace and self._workspace[0].get("stopped") is True:
+            ev["agents_stopped"] = True  # how the console sees a stop arrive
         if self._policy_source is not None:
             from .fingerprint import policy_fingerprint
 
@@ -337,8 +341,9 @@ class DecisionReporter:
         return post_events(self._url, self._token, batch, timeout=5, on_workspace_mode=self._note_mode)
 
     def _note_mode(self, wm: dict) -> None:
-        if "held" not in wm and self._workspace and "held" in self._workspace[0]:
-            wm = {**wm, "held": self._workspace[0]["held"]}  # an unverifiable answer never releases a hold
+        from .workspace import carry
+
+        wm = carry(wm, self._workspace[0] if self._workspace else None)
         self._workspace = (wm, time.time())  # one tuple assignment: atomic for readers
 
     def workspace_mode(self) -> tuple[dict | None, float | None]:

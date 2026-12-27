@@ -35,7 +35,8 @@ Rules:
   a new signed directive.
 - **Tightening wins over loosening, except break-glass.** A held agent is held in monitor mode too (monitor
   rolls out policy; a quarantine is a deliberate stop). The kill switch still lets everything through: it is the
-  documented way to take Xtrom out of the path, and it is audited.
+  documented way to take Xtrom out of the path, and it is audited. To stop every agent at once, kill switch or not, see
+  [STOP-ALL-AGENTS.md](STOP-ALL-AGENTS.md).
 - **Kept offline.** The kept directive carries the list, so a restart during an outage keeps the agent held.
 - **Fast enough.** The directive is re-signed when the list changes; gateways pull every 30 s (`304` when
   unchanged) and SDKs see it on their next ingest response. The control plane caches the list per workspace

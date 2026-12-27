@@ -201,7 +201,7 @@ func (b *jitBroker) handler() http.HandlerFunc {
 		}
 		if b.held != nil && b.held(agent) != "" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "jit.agent_held",
-				"message": "the agent is quarantined or held: no credentials are issued"})
+				"message": "the agent is stopped, quarantined or held: no credentials are issued"})
 			return
 		}
 		role, ok := b.roles[agent][req.Role]

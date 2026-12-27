@@ -6,7 +6,7 @@
 // batch; any other 4xx drops it. Events carry ids and are written idempotently, so retries never
 // double-count.
 import type { ResultInspection } from "./inspect.ts";
-import { parseWorkspaceMode, type WorkspaceMode } from "./workspace.ts";
+import { carryHolds, parseWorkspaceMode, type WorkspaceMode } from "./workspace.ts";
 import { directiveVerifierFromEnv } from "./directive.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -99,9 +99,10 @@ export async function postEvents(url: string, token: string, events: WireEvent[]
     });
     const result = classifyStatus(res.status);
     if (result === "ok" && onWorkspaceMode) {
-      // The workspace mode rides on every accepted answer (a few hundred bytes; capped all the same).
+      // The workspace mode rides on every accepted answer: a few hundred bytes, plus about 120 per held agent. An
+      // answer cut short can't be parsed, and the SDK would miss a quarantine or a stop, so the cap leaves room.
       try {
-        const text = (await res.text()).slice(0, 16 * 1024);
+        const text = (await res.text()).slice(0, 1024 * 1024);
         const wm = parseWorkspaceMode(JSON.parse(text), directiveVerifierFromEnv());
         if (wm) onWorkspaceMode(wm);
       } catch { /* an unreadable body leaves the mode as it was */ }
@@ -207,6 +208,7 @@ export class DecisionReporter {
     if (lat.length) ev.latency_us = { p50: pct(lat, 50), p95: pct(lat, 95), p99: pct(lat, 99) };
     if (this.hbMode) ev.mode = this.hbMode;
     if (this.hbPolicy) ev.policy_version = this.hbPolicy;
+    if (this.workspace?.[0]?.stopped === true) ev.agents_stopped = true;   // how the console sees a stop arrive
     if (this.policySource) {
       let fp = "";
       try { fp = policyFingerprint(this.policySource()); } catch { fp = ""; }   // a broken source never breaks the beat
@@ -264,9 +266,7 @@ export class DecisionReporter {
   private send(batch: WireEvent[]): Promise<[SendResult, number | null]> {
     return postEvents(this.url, this.token, batch, this.timeoutMs, this.fetchImpl,
       (wm) => {
-        // An unverifiable answer carries no `held`: it never releases an agent held before.
-        const prev = this.workspace?.[0]?.held;
-        this.workspace = [wm.held === undefined && prev ? { ...wm, held: prev } : wm, Date.now()];
+        this.workspace = [carryHolds(wm, this.workspace?.[0]), Date.now()];
       });
   }
 

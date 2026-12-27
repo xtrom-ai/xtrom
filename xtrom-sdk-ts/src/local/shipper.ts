@@ -17,7 +17,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { INGEST_PATH, postEvents, requireSecureUrl, type WireEvent } from "../reporter.ts";
 import { SDK_VERSION } from "../version.ts";
-import { deviceLabel, paths, readConfig, resolveMode, writeWorkspaceMode, type LocalPaths } from "./hook.ts";
+import { deviceLabel, paths, readConfig, resolveMode, stopped, writeWorkspaceMode, type LocalPaths } from "./hook.ts";
 import { hooked } from "./install.ts";
 import { buildInventory, inventoryFingerprint, type Inventory } from "./inventory.ts";
 import type { WorkspaceMode } from "../workspace.ts";
@@ -74,6 +74,9 @@ export function releaseLock(p: LocalPaths): void {
 function isoNow(now: number): string {
   return new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
+
+/** How the console sees a stop arrive. */
+const stopSeen = (p: LocalPaths): Record<string, unknown> => (stopped(p) ? { agents_stopped: true } : {});
 
 function heartbeat(instance: string, counts: Record<string, number>, ids: Set<string>, now: number, mode: string, status?: string, modeSource?: string, accounting: Record<string, unknown> = {}, failedPath?: string): WireEvent {
   const hb: WireEvent = {
@@ -261,7 +264,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
         await sleep(POLL_MS);
       }
       if (now() >= hbNext) {
-        await post(full, token, [heartbeat(instance, counts, ids, now(), mode, undefined, modeSource, ledger(p), join(p.base, UPDATE_FAILED_FILE))],
+        await post(full, token, [heartbeat(instance, counts, ids, now(), mode, undefined, modeSource, { ...ledger(p), ...stopSeen(p) }, join(p.base, UPDATE_FAILED_FILE))],
           undefined, undefined, hear);
         counts = { allow: 0, step_up: 0, block: 0 };
         ids = new Set();
@@ -271,7 +274,7 @@ export async function run(p: LocalPaths = paths(), deps: ShipperDeps = {}): Prom
     if (!broke) {
       // Clean idle-exit: tell the console so this point goes "stopped" rather than aging into a stale
       // "enforcement stopped reporting" page. (On a break a final POST would only fail.)
-      try { await post(full, token, [heartbeat(instance, counts, ids, now(), mode, "stopped", modeSource, ledger(p), join(p.base, UPDATE_FAILED_FILE))]); }
+      try { await post(full, token, [heartbeat(instance, counts, ids, now(), mode, "stopped", modeSource, { ...ledger(p), ...stopSeen(p) }, join(p.base, UPDATE_FAILED_FILE))]); }
       catch { /* best effort */ }
     }
   } finally {

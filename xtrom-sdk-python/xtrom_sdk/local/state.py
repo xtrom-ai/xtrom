@@ -57,7 +57,9 @@ WORKSPACE_FILE = "workspace.json"  # the workspace mode the shipper last heard (
 
 def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None:
     """Persist the workspace mode from an ingest answer for the hook to apply. Atomic and private; the hook's
-    tamper guard keeps the agent out of ~/.xtrom, as it does for the config (which can already set monitor)."""
+    tamper guard keeps the agent out of ~/.xtrom, as it does for the config (which can already set monitor).
+    A stop (design/STOP-ALL-AGENTS.md) is kept when `wm` says nothing about it: an answer that didn't verify."""
+    stop = wm.get("stopped") if "held" in wm else stopped(base / "config.json")
     try:
         tmp = base / (WORKSPACE_FILE + ".tmp")
         tmp.write_text(
@@ -66,6 +68,7 @@ def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None
                     "mode": wm.get("mode"),
                     "expires_at": wm.get("expires_at"),
                     "received_at": time.time() if now is None else now,
+                    **({"stopped": True} if stop is True else {}),
                 }
             )
         )
@@ -76,6 +79,28 @@ def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None
         tmp.replace(base / WORKSPACE_FILE)
     except OSError:
         pass
+
+
+def forget_stop(base: Path) -> None:
+    """Drop a stop when the install disconnects from its workspace: nothing could release it afterwards."""
+    file = base / WORKSPACE_FILE
+    try:
+        raw = json.loads(file.read_text())
+        if raw.pop("stopped", None) is not None:
+            tmp = base / (WORKSPACE_FILE + ".tmp")
+            tmp.write_text(json.dumps(raw))
+            tmp.chmod(0o600)
+            os.replace(tmp, file)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def stopped(config_path: Path) -> bool:
+    """Whether the workspace stopped every agent, as last heard. Never stale: only a later answer releases it."""
+    try:
+        return json.loads((config_path.parent / WORKSPACE_FILE).read_text()).get("stopped") is True
+    except Exception:
+        return False
 
 
 def _workspace_mode(config_path: Path, now: float | None) -> tuple[str, str] | None:
@@ -89,6 +114,7 @@ def _workspace_mode(config_path: Path, now: float | None) -> tuple[str, str] | N
     wm = parse({"workspace_mode": raw}) if isinstance(raw, dict) else None
     if wm is None:
         return None
+    wm["stopped"] = raw.get("stopped") is True
     return resolve("enforce", wm, raw.get("received_at"), time.time() if now is None else now)
 
 
