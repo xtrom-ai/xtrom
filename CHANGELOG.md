@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-27
+
 ### Added
 
 - **Stop all agents** (gateway, `xtrom-sdk` 0.10.0, `@xtrom-ai/sdk` 0.12.0; `docs/design/STOP-ALL-AGENTS.md`). A
