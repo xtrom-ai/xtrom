@@ -953,6 +953,20 @@
    }
   },
   {
+   "note": "an amount beside nested ones has no band",
+   "args": {
+    "amount": "5",
+    "lines": "[{\"amount\": 7}]"
+   },
+   "signals": {
+    "arg_bytes": "lt_1k",
+    "arg_names": [
+     "amount",
+     "lines"
+    ]
+   }
+  },
+  {
    "note": "unparseable amount has no band",
    "args": {
     "amount": "lots"

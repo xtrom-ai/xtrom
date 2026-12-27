@@ -1,9 +1,10 @@
 package main
 
-// Money actions (GHSA-m6mv-vw65-x5h7). String amounts are covered by the shared golden vectors (golden_test.go);
+// Money actions (GHSA-m6mv-vw65-x5h7, GHSA-g7p6-73hv-wv2c). String amounts are covered by the shared golden vectors (golden_test.go);
 // this covers what a string vector can't: JSON numbers and booleans decoded from an MCP call (Arg.Raw).
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -64,5 +65,41 @@ func TestMoneyActionHolds(t *testing.T) {
 		if got.Verdict != c.want {
 			t.Errorf("%s %v: got %s (%s) want %s", c.action, c.args, got.Verdict, got.Reason, c.want)
 		}
+	}
+}
+
+// Amounts nested in a decoded MCP argument (text is covered by the shared vectors).
+func TestNestedAmountsFromMCPRawValues(t *testing.T) {
+	assess := func(raw any, tun tuning) (string, float64) {
+		kind, amt, _ := assessMoney(map[string]Arg{
+			"amount":   {Raw: float64(1), Value: "1"},
+			"payments": {Raw: raw, Value: stringify(raw)},
+		}, tun)
+		return kind, amt
+	}
+	line := func(k string, v any) any { return []any{map[string]any{k: v}} }
+	for _, raw := range []any{line("amount", float64(990000)), line("payment_amount", "990,000"), line("totalAmount", json.Number("990000")),
+		map[string]any{"batch": line("amount", 990000.0)}, []any{`{"amount": 990000}`}} {
+		if kind, amt := assess(raw, tuning{}); kind != "ok" || amt != 990000 {
+			t.Errorf("%v: got %s %v", raw, kind, amt)
+		}
+	}
+	for _, raw := range []any{line("amount", nil), line("amount", true), line("amount", -5.0), line("amount", []any{5.0})} {
+		if kind, _ := assess(raw, tuning{}); kind != "unreadable" {
+			t.Errorf("%v: got %s, want unreadable", raw, kind)
+		}
+	}
+	if kind, amt := assess([]any{map[string]any{"amount": 400.0}, map[string]any{"amount": "600"}}, tuning{}); kind != "ok" || amt != 1000 {
+		t.Errorf("a batch is worth its sum: got %s %v", kind, amt)
+	}
+	if kind, _ := assess(line("currency", "KWD"), tuning{thresholdCurrency: "USD"}); kind != "currency" {
+		t.Errorf("nested currency: got %s", kind)
+	}
+	var deep any = "x"
+	for i := 0; i < 40; i++ {
+		deep = []any{deep}
+	}
+	if kind, _ := assess(deep, tuning{}); kind != "unreadable" {
+		t.Errorf("too deep: got %s", kind)
 	}
 }

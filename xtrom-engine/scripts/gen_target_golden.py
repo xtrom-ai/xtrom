@@ -157,6 +157,11 @@ VECTORS: list[dict] = [
     {"note": "amount above the built-in hold", "args": {"amount": "10000.01"}, "want": {"amount_band": "gt_10k"}},
     {"note": "amount with spaces", "args": {"amount": " 750 "}, "want": {"amount_band": "lt_1k"}},
     {"note": "negative amount", "args": {"amount": "-5"}, "want": {"amount_band": "lt_100"}},
+    {
+        "note": "an amount beside nested ones has no band",
+        "args": {"amount": "5", "lines": '[{"amount": 7}]'},
+        "want": {},
+    },
     {"note": "unparseable amount has no band", "args": {"amount": "lots"}, "want": {}},
     {"note": "infinite amount has no band", "args": {"amount": "inf"}, "want": {}},
     # arg_data: personal data carried IN the arguments, as classes (the result `pii` rules), destinations skipped

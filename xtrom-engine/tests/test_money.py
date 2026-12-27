@@ -1,13 +1,19 @@
-"""Money actions (GHSA-m6mv-vw65-x5h7): amounts are read by one strict rule, and a money action whose amount is
-missing, unreadable or negative asks a person. The string cases are also golden vectors (fuzz_golden.json) that every
-runtime replays; these tests add what a string vector can't express (numbers, booleans) and the policy field."""
+"""Money actions (GHSA-m6mv-vw65-x5h7, GHSA-g7p6-73hv-wv2c): amounts are read by one strict rule, and a money action
+whose amount is missing, unreadable or negative asks a person. The string cases are also golden vectors
+(fuzz_golden.json) that every runtime replays; these tests add what a string vector can't express (numbers, booleans,
+nested values) and the policy field."""
 
+import dataclasses
+import datetime
 import math
+import random
+import time
 from decimal import Decimal
 from fractions import Fraction
+from typing import NamedTuple
 
 import pytest
-from xtrom.core import Engine, Policy, Verdict, parse_amount
+from xtrom.core import Engine, Policy, Verdict, assess_money, parse_amount
 
 
 @pytest.mark.parametrize(
@@ -123,3 +129,111 @@ def test_decimal_amounts_follow_the_threshold():
     e = _engine()
     assert e.authorize("wire_transfer", {"amount": e.trusted(Decimal("500"), "user")}).verdict is Verdict.ALLOW
     assert e.authorize("wire_transfer", {"amount": e.trusted(Decimal("50000"), "user")}).verdict is Verdict.STEP_UP
+
+
+# Amounts below the top level. Text is covered by the shared vectors; these are the shapes only Python passes.
+
+
+@dataclasses.dataclass
+class _Payment:
+    iban: str
+    amount: object
+
+
+class _Pair(NamedTuple):
+    iban: str
+    amount: object
+
+
+class _Client:
+    """Not data: a handle a tool takes. It is never looked into."""
+
+    def __init__(self):
+        self.amount = 990_000
+
+
+def _pay(args, **policy):
+    e = _engine(**policy)
+    return e.authorize("wire_transfer", {k: e.trusted(v, "user") for k, v in args.items()})
+
+
+@pytest.mark.parametrize(
+    "nested",
+    [
+        [{"amount": 990_000}],
+        ({"amount": Decimal("990000")},),
+        {"batch": [{"items": [{"payment_amount": "990,000"}]}]},
+        {"totalAmount": 990_000},
+        [_Payment("A", 990_000)],
+        [_Pair("A", 990_000)],
+        ['{"amount": 990000}'],
+        b'{"amount": 990000}',
+        [{"amount": 6_000}, {"amount": 6_000}],
+        [{"amount": True}],
+        [{"amount": None}],
+        [{"amount": [5]}],
+        [{"amount": -5}],
+    ],
+)
+def test_nested_amounts_make_a_payment_wait(nested):
+    d = _pay({"amount": 1, "payments": nested})
+    assert (d.verdict, d.reason_code) == (Verdict.STEP_UP, "policy.transfer_threshold_stepup")
+    assert "amount_band" not in d.target  # `amount` alone doesn't say how much this call moves
+
+
+def test_readable_nested_amounts_within_the_threshold_still_run():
+    assert _pay({"amount": 900, "lines": [{"amount": 400}, {"amount": "500"}]}).verdict is Verdict.ALLOW
+    assert _pay({"amount": 900, "client": _Client(), "when": datetime.date(2026, 1, 1)}).verdict is Verdict.ALLOW
+
+
+def test_only_nested_amounts_is_still_no_amount():
+    assert _pay({"payments": [{"amount": 5}]}).verdict is Verdict.STEP_UP
+
+
+def test_a_structure_that_contains_itself_or_is_too_deep_waits():
+    loop: list = []
+    loop += [loop, loop]
+    assert assess_money({"amount": 1, "payments": loop}, Policy(capabilities=set()))[0] == "unreadable"
+    deep: object = {"note": "x"}
+    for _ in range(40):
+        deep = [deep]
+    assert assess_money({"amount": 1, "payments": deep}, Policy(capabilities=set()))[0] == "unreadable"
+
+
+def test_nested_currency_follows_the_threshold_currency():
+    line = [{"amount": 5, "currency": "KWD"}]
+    assert _pay({"amount": 5, "lines": line}, threshold_currency="USD").verdict is Verdict.STEP_UP
+    assert _pay({"amount": 5, "lines": line}).verdict is Verdict.ALLOW
+    assert _pay({"amount": 5, "lines": [{"currency": "usd"}]}, threshold_currency="USD").verdict is Verdict.ALLOW
+
+
+def test_a_long_nested_text_is_read_in_linear_time():
+    for text in (
+        "[" + "'" * 300_000,
+        '["' + "\\" * 300_000,
+        "[" + "{" * 300_000,
+        "[" + ' "a" ' * 60_000,
+        "[" + "a:" * 150_000,
+    ):
+        t = time.perf_counter()
+        _pay({"amount": 1, "memo": text})
+        assert time.perf_counter() - t < 2, text[:10]
+
+
+def test_an_added_argument_never_loosens_a_payment():
+    rng = random.Random(7)
+    names = ["amount", "totalAmount", "currency", "value", "note", "\\u0061mount", ""]
+    values = ["5", "9000", "990000", '"1,000"', '"GBP 5"', "null", "{}", "[5]", '"don\'t"', '"KWD"']
+    held = 0
+    for _ in range(3_000):
+        pairs = ", ".join(f'"{rng.choice(names)}": {rng.choice(values)}' for _ in range(rng.randint(0, 4)))
+        text = list("[{" + pairs + "}]")
+        for _ in range(rng.choice([0, 0, 1, 3])):  # broken text too
+            text[rng.randrange(len(text))] = rng.choice(["", "'", '"', "\\", ":", "{", "]", ","])
+        base = {"amount": rng.choice(["5", "9,999", "10,001", "x"])}
+        cur = rng.choice(["", "USD"])
+        before = _pay(base, threshold_currency=cur).verdict
+        after = _pay({**base, "payload": "".join(text)}, threshold_currency=cur).verdict
+        assert after is Verdict.STEP_UP or before is Verdict.ALLOW, (base, text)
+        held += after is not before
+    assert held > 300  # the nested amounts were reached

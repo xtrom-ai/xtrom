@@ -130,6 +130,19 @@ ARG_VALS = [
     "//metadata.google.internal/x",
     "see http://169.254.169.254/ in the runbook",
     "169.254.169.254.nip.io",
+    # Amounts nested in JSON text, same list and order as engine-fuzz::ARG_VALS.
+    '[{"amount": 990000, "iban": "A"}]',
+    '{"lines":[{"amount":"6,000"},{"amount":4000}]}',
+    '{"tax_amount": 20, "note": "ok"}',
+    '{"amount": 5, "amount": 990000}',
+    "{'totalAmount': 50000}",
+    '{"payload":"{\\"amount\\":\\"$20,000\\"}"}',
+    '{"amount": {"value": 5}}',
+    '{"fee_amount": 1, "currency": "KWD"}',
+    "[urgent] don't wait",
+    "{amount: 20000}",
+    '{"\\u0061mount": 20000}',
+    '{"amountCurrency": "USD", "value": 60000}',
     # Personal data (Policy.pii_egress), same list and order as engine-fuzz::ARG_VALS: valid and invalid card numbers
     # (Luhn), SSNs (reserved areas), and an address list at and below the bulk threshold.
     "card 4111 1111 1111 1111 exp 12/29",

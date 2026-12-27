@@ -64,6 +64,24 @@ with no amount argument, or with an amount that is not read, asks a person (`STE
 `policy.transfer_threshold_stepup`), exactly as one above the threshold does. Before 0.4.6 an unreadable amount was
 treated as no amount and the call was allowed.
 
+### Amounts inside the call (GHSA-g7p6-73hv-wv2c)
+
+Since engine 0.6.4, amounts below the top level count too, so a small `amount` can't stand in for a large batch:
+
+- Lists, objects and text that starts with `[` or `{` are searched at every level. Text is scanned for `name: value`
+  pairs, not parsed: repeated names, a second document, single quotes and bare names are all seen.
+- Nested amounts are added together. The larger of that sum and the largest top-level amount is compared with the
+  threshold. A payment of 10,000 with lines of 4,000 and 6,000 is worth 10,000.
+- Below the top level, and for an extra top-level argument, a name counts when it contains `amount` anywhere
+  (`totalAmount`, `amounts`), unless it contains `currency`, or when it is in `amount_args`.
+- A nested amount that can't be read, a structure nested more than 32 deep, or (with `threshold_currency` set) a
+  nested currency that differs, asks a person.
+- A call whose only amounts are nested still has no amount argument, and asks. Nested amounts only ever make a call wait.
+
+Not seen: a nested amount under any other name (`value`, `total`) unless `amount_args` lists it, text in other formats
+(XML, CSV), and Python objects that aren't data (anything but mappings, sequences, bytes, dataclasses, Pydantic and
+attrs models). List such a tool in `destructive_actions` so that it always asks.
+
 ### Personal data leaving (`pii_egress`, 0.4.7)
 
 A call that sends data out can carry personal data to somewhere it shouldn't go. `pii_egress` says what happens,

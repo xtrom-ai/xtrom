@@ -6,6 +6,19 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A payment is held for the amounts inside it, not only its top-level `amount`** (GHSA-g7p6-73hv-wv2c; `xtrom-engine` 0.6.4,
+  `xtrom-sdk` and `xtrom` 0.9.1, `@xtrom-ai/sdk` 0.11.2, gateway). `wire_transfer`, or a tool in `financial_actions`,
+  called with a small `amount` beside a list, object or JSON text of larger amounts was allowed; so was one with a
+  large `totalAmount` beside a small `amount`. Amounts anywhere in the call are now read, nested ones are added
+  together, and the larger of that sum and the largest top-level amount is compared with the threshold. A nested
+  amount that can't be read, or in a currency other than `threshold_currency`, asks a person.
+  **Upgrading:** payments that carry nested amounts above your threshold used to run and will now ask. A nested amount
+  whose name doesn't contain `amount` is read only when `amount_args` lists it. The Python fix is in `xtrom-engine`,
+  which `xtrom-sdk` 0.9.1 requires, so upgrade with pip: a hook's self-update delivers only the SDK and refuses it.
+  Calls with nested amounts no longer record an `amount_band`, since `amount` alone doesn't say what they move.
+
 ## [0.36.1] - 2026-12-27
 
 ### Fixed

@@ -770,62 +770,6 @@ func isAmountArg(name string) bool { return hasToken(name, "amount") }
 
 func trimWs(s string) string { return strings.Trim(s, " \t\r\n") }
 
-// assessMoney is the money rule's reading of a call (core.assess_money): "ok" with the largest amount, or "none"
-// (no amount argument), "unreadable", or "currency" (another currency than thresholdCurrency, when set). A JSON number
-// decoded from an MCP call is read as a number (non-negative and finite), like the SDKs.
-func assessMoney(args map[string]Arg, t tuning) (string, float64, string) {
-	want := strings.ToUpper(trimWs(t.thresholdCurrency))
-	var amounts []float64
-	for k, a := range args {
-		if isAmountArg(k) || t.amountArgs[strings.ToLower(k)] {
-			var f float64
-			cur, ok := "", false
-			switch v := a.Raw.(type) {
-			case float64:
-				f, ok = v, !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
-			case json.Number:
-				if x, err := v.Float64(); err == nil {
-					f, ok = x, !math.IsInf(x, 0) && x >= 0
-				}
-			case nil, string:
-				f, cur, ok = readAmount(a.Value)
-			}
-			if !ok {
-				return "unreadable", 0, ""
-			}
-			if want != "" && cur != "" && cur != want {
-				return "currency", 0, cur
-			}
-			amounts = append(amounts, f)
-		} else if want != "" && hasToken(k, "currency") {
-			cur := ""
-			if s, isStr := a.Raw.(string); isStr || a.Raw == nil {
-				if isStr {
-					cur = strings.ToUpper(trimWs(s))
-				} else {
-					cur = strings.ToUpper(trimWs(a.Value))
-				}
-			}
-			if cur != want {
-				if len(cur) != 3 || strings.Trim(cur, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
-					cur = "?"
-				}
-				return "currency", 0, cur
-			}
-		}
-	}
-	if len(amounts) == 0 {
-		return "none", 0, ""
-	}
-	mx := amounts[0]
-	for _, a := range amounts[1:] {
-		if a > mx {
-			mx = a
-		}
-	}
-	return "ok", mx, ""
-}
-
 func amountOf(args map[string]Arg) (float64, bool) {
 	if a, ok := args["amount"]; ok {
 		if f, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil {

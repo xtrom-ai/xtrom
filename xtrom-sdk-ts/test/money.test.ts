@@ -1,8 +1,8 @@
-// Money actions (GHSA-m6mv-vw65-x5h7). Strings are covered by the shared golden vectors (parity.test.ts); this adds
+// Money actions (GHSA-m6mv-vw65-x5h7, GHSA-g7p6-73hv-wv2c). Strings are covered by the shared golden vectors (parity.test.ts); this adds
 // what a string vector can't express, kept identical to xtrom-engine/tests/test_money.py.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAmount, isAmountArg } from "../src/enforce.ts";
+import { assessMoney, parseAmount, isAmountArg, type Policy } from "../src/enforce.ts";
 
 test("readable amounts", () => {
   const cases: [unknown, number][] = [["10000", 10000], ["1,000,000", 1_000_000], ["$50,000.25", 50000.25],
@@ -31,4 +31,38 @@ test("a long untrusted amount is rejected in linear time (CodeQL js/polynomial-r
   }
   assert.equal(parseAmount(" \t\r\n 7 \n"), 7);
   assert.equal(parseAmount("1 \t 2"), null);
+});
+
+const pay = (args: Record<string, unknown>, extra: Partial<Policy> = {}): [string, string] => {
+  const [kind, amt, cur] = assessMoney(args, { capabilities: new Set(["wire_transfer"]), ...extra } as Policy);
+  return [kind, kind === "currency" ? cur : String(amt)];
+};
+
+test("amounts nested in values count (xtrom-engine/tests/test_money.py)", () => {
+  class Payment { amount = 990_000; }
+  const big: unknown[] = [[{ amount: 990_000 }], { batch: [{ items: [{ payment_amount: "990,000" }] }] }, { totalAmount: 990_000 },
+    [new Payment()], new Map([["amount", 990_000]]), new Set([{ amount: 990_000n }]), ['{"amount": 990000}'],
+    new TextEncoder().encode('{"amount": 990000}')];
+  for (const payments of big) assert.deepEqual(pay({ amount: 1, payments }), ["ok", "990000"]);
+  for (const amount of [true, null, undefined, [5], -5, NaN]) assert.equal(pay({ amount: 1, payments: [{ amount }] })[0], "unreadable");
+  assert.deepEqual(pay({ amount: 900, lines: [{ amount: 400 }, { amount: "600" }] }), ["ok", "1000"]);
+  assert.equal(pay({ payments: [{ amount: 5 }] })[0], "none");
+  assert.deepEqual(pay({ amount: 5, lines: [{ currency: "KWD" }] }, { thresholdCurrency: "USD" }), ["currency", "KWD"]);
+});
+
+test("a structure that contains itself or is too deep can't be read", () => {
+  const loop: unknown[] = [];
+  loop.push(loop, loop);
+  assert.equal(pay({ amount: 1, payments: loop })[0], "unreadable");
+  let deep: unknown = { note: "x" };
+  for (let i = 0; i < 40; i++) deep = [deep];
+  assert.equal(pay({ amount: 1, payments: deep })[0], "unreadable");
+});
+
+test("a long nested text is read in linear time", () => {
+  for (const memo of ["[" + "'".repeat(300_000), '["' + "\\".repeat(300_000), "[" + "{".repeat(300_000), "[" + ' "a" '.repeat(60_000), "[" + "a:".repeat(150_000)]) {
+    const t = performance.now();
+    pay({ amount: 1, memo });
+    assert.ok(performance.now() - t < 2000, memo.slice(0, 10));
+  }
 });

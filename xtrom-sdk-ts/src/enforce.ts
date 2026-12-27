@@ -793,24 +793,175 @@ export function isAmountArg(name: string, extra?: Set<string>): boolean {
   return false;
 }
 export const isCurrencyArg = (name: string): boolean => nameTokens(name).includes("currency");
-/** The money rule's reading of a call (core.assess_money). */
+/** Wider than isAmountArg: "totalAmount" and "amounts" count too (core._mentions_amount). It only ever adds an amount
+ *  to a call that already names one, so it can make the money rule stricter and never looser. */
+function mentionsAmount(name: string, extra?: Set<string>): boolean {
+  const n = name.toLowerCase();
+  return isAmountArg(name, extra) || (n.includes("amount") && !n.includes("currency"));
+}
+
+const NESTED_MONEY_DEPTH = 32;
+const NESTED_MONEY_VALUES = 100_000;   // values visited in one call, so a structure that contains itself ends
+const JSON_ESCAPES: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const isQuote = (c: string): boolean => c === "\"" || c === "'";
+const isNameChar = (c: string): boolean => /^[A-Za-z0-9_$-]$/.test(c);
+const skipWs = (t: string, i: number): number => {
+  while (i < t.length && isWs(t[i])) i++;
+  return i;
+};
+
+/** The quoted text starting at t[i] and the index after it, JSON escapes decoded. null when it never ends. */
+function quotedAt(t: string, i: number): [string, number] | null {
+  const q = t[i++];
+  const out: string[] = [];
+  while (i < t.length && t[i] !== q) {
+    if (t[i] !== "\\" || i + 1 >= t.length) { out.push(t[i++]); continue; }
+    const e = t[i + 1];
+    i += 2;
+    if (e === "u" && /^[0-9a-fA-F]{4}$/.test(t.slice(i, i + 4))) {
+      const cp = parseInt(t.slice(i, i + 4), 16);
+      out.push(cp >= 0xd800 && cp < 0xe000 ? "\ufffd" : String.fromCharCode(cp));
+      i += 4;
+    } else out.push(Object.hasOwn(JSON_ESCAPES, e) ? JSON_ESCAPES[e] : e);
+  }
+  return i < t.length ? [out.join(""), i + 1] : null;
+}
+
+/** Every amount and currency below the top level of a money call (core._NestedMoney): structured values are walked;
+ *  text that starts with [ or { is scanned for `name: value` pairs without parsing it, so repeated names, a second
+ *  document, single quotes and bare names are all seen. Identical in every runtime (fuzz_golden.json). */
+class NestedMoney {
+  readonly amounts: number[] = [];
+  readonly currencies: string[] = [];   // upper-cased; "?" when it can't be read
+  unreadable = false;
+  private left = NESTED_MONEY_VALUES;
+  private readonly extra?: Set<string>;
+  constructor(extra?: Set<string>) { this.extra = extra; }
+
+  get found(): boolean { return this.amounts.length > 0 || this.unreadable; }
+  /** Sorted, so the sum is the same whatever order a runtime walks an object in. */
+  total(): number { return [...this.amounts].sort((a, b) => a - b).reduce((a, b) => a + b, 0); }
+
+  /** Record a named value. false: the name is neither an amount nor a currency. */
+  private pair(name: string, raw: unknown): boolean {
+    if (mentionsAmount(name, this.extra)) {
+      const [amt, cur] = readAmount(raw);
+      if (amt === null) this.unreadable = true;
+      else {
+        this.amounts.push(amt);
+        if (cur) this.currencies.push(cur);
+      }
+      return true;
+    }
+    if (name.toLowerCase().includes("currency")) {
+      this.currencies.push(typeof raw === "string" ? trimWs(raw).toUpperCase() : "?");
+      return raw === null || typeof raw !== "object";
+    }
+    return false;
+  }
+
+  walk(v: unknown, depth = 0): void {
+    if (v instanceof Uint8Array) v = new TextDecoder().decode(v);
+    if (typeof v === "string") {
+      const start = skipWs(v, 0);
+      if (v[start] !== "[" && v[start] !== "{") return;
+      if (depth >= NESTED_MONEY_DEPTH) this.unreadable = true;
+      else this.scan(v.slice(start), depth + 1);
+      return;
+    }
+    if (v === null || typeof v !== "object") return;
+    const pairs: [string, unknown][] =
+      v instanceof Map ? [...v].map(([k, x]): [string, unknown] => [String(k), x])
+        : Array.isArray(v) || v instanceof Set ? [...v].map((x): [string, unknown] => ["", x])
+          : Object.entries(v);
+    this.left -= pairs.length;
+    if (pairs.length > 0 && (depth >= NESTED_MONEY_DEPTH || this.left < 0)) { this.unreadable = true; return; }
+    for (const [k, x] of pairs) {
+      if (this.unreadable) return;
+      if (!this.pair(k, x)) this.walk(x, depth + 1);
+    }
+  }
+
+  private scan(t: string, depth: number): void {
+    const n = t.length;
+    let prev = "";   // the last character that isn't whitespace: a quote opens only after [ { ( , or :
+    let i = 0;
+    while (i < n && !this.unreadable) {
+      const c = t[i];
+      const opens = isQuote(c) && prev !== "" && "[{(,:".includes(prev);
+      const quoted = opens ? quotedAt(t, i) : null;
+      let word: string;
+      if (quoted) [word, i] = quoted;
+      else if (isNameChar(c)) {
+        let j = i;
+        while (j < n && isNameChar(t[j])) j++;
+        word = t.slice(i, j);
+        i = j;
+      } else {
+        if (!isWs(c)) prev = c;
+        i++;
+        continue;
+      }
+      prev = "a";
+      const colon = skipWs(t, i);
+      if (t[colon] !== ":") {
+        if (quoted) this.walk(word, depth);   // text that may hold more structure of its own
+        continue;
+      }
+      i = colon + 1;
+      prev = ":";
+      if (!mentionsAmount(word, this.extra) && !word.toLowerCase().includes("currency")) continue;
+      i = skipWs(t, i);
+      let raw: string | null = null;   // nothing, a list or an object: not an amount that can be read
+      const value = i < n && isQuote(t[i]) ? quotedAt(t, i) : null;
+      if (value) [raw, i] = value;
+      else if (i < n && t[i] !== "[" && t[i] !== "{") {
+        let j = i;
+        while (j < n && !",]}".includes(t[j]) && !isWs(t[j])) j++;
+        raw = t.slice(i, j);
+        i = j;
+      }
+      if (raw !== null) prev = "a";
+      this.pair(word, raw);
+    }
+  }
+}
+
+/** The money rule's reading of a call (core.assess_money): the larger of the largest top-level amount and the sum of
+ *  every amount inside the call's lists, objects and JSON text. A call whose only amounts are nested is still "none":
+ *  nested amounts can make a call wait, never let one through. */
 export function assessMoney(args: Record<string, unknown>, policy?: Policy): ["ok" | "none" | "unreadable" | "currency", number, string] {
   const want = trimWs(String(policy?.thresholdCurrency ?? "")).toUpperCase();
   const amounts: number[] = [];
+  let named = false;
+  const nested = new NestedMoney(policy?.amountArgs);
   for (const k of Object.keys(args)) {
     const raw = rawOf(args[k]);
-    if (isAmountArg(k, policy?.amountArgs)) {
+    const direct = isAmountArg(k, policy?.amountArgs);
+    if (direct || (!(want && isCurrencyArg(k)) && mentionsAmount(k))) {
       const [amt, cur] = readAmount(raw);
       if (amt === null) return ["unreadable", 0, ""];
       if (want && cur && cur !== want) return ["currency", 0, cur];
       amounts.push(amt);
+      named ||= direct;
     } else if (want && isCurrencyArg(k)) {
       const cur = typeof raw === "string" ? trimWs(raw).toUpperCase() : "";
       if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
-    }
+    } else nested.walk(raw);
   }
-  if (amounts.length === 0) return ["none", 0, ""];
-  return ["ok", Math.max(...amounts), ""];
+  if (!named) return ["none", 0, ""];
+  if (nested.unreadable) return ["unreadable", 0, ""];
+  if (want) {
+    for (const cur of nested.currencies) if (cur !== want) return ["currency", 0, isCode(cur) ? cur : "?"];
+  }
+  return ["ok", Math.max(...amounts, nested.total()), ""];
+}
+
+/** The call carries amounts below its top level, so its `amount` alone doesn't say how much it moves. */
+function hasNestedAmount(args: Record<string, unknown>): boolean {
+  const nested = new NestedMoney();
+  for (const k of Object.keys(args)) if (!isAmountArg(k)) nested.walk(rawOf(args[k]));
+  return nested.found;
 }
 
 // Python float() semantics: "1_000_000", "inf" and " 12 " parse; "0x10", "" and objects do not.
@@ -1310,7 +1461,7 @@ export function targetSignals(args: Record<string, unknown>, allow: Set<string> 
     if (path !== null) out.path_class = pathClass(path);
     out.arg_bytes = bytesBucket(total);
     const amt = amountOf(args);
-    if (amt !== null && Number.isFinite(amt)) out.amount_band = amountBand(amt);
+    if (amt !== null && Number.isFinite(amt) && !hasNestedAmount(args)) out.amount_band = amountBand(amt);
     const raw: Record<string, unknown> = {};
     for (const k of Object.keys(args)) raw[k] = rawOf(args[k]);
     const data = argDataClasses(raw, (k) => isDestinationArg(k));

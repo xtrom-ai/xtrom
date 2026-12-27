@@ -1236,39 +1236,230 @@ enum Money {
     Currency(String),
 }
 
+/// Wider than [`is_amount_arg`]: `totalAmount` and `amounts` count too (`xtrom.core._mentions_amount`). It only ever
+/// adds an amount to a call that already names one, so it can make the money rule stricter and never looser.
+fn mentions_amount(name: &str, extra: &[String]) -> bool {
+    let n = name.to_lowercase();
+    is_amount_arg(name)
+        || extra.iter().any(|a| a.to_lowercase() == n)
+        || (n.contains("amount") && !n.contains("currency"))
+}
+
+const NESTED_MONEY_DEPTH: usize = 32;
+
+fn is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-')
+}
+
+fn skip_ws_at(t: &[char], mut i: usize) -> usize {
+    while i < t.len() && is_ws(t[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The quoted text starting at `t[i]` and the index after it, JSON escapes decoded. `None` when it never ends.
+fn quoted_at(t: &[char], mut i: usize) -> Option<(String, usize)> {
+    let quote = t[i];
+    i += 1;
+    let mut out = String::new();
+    while i < t.len() && t[i] != quote {
+        if t[i] != '\\' || i + 1 >= t.len() {
+            out.push(t[i]);
+            i += 1;
+            continue;
+        }
+        let escaped = t[i + 1];
+        i += 2;
+        let hex = (escaped == 'u')
+            .then(|| t.get(i..i + 4))
+            .flatten()
+            .and_then(|h| h.iter().try_fold(0, |n, c| Some(n * 16 + c.to_digit(16)?)));
+        if let Some(cp) = hex {
+            out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+            i += 4;
+            continue;
+        }
+        out.push(match escaped {
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            other => other,
+        });
+    }
+    (i < t.len()).then_some((out, i + 1))
+}
+
+/// Every amount and currency inside a money call's JSON text (`xtrom.core._NestedMoney`). Text that starts with `[` or
+/// `{` is scanned for `name: value` pairs without parsing it, so repeated names, a second document, single quotes and
+/// bare names are all seen. Identical in every runtime (`fuzz_golden.json`).
+struct NestedMoney<'p> {
+    extra: &'p [String],
+    amounts: Vec<f64>,
+    currencies: Vec<String>,
+    unreadable: bool,
+}
+
+impl NestedMoney<'_> {
+    /// Sorted, so the sum is the same in every runtime.
+    fn total(&mut self) -> f64 {
+        self.amounts.sort_by(f64::total_cmp);
+        self.amounts.iter().sum()
+    }
+
+    fn walk(&mut self, v: &str, depth: usize) {
+        let t = v.trim_start_matches(is_ws);
+        if !t.starts_with(['[', '{']) {
+            return;
+        }
+        if depth >= NESTED_MONEY_DEPTH {
+            self.unreadable = true;
+            return;
+        }
+        self.scan(&t.chars().collect::<Vec<_>>(), depth + 1);
+    }
+
+    fn pair(&mut self, name: &str, raw: Option<&str>) {
+        if mentions_amount(name, self.extra) {
+            let Some((amt, cur)) = raw.and_then(read_amount) else {
+                self.unreadable = true;
+                return;
+            };
+            self.amounts.push(amt);
+            if !cur.is_empty() {
+                self.currencies.push(cur);
+            }
+        } else {
+            self.currencies.push(
+                raw.map_or_else(|| "?".to_string(), |r| r.trim_matches(is_ws).to_uppercase()),
+            );
+        }
+    }
+
+    fn scan(&mut self, t: &[char], depth: usize) {
+        let mut prev = '\0'; // the last char that isn't whitespace: a quote opens only after [ { ( , or :
+        let mut i = 0;
+        while i < t.len() && !self.unreadable {
+            let c = t[i];
+            let opens = matches!(c, '"' | '\'') && matches!(prev, '[' | '{' | '(' | ',' | ':');
+            let quoted = if opens { quoted_at(t, i) } else { None };
+            let is_quoted = quoted.is_some();
+            let word = if let Some((w, end)) = quoted {
+                i = end;
+                w
+            } else if is_name_char(c) {
+                let start = i;
+                while i < t.len() && is_name_char(t[i]) {
+                    i += 1;
+                }
+                t[start..i].iter().collect()
+            } else {
+                if !is_ws(c) {
+                    prev = c;
+                }
+                i += 1;
+                continue;
+            };
+            prev = 'a';
+            let colon = skip_ws_at(t, i);
+            if t.get(colon) != Some(&':') {
+                if is_quoted {
+                    self.walk(&word, depth); // text that may hold more structure of its own
+                }
+                continue;
+            }
+            i = colon + 1;
+            prev = ':';
+            if !mentions_amount(&word, self.extra) && !word.to_lowercase().contains("currency") {
+                continue;
+            }
+            i = skip_ws_at(t, i);
+            // Nothing, a list or an object is not an amount that can be read.
+            let mut raw = None;
+            if let Some((v, end)) = t
+                .get(i)
+                .filter(|c| matches!(c, '"' | '\''))
+                .and_then(|_| quoted_at(t, i))
+            {
+                raw = Some(v);
+                i = end;
+            } else if i < t.len() && !matches!(t[i], '[' | '{') {
+                let start = i;
+                while i < t.len() && !matches!(t[i], ',' | ']' | '}') && !is_ws(t[i]) {
+                    i += 1;
+                }
+                raw = Some(t[start..i].iter().collect());
+            }
+            if raw.is_some() {
+                prev = 'a';
+            }
+            self.pair(&word, raw.as_deref());
+        }
+    }
+}
+
+/// The amount is the larger of the largest top-level amount and the sum of every amount inside the call's JSON text. A
+/// call whose only amounts are nested is still [`Money::NoAmount`]: nested amounts can make a call wait, never let one
+/// through.
 fn assess_money(args: &[(&str, &Value<'_>)], p: &Policy) -> Money {
-    let want = p
-        .threshold_currency
-        .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
-        .to_uppercase();
-    let mut amounts: Vec<f64> = Vec::new();
+    let want = p.threshold_currency.trim_matches(is_ws).to_uppercase();
+    let bad_currency = |cur: &str| {
+        Money::Currency(if is_code(cur) {
+            cur.to_string()
+        } else {
+            "?".to_string()
+        })
+    };
+    let mut worst = 0.0_f64;
+    let mut named = false;
+    let mut nested = NestedMoney {
+        extra: &p.amount_args,
+        amounts: Vec::new(),
+        currencies: Vec::new(),
+        unreadable: false,
+    };
     for (k, v) in args {
-        let extra = p
-            .amount_args
-            .iter()
-            .any(|a| a.to_lowercase() == k.to_lowercase());
-        if is_amount_arg(k) || extra {
+        let direct = is_amount_arg(k)
+            || p.amount_args
+                .iter()
+                .any(|a| a.to_lowercase() == k.to_lowercase());
+        let is_currency = !want.is_empty() && has_token(k, "currency");
+        if direct || (!is_currency && mentions_amount(k, &[])) {
             let Some((amt, cur)) = read_amount(v.data) else {
                 return Money::Unreadable;
             };
             if !want.is_empty() && !cur.is_empty() && cur != want {
                 return Money::Currency(cur);
             }
-            amounts.push(amt);
-        } else if !want.is_empty() && has_token(k, "currency") {
-            let cur = v
-                .data
-                .trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
-                .to_uppercase();
+            worst = worst.max(amt);
+            named |= direct;
+        } else if is_currency {
+            let cur = v.data.trim_matches(is_ws).to_uppercase();
             if cur != want {
-                return Money::Currency(if is_code(&cur) { cur } else { "?".to_string() });
+                return bad_currency(&cur);
             }
+        } else {
+            nested.walk(v.data, 0);
         }
     }
-    if amounts.is_empty() {
+    if !named {
         return Money::NoAmount;
     }
-    Money::Ok(amounts.iter().copied().fold(f64::MIN, f64::max))
+    if nested.unreadable {
+        return Money::Unreadable;
+    }
+    if !want.is_empty() {
+        if let Some(cur) = nested.currencies.iter().find(|c| **c != want) {
+            return bad_currency(cur);
+        }
+    }
+    Money::Ok(worst.max(nested.total()))
 }
 
 /// Extract a destination-host key from typical egress-argument shapes.

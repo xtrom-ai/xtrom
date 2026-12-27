@@ -24,8 +24,8 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, is_dataclass
 from decimal import Decimal
 from enum import Enum
 from typing import Any
@@ -2461,7 +2461,7 @@ def target_signals(args: dict, allowlist: Iterable[str] = ()) -> dict:
             out["path_class"] = path_class(path)
         out["arg_bytes"] = _bytes_bucket(total)
         amt = _amount_of(args)
-        if amt is not None and math.isfinite(amt):
+        if amt is not None and math.isfinite(amt) and not _has_nested_amount(args):
             out["amount_band"] = _amount_band(amt)
         data = arg_data_classes(args)
         if data:
@@ -2729,29 +2729,233 @@ def is_currency_arg(name: str) -> bool:
     return "currency" in _name_tokens(name)
 
 
+def _mentions_amount(name: str, extra: Iterable[str] = ()) -> bool:
+    """Wider than is_amount_arg: "totalAmount" and "amounts" count too. It only ever adds an amount to a call that
+    already names one, so it can make the money rule stricter and never looser. A name that also says "currency" is
+    not an amount ("amountCurrency")."""
+    n = str(name).lower()
+    return is_amount_arg(name, extra) or ("amount" in n and "currency" not in n)
+
+
+# How deep an amount is looked for inside lists, objects and JSON text. Deeper than this counts as an amount that can't
+# be read, so a person decides.
+_NESTED_MONEY_DEPTH = 32
+_NESTED_MONEY_VALUES = 100_000  # values visited in one call, so a structure that contains itself ends
+_WS = " \t\r\n"
+_QUOTES = "\"'"
+_JSON_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+class _NestedMoney:
+    """Every amount and currency below the top level of a money call (GHSA-g7p6-73hv-wv2c).
+
+    Structured values are walked. Text that starts with [ or { is scanned for `name: value` pairs without parsing it,
+    so repeated names, a second document after the first, single quotes and bare names are all seen: a tool may read
+    text a strict parser refuses. Identical in every runtime (fuzz_golden.json)."""
+
+    def __init__(self, extra: Iterable[str] = ()) -> None:
+        self.extra = {str(e).lower() for e in extra}
+        self.amounts: list[float] = []
+        self.currencies: list[str] = []  # upper-cased; "?" when it can't be read
+        self.unreadable = False
+        self._left = _NESTED_MONEY_VALUES
+
+    @property
+    def found(self) -> bool:
+        return bool(self.amounts) or self.unreadable
+
+    def total(self) -> float:
+        return float(sum(sorted(self.amounts)))  # sorted: the same sum whatever order a runtime walks an object in
+
+    def _amount(self, raw: Any) -> None:
+        amt, cur = read_amount(raw)
+        if amt is None:
+            self.unreadable = True
+            return
+        self.amounts.append(amt)
+        if cur:
+            self.currencies.append(cur)
+
+    def _pair(self, name: str, raw: Any) -> bool:
+        """Record a named value. False: the name is neither an amount nor a currency."""
+        if _mentions_amount(name, self.extra):
+            self._amount(raw)
+            return True
+        if "currency" in name.lower():
+            self.currencies.append(raw.strip(_WS).upper() if isinstance(raw, str) else "?")
+            return not isinstance(raw, (dict, list, tuple))
+        return False
+
+    def walk(self, v: Any, depth: int = 0) -> None:
+        if isinstance(v, (bytes, bytearray)):
+            v = bytes(v).decode("utf-8", "replace")
+        if isinstance(v, str):
+            t = v.lstrip(_WS)
+            if t[:1] in ("[", "{"):
+                if depth >= _NESTED_MONEY_DEPTH:
+                    self.unreadable = True
+                else:
+                    self._scan(t, depth + 1)
+            return
+        if v is None or isinstance(v, (bool, numbers.Number)):
+            return
+        if isinstance(v, Mapping):
+            pairs: list[tuple[Any, Any]] = list(v.items())
+        elif isinstance(v, tuple) and hasattr(v, "_fields"):  # a named tuple
+            pairs = list(zip(v._fields, v, strict=False))
+        elif isinstance(v, (list, tuple, set, frozenset)):
+            pairs = [("", x) for x in v]
+        else:
+            pairs = _model_fields(v)
+        self._left -= len(pairs)
+        if pairs and (depth >= _NESTED_MONEY_DEPTH or self._left < 0):
+            self.unreadable = True
+            return
+        for k, x in pairs:
+            if self.unreadable:
+                return
+            if not self._pair(str(k), x):
+                self.walk(x, depth + 1)
+
+    def _scan(self, t: str, depth: int) -> None:
+        i, n = 0, len(t)
+        prev = ""  # the last character that isn't whitespace: a quote opens only after [ { ( , or : ("don't" has none)
+        while i < n and not self.unreadable:
+            c = t[i]
+            opens = c in _QUOTES and prev != "" and prev in "[{(,:"
+            quoted = _quoted(t, i) if opens else None
+            if quoted is not None:
+                word, i = quoted
+            elif _is_name_char(c):
+                j = i
+                while j < n and _is_name_char(t[j]):
+                    j += 1
+                word, i = t[i:j], j
+            else:
+                if c not in _WS:
+                    prev = c
+                i += 1
+                continue
+            prev = "a"
+            j = _skip_ws(t, i)
+            if j >= n or t[j] != ":":
+                if quoted is not None:
+                    self.walk(word, depth)  # text that may hold more structure of its own
+                continue
+            i, prev = j + 1, ":"
+            if not _mentions_amount(word, self.extra) and "currency" not in word.lower():
+                continue
+            i = _skip_ws(t, i)
+            raw: str | None = None  # nothing, a list or an object: not an amount that can be read
+            value = _quoted(t, i) if i < n and t[i] in _QUOTES else None
+            if value is not None:
+                raw, i = value
+            elif i < n and t[i] not in "[{":
+                j = i
+                while j < n and t[j] not in ",]}" and t[j] not in _WS:
+                    j += 1
+                raw, i = t[i:j], j
+            if raw is not None:
+                prev = "a"
+            self._pair(word, raw)
+
+
+def _is_name_char(c: str) -> bool:
+    return c.isascii() and (c.isalnum() or c in "_$-")
+
+
+def _skip_ws(t: str, i: int) -> int:
+    while i < len(t) and t[i] in _WS:
+        i += 1
+    return i
+
+
+def _model_fields(v: Any) -> list[tuple[Any, Any]]:
+    """The fields of a dataclass, Pydantic model or attrs object. Any other object is not data (a client, a session):
+    it isn't looked into."""
+    cls = type(v)
+    if is_dataclass(cls):
+        names: Iterable[str] = cls.__dataclass_fields__
+    elif hasattr(cls, "__attrs_attrs__"):
+        names = [a.name for a in cls.__attrs_attrs__]
+    else:
+        fields = getattr(cls, "__pydantic_fields__", None) or getattr(cls, "__fields__", None)
+        if not isinstance(fields, Mapping):
+            return []
+        names = [*fields, *(getattr(v, "__pydantic_extra__", None) or {})]
+    return [(n, getattr(v, n)) for n in names if hasattr(v, n)]
+
+
+def _quoted(t: str, i: int) -> tuple[str, int] | None:
+    """The quoted text starting at t[i] and the index after it, JSON escapes decoded. None when it never ends."""
+    q, n = t[i], len(t)
+    i += 1
+    out: list[str] = []
+    while i < n and t[i] != q:
+        if t[i] != "\\" or i + 1 >= n:
+            out.append(t[i])
+            i += 1
+            continue
+        e = t[i + 1]
+        i += 2
+        if e == "u" and i + 4 <= n and all(h in _HEX_DIGITS for h in t[i : i + 4]):
+            cp = int(t[i : i + 4], 16)
+            out.append("\ufffd" if 0xD800 <= cp < 0xE000 else chr(cp))
+            i += 4
+        else:
+            out.append(_JSON_ESCAPES.get(e, e))
+    return ("".join(out), i + 1) if i < n else None
+
+
 def assess_money(args: dict[str, Value], policy: Policy) -> tuple[str, float, str]:
-    """The money rule's reading of a call: ("ok", largest amount, ""), or a reason to ask a person:
+    """The money rule's reading of a call: ("ok", amount, ""), or a reason to ask a person:
     ("none", 0, "") no amount argument, ("unreadable", 0, "") an amount it can't read, or ("currency", 0, code) an
-    amount or currency argument in a currency other than policy.threshold_currency (only when that is set)."""
+    amount or currency in a currency other than policy.threshold_currency (only when that is set).
+
+    The amount is the larger of: the largest top-level amount, and the sum of every amount inside the call's lists,
+    objects and JSON text (a batch is worth what its payments add up to). A call whose only amounts are nested is
+    still "none", as before: nested amounts can make a call wait, never let one through."""
     want = str(policy.threshold_currency or "").strip(" \t\r\n").upper()
     amounts: list[float] = []
+    named = False
+    nested = _NestedMoney(policy.amount_args)
     for k, v in args.items():
         raw = v.data if isinstance(v, Value) else v
-        if is_amount_arg(k, policy.amount_args):
+        direct = is_amount_arg(k, policy.amount_args)
+        if direct or (not (want and is_currency_arg(k)) and _mentions_amount(k)):
             amt, cur = read_amount(raw)
             if amt is None:
                 return "unreadable", 0.0, ""
             if want and cur and cur != want:
                 return "currency", 0.0, cur
             amounts.append(amt)
+            named = named or direct
         elif want and is_currency_arg(k):
             # A dedicated currency field is unambiguous, so its letters may be any case ("usd").
             cur = raw.strip(" \t\r\n").upper() if isinstance(raw, str) else ""
             if cur != want:
                 return "currency", 0.0, cur if _is_code(cur) else "?"
-    if not amounts:
+        else:
+            nested.walk(raw)
+    if not named:
         return "none", 0.0, ""
-    return "ok", max(amounts), ""
+    if nested.unreadable:
+        return "unreadable", 0.0, ""
+    if want:
+        for cur in sorted(nested.currencies):
+            if cur != want:
+                return "currency", 0.0, cur if _is_code(cur) else "?"
+    return "ok", max(*amounts, nested.total()), ""
+
+
+def _has_nested_amount(args: dict[str, Value]) -> bool:
+    """The call carries amounts below its top level, so its `amount` alone doesn't say how much it moves."""
+    nested = _NestedMoney()
+    for k, v in args.items():
+        if not is_amount_arg(k):
+            nested.walk(v.data if isinstance(v, Value) else v)
+    return nested.found
 
 
 def _amount_of(args: dict[str, Value]) -> float | None:

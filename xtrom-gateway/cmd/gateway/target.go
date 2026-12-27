@@ -310,7 +310,7 @@ func computeTarget(args map[string]Arg, allow map[string]bool) targetSignals {
 		t.PathClass = pathClassOf(path)
 	}
 	t.ArgBytes = bytesBucket(total)
-	if amt, ok := amountOf(args); ok && !math.IsInf(amt, 0) && !math.IsNaN(amt) {
+	if amt, ok := amountOf(args); ok && !math.IsInf(amt, 0) && !math.IsNaN(amt) && !hasNestedAmount(args) {
 		t.AmountBand = amountBand(amt)
 	}
 	t.ArgData = argDataClasses(args)
