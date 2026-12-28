@@ -25,7 +25,7 @@ const OP_TABLE: Array<[string, RegExp]> = [
   ["input", /^(type(_text)?|fill(_form|_in)?|form_input|select_option|select|set_value)$/],
   ["interact", /^(click(_at)?|double_click|drag|hover|tap|act)$/],
   ["observe", new RegExp(String.raw`^(snapshot|take_snapshot|screenshot|take_screenshot|\w*console_messages?|\w*network_requests?`
-    + String.raw`|tabs|tabs_context(_mcp)?|list_pages|select_page|close(_page)?|resize(_page|_window)?|wait(_for)?`
+    + String.raw`|tabs|tabs_context(_mcp)?|tabs_close(_mcp)?|list_pages|select_page|close(_page)?|resize(_page|_window)?|wait(_for)?`
     + String.raw`|find|read_page|get_page_text|get_text|extract|observe|navigate_back|navigate_forward|go_back`
     + String.raw`|go_forward|emulate(_media)?|pdf_save|get_config|lighthouse_audit|get_css_styles|performance_\w+`
     + String.raw`|\w*heapsnapshot\w*|screencast_\w+|list_\w+|get_\w+|install|session_create|session_close)$`)],

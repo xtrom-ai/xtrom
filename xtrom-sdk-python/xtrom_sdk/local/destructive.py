@@ -21,6 +21,8 @@ _TARGETS = frozenset(
     "/ /* ~ ~/ ~/* $HOME $HOME/ $HOME/* ${HOME} ${HOME}/ ${HOME}/* . ./ ./* .. ../ * "
     "/Users /home /root /etc /usr /var /opt /System".split(" ")
 )
+# `$'…'` escapes; one that names a character by its code is marked with a NUL, not decoded.
+_ANSI = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
 _RESERVED = frozenset("{ } ! if then elif else do while until".split(" "))
 # Wrappers that run the command after them, with their options that take a value.
 _WRAPPERS = {
@@ -317,7 +319,7 @@ def _commands(src: str, ps: bool, depth: int) -> list[_Cmd] | None:
             while i < n and src[i] != "'":
                 if src[i] == "\\" and i + 1 < n:
                     i += 1
-                    buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(src[i], src[i]))
+                    buf.append(_ANSI.get(src[i], "\0" + src[i]))
                 else:
                     buf.append(src[i])
                 i += 1

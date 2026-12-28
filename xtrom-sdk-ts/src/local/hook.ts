@@ -19,7 +19,9 @@ import { ensureShipper, spoolEvent } from "./spool.ts";
 import { inspectResult } from "../inspect.ts";
 import { DEFAULT_AGENT, getAdapter, POST, PRE, type HookOutput } from "./agents.ts";
 import { classifyBrowser, type BrowserKind, type BrowserOp } from "./browser.ts";
-import { findDestructive } from "./destructive.ts";
+import { findDestructive, readCommands } from "./destructive.ts";
+import { keyLike } from "./key-like.ts";
+import { judgeLocal } from "./known-local.ts";
 
 export const STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_ORIGINS = 64;
@@ -31,8 +33,11 @@ export const mcpWords = (toolName: string) => toolName.replace(/([a-z0-9])([A-Z]
 const DESTRUCTIVE_RE = /(^|[;&|()\s])(rm\s+-[A-Za-z]*[rf]|sudo\b|chmod\b|chown\b|dd\b|mkfs|git\s+(reset\s+--hard|clean\s+-[A-Za-z]*f|push\s+.*--force))/i;
 // Context taint gates what can LEAVE the machine or destroy state. Local edits and benign shell stay
 // visible in the developer's diff/terminal, so prompting on every one after a web fetch is noise.
-const LOCAL_ONLY = new Set(["write_file", "local_shell", "list_dir", "read_file"]);
+const LOCAL_ONLY = new Set(["write_file", "local_shell", "list_dir", "read_file", "agent_tool"]);
 const SECRET_PATH_RE = /(~?\/\.ssh\/(id_[A-Za-z0-9_-]+|.*key)|\.env\b|credentials|token|secret)/i;
+// In a command or script the bare words are mostly names (`max_tokens`, `secretHint`), so there it takes something that
+// holds or returns one: a secret file or directory, a variable, a CLI's print-token command.
+const SECRET_REF_RE = /\/\.ssh\/|\bid_(?:rsa|dsa|ecdsa|ed25519)|(?<![A-Za-z0-9_\])}])\.env\b|\.(?:netrc|npmrc|pypirc|pgpass|git-credentials|kube\/config|docker\/config|aws\/)|(?<![A-Za-z0-9_-])credentials(?![A-Za-z0-9_-])|application_default_credentials|\$\{?[A-Za-z0-9_]*(?:token|secret|passw|api_?key|credential)|environ[^\n]{0,40}(?:token|secret|passw|key|credential)|process\.env\b|[A-Za-z0-9_.-]*(?:secret|token|credential|passw)[A-Za-z0-9_-]*\.(?:json|ya?ml|txt|env|toml|pem|key|ini|cfg|csv)\b|\.(?:pem|p12|pfx|keystore)\b|(?<![A-Za-z0-9_-])secrets?\/|\b(?:get|create|describe|list|read)[ \t]+secrets?\b|auth[ \t]+token|access-token|get-secret|secretsmanager|with-decryption|find-(?:generic|internet)-password|get-login-password/i;
 // URLs are matched only against precise credential patterns (?api_key=…, AKIA…, ghp_…). The path
 // and entropy heuristics run on the rest: a long docs URL is high-entropy, and "tokenizers" in a
 // path is not a credential — treating either as a secret denied ordinary WebFetch/curl calls.
@@ -66,57 +71,18 @@ const AGENT_SETTINGS_RE = new RegExp([
   String.raw`|\.devin[/\\]+(hooks\.v1\.json|config(\.local)?\.json)|(^|[/\\])devin[/\\]+config\.json`,
 ].join("|"), "i");
 
-// After untrusted input, shell runs silently only if every segment is a recognised local developer
-// command; anything else asks. Mirrors hook.py rule for rule (checked by the differential test).
-const SHELL_META_RE = /\$\(|`|<\(|>\(|\/dev\/(tcp|udp)\/|(^|[\s;&|(])(eval|exec|source|xargs)\b/;
-const SEGMENT_SPLIT_RE = /&&|\|\||[;|&\n]/;
+/** Assignments in front of a command, for the reporting class below. */
 const ENV_PREFIX_RE = /^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
-const SAFE_HEADS = new Set([
-  "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "grep", "rg", "sort", "uniq", "cut",
-  "tr", "diff", "tree", "which", "file", "stat", "du", "df", "date", "true", "false", "cd", "mkdir",
-  "touch", "cp", "mv", "ln", "jq", "basename", "dirname", "realpath", "find",
-  "tsc", "eslint", "prettier", "ruff", "mypy", "black", "pytest", "jest", "vitest", "make",
-]);
-const SAFE_SUBCOMMANDS: Record<string, Set<string>> = {
-  git: new Set(["status", "diff", "log", "show", "add", "commit", "branch", "checkout", "switch",
-    "restore", "stash", "rev-parse", "merge", "rebase", "blame", "ls-files", "mv", "rm", "init", "tag"]),
-  npm: new Set(["test", "t", "run", "lint", "build"]),
-  pnpm: new Set(["test", "t", "run", "lint", "build"]),
-  yarn: new Set(["test", "run", "lint", "build"]),
-  bun: new Set(["test", "run"]),
-  cargo: new Set(["test", "build", "check", "fmt", "clippy"]),
-  go: new Set(["test", "build", "vet", "fmt"]),
-};
-const PY_SAFE_MODULES = new Set(["pytest", "unittest", "mypy", "ruff", "black"]);
-const FIND_EXEC = new Set(["-exec", "-execdir", "-delete", "-ok", "-okdir"]);
 const GH_RE = /(^|[;&|()\s])gh\s+\S/i;
 
-export function isKnownLocal(command: string): boolean {
-  if (SHELL_META_RE.test(command)) return false;
-  const segments = command.split(SEGMENT_SPLIT_RE).map((x) => x.trim());
-  if (!segments.some(Boolean)) return false;
-  for (const seg of segments) {
-    if (!seg) continue;
-    const toks = (seg + " ").replace(ENV_PREFIX_RE, "").split(/\s+/).filter(Boolean);
-    if (!toks.length) continue;
-    const [head, ...rest] = toks;
-    if (Object.hasOwn(SAFE_SUBCOMMANDS, head)) {
-      if (!rest.length || !SAFE_SUBCOMMANDS[head].has(rest[0])) return false;
-    } else if (head === "python" || head === "python3") {
-      if (rest.length < 2 || rest[0] !== "-m" || !PY_SAFE_MODULES.has(rest[1])) return false;
-    } else if (head === "node") {
-      if (rest[0] !== "--test") return false;
-    } else if (!SAFE_HEADS.has(head)) {
-      return false;
-    }
-    if (head === "find" && rest.some((t) => FIND_EXEC.has(t))) return false;
-  }
-  return true;
-}
+/** Whether every command in the line is recognised local development work (known-local.ts). */
+export const isKnownLocal = (command: string): boolean => judgeLocal(command) === "local";
 
-export function secretHint(text: string): boolean {
+/** Whether text carries or names a secret. `code`: it is a command or script, so its parts are judged one by one. */
+export function secretHint(text: string, code = false): boolean {
   if (matchesSecretPattern(text)) return true;
   const rest = text.replace(URL_RE, " ");
+  if (code) return SECRET_REF_RE.test(rest) || keyLike(rest);
   return SECRET_PATH_RE.test(rest) || looksLikeSecret(rest);
 }
 
@@ -375,6 +341,7 @@ export function isUntrustedSource(toolName: string, input: Json = {}): boolean {
   if (toolName === "WebFetch" || toolName === "WebSearch" || toolName === "computer" || toolName.startsWith("mcp__")) return true;
   if (toolName === "Bash" || toolName === "PowerShell") {
     const cmd = String(input.command ?? "");
+    if (toolName === "Bash" && isKnownLocal(cmd)) return false; // `grep curl notes.md` names a fetch, it doesn't make one
     const a = bashAction(cmd);
     return a === "http_fetch" || a === "http_post" || GH_RE.test(cmd);
   }
@@ -414,24 +381,28 @@ const MCP_VERB_CLASS: Array<[string, string[]]> = [
 const SERVICE_RX = /^[A-Za-z0-9_.-]{1,48}$/;
 const SECRET_TYPES_BY_INDEX = ["aws_key", "aws_key", "github_token", "openai_key", "private_key", "assignment", "db_url"];
 
+const SHELL_BUILD_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun", "cargo", "go", "python", "python3", "node"]);
+
 function shellSegmentClass(seg: string): string {
   const toks = (seg + " ").replace(ENV_PREFIX_RE, "").split(/\s+/).filter(Boolean);
   if (!toks.length) return "shell.read";
   const head = toks[0];
   if (head === "git") return "shell.vcs";
-  if (head in SAFE_SUBCOMMANDS || SHELL_BUILD.has(head) || ["python", "python3", "node"].includes(head)) return "shell.build_test";
+  if (SHELL_BUILD.has(head) || SHELL_BUILD_RUNNERS.has(head)) return "shell.build_test";
   if (SHELL_FS_WRITE.has(head)) return "shell.fs_write";
   return "shell.read";
 }
 
 export function shellClass(command: string): string {
+  if (isKnownLocal(command)) {
+    const classes = (readCommands(command) ?? []).map((c) => shellSegmentClass(c.words.join(" ")));
+    return classes.length ? classes.reduce((a, b) => (SHELL_RANK.indexOf(b) > SHELL_RANK.indexOf(a) ? b : a)) : "shell.read";
+  }
   const action = bashAction(command);
   if (action === "git_push") return "shell.vcs_push";
   if (action === "http_post" || action === "http_fetch") return "shell.network";
   if (action === "local_destructive") return "shell.destructive";
-  if (!isKnownLocal(command)) return "shell.other";
-  const classes = command.split(SEGMENT_SPLIT_RE).map((x) => x.trim()).filter(Boolean).map(shellSegmentClass);
-  return classes.length ? classes.reduce((a, b) => (SHELL_RANK.indexOf(b) > SHELL_RANK.indexOf(a) ? b : a)) : "shell.read";
+  return "shell.other";
 }
 
 export function signalDetail(toolName: string, input: Json): Json {
@@ -466,21 +437,32 @@ export function signalDetail(toolName: string, input: Json): Json {
 }
 
 /** WHICH secret detectors fired (closed enum). Mirrors hook.py secret_types. */
-export function secretTypes(text: string): string[] {
+export const secretTypes = (text: string): string[] => secretKinds(text, false);
+
+function secretKinds(text: string, code: boolean): string[] {
   const found = new Set<string>();
   SECRET_TYPES_BY_INDEX.forEach((t, i) => { if (SECRET_RX[i].test(text)) found.add(t); });
   const rest = text.replace(URL_RE, " ");
-  if (SECRET_PATH_RE.test(rest)) found.add("path_hint");
-  if (!found.size && looksLikeSecret(rest)) found.add("high_entropy");
+  if ((code ? SECRET_REF_RE : SECRET_PATH_RE).test(rest)) found.add("path_hint");
+  if (!found.size && (code ? keyLike(rest) : looksLikeSecret(rest))) found.add("high_entropy");
   return [...found].sort();
 }
+
+// The coding agent's own bookkeeping: lists, questions to you, loading a tool or skill, starting a subagent (whose
+// calls come through this hook under the same session). None of it leaves the machine or changes a file.
+const AGENT_TOOLS = new Set(("TodoWrite TodoRead TaskCreate TaskUpdate TaskList TaskGet TaskOutput TaskStop ToolSearch "
+  + "AskUserQuestion EnterPlanMode ExitPlanMode Skill Agent Task SubagentHandback BashOutput KillShell LS NotebookRead LSP")
+  .split(" "));
 
 export function classifyTool(toolName: string, input: Json): [string, boolean] {
   if (toolName === "Read") return ["read_file", false];
   if (toolName === "Glob" || toolName === "Grep") return ["list_dir", false];
   if (toolName === "WebFetch" || toolName === "WebSearch") return ["http_fetch", false];
   if (["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName)) return ["write_file", true];
-  if (toolName === "Bash" || toolName === "PowerShell") return [bashAction(String(input.command ?? "")), true];
+  if (toolName === "Bash" || toolName === "PowerShell") {
+    const cmd = String(input.command ?? "");
+    return [toolName === "Bash" && isKnownLocal(cmd) ? "local_shell" : bashAction(cmd), true];
+  }
   const bop = classifyBrowser(toolName, input);
   if (bop) {
     const action = BROWSER_ACTION[bop.kind];
@@ -490,15 +472,16 @@ export function classifyTool(toolName: string, input: Json): [string, boolean] {
     const write = WRITE_MCP_RE.test(mcpWords(toolName));
     return [write ? "mcp_write" : "mcp_read", write];
   }
+  if (AGENT_TOOLS.has(toolName) && input.isolation !== "remote") return ["agent_tool", false];
   return ["tool_call", true];
 }
 
 export function localPolicy(): Policy {
   const p = defaultPolicy();
-  for (const a of ["local_shell", "local_destructive", "write_file", "git_push", "mcp_read", "mcp_write", "tool_call",
+  for (const a of ["local_shell", "local_destructive", "write_file", "git_push", "mcp_read", "mcp_write", "tool_call", "agent_tool",
     "execute_shell", "shell_unrecognized", ...Object.values(BROWSER_ACTION)]) p.capabilities.add(a);
   Object.assign(p.sensitivity!, {
-    local_shell: 1, local_destructive: 2, write_file: 1, git_push: 2, mcp_read: 0, mcp_write: 2, tool_call: 2,
+    local_shell: 1, local_destructive: 2, write_file: 1, git_push: 2, mcp_read: 0, mcp_write: 2, tool_call: 2, agent_tool: 0,
     shell_unrecognized: 2, browser_observe: 0, browser_input: 0, browser_interact: 0, browser_submit: 2,
     browser_exec: 2, browser_upload: 2, browser_credentials: 2,
   });
@@ -510,7 +493,7 @@ function inputOf(payload: Json): Json {
   return ti && typeof ti === "object" && !Array.isArray(ti) ? (ti as Json) : {};
 }
 
-const typedSecret = (t: string) => matchesSecretPattern(t) || looksLikeSecret(t);
+const typedSecret = (t: string, code = false) => matchesSecretPattern(t) || (code ? keyLike(t) : looksLikeSecret(t));
 
 // Content that tries to steer the model taints the session even from a local file (see hook.py
 // _STEERING_FLAGS); "truncated" is left out because large local files are routinely truncated.
@@ -521,7 +504,7 @@ export function secretGuard(toolName: string, input: Json, action: string, origi
   const tainted = origins.length > 0;
   if ((toolName === "Bash" || toolName === "PowerShell") && (action === "local_shell" || action === "shell_unrecognized")) {
     const cmd = String(input.command ?? "");
-    if (secretHint(cmd) && !(toolName === "Bash" && isKnownLocal(cmd))) {
+    if (secretHint(cmd, true) && !(toolName === "Bash" && isKnownLocal(cmd))) {
       return localDecision(tainted ? "BLOCK" : "STEP_UP", action, "local:secret",
         "This command uses what looks like a secret and isn't a recognised local developer command, so it may "
         + "send it somewhere" + (tainted ? " after the session read untrusted content." : ". Confirm it's something you asked for."),
@@ -549,7 +532,7 @@ export function browserGuard(op: BrowserOp, origins: string[]): Decision | null 
       + "cookies or storage, where signed-in sessions live. Confirm it's something you asked for.",
       "local.browser_credentials", origins);
   }
-  if (op.typed.some(typedSecret)) {
+  if (op.typed.some((t) => typedSecret(t, op.kind === "exec"))) {
     const tainted = origins.length > 0;
     return localDecision(tainted ? "BLOCK" : "STEP_UP", "browser_secret_entry", "local:browser",
       "This puts what looks like a secret into a web page"
@@ -564,7 +547,7 @@ export function decide(payload: Json, state: State, stateOk: boolean, client = "
   const input = inputOf(payload);
   let [action, isSink] = classifyTool(toolName, input);
   if (state.origins.length && (toolName === "Bash" || toolName === "PowerShell") && action === "local_shell"
-      && !(toolName === "Bash" && isKnownLocal(String(input.command ?? "")))) {
+      && !(toolName === "Bash" && judgeLocal(String(input.command ?? "")))) {
     action = "shell_unrecognized";
   }
   const secretGuarded = secretGuard(toolName, input, action, [...state.origins]);
@@ -581,14 +564,15 @@ export function decide(payload: Json, state: State, stateOk: boolean, client = "
   // Labeled directly when not a hint: trusted() would re-run the entropy backstop over URLs.
   const val = (name: string, data: unknown, hint: boolean): Value =>
     hint ? secret(data, `secret_hint:${name}`) : { data, label: { trust: "TRUSTED", isSecret: false, origin: `agent:${name}` } };
-  const args: Record<string, Value> = { input: val("input", text, secretHint(text)) };
+  const args: Record<string, Value> = { input: val("input", text, secretHint(text, toolName === "Bash" || toolName === "PowerShell" || bop?.kind === "exec")) };
   if (action === "http_post" || action === "http_fetch") {
     const cmd = String(input.command || input.url || text);
     const m = /https?:\/\/[^\s'")]+/.exec(cmd);
     if (m) args.url = val("url", m[0], false);
   }
   if (!stateOk && isSink) throw new Error("session taint state unreadable");
-  const tainted = state.origins.length > 0 && !LOCAL_ONLY.has(action);
+  // A search goes to the search provider, not to an address the agent chose; a secret in one is still refused.
+  const tainted = state.origins.length > 0 && !LOCAL_ONLY.has(action) && toolName !== "WebSearch";
   return engineDecide(action, args, policy, 0, { identity: `${client}-local`, contextTainted: tainted });
 }
 
@@ -647,7 +631,7 @@ function report(payload: Json, d: Decision, mode: string, p: LocalPaths, client:
     if (event.context_tainted && !(sources && sources.length) && origins.length) event.taint_sources = originTags(origins);
     Object.assign(event, signalDetail(String(payload.tool_name ?? ""), inputOf(payload)));
     if (event.secret_in_args) {
-      const kinds = secretTypes(toolText(inputOf(payload)));
+      const kinds = secretKinds(toolText(inputOf(payload)), ["Bash", "PowerShell"].includes(String(payload.tool_name ?? "")));
       if (kinds.length) {
         event.secret_types = kinds;
         // present vs LEAVING: a secret in a local edit is not the same event as one in a push/upload

@@ -17,6 +17,8 @@ const MAX_DEPTH = 4;
 const PLAIN_RE = /[A-Za-z0-9_./:=@%+,~^*?\[\]!-]+/y;
 const TARGETS = set("/ /* ~ ~/ ~/* $HOME $HOME/ $HOME/* ${HOME} ${HOME}/ ${HOME}/* . ./ ./* .. ../ * "
   + "/Users /home /root /etc /usr /var /opt /System");
+/** `$'…'` escapes; one that names a character by its code is marked with a NUL, not decoded. */
+const ANSI: Record<string, string | undefined> = { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"' };
 const RESERVED = set("{ } ! if then elif else do while until");
 /** Wrappers that run the command after them, with their options that take a value. */
 const WRAPPERS = new Map(Object.entries({
@@ -277,7 +279,7 @@ function commands(src: string, ps: boolean, depth: number): Cmd[] | null {
       while (i < n && src[i] !== "'") {
         if (src[i] === "\\" && i + 1 < n) {
           i++;
-          buf.push(src[i] === "n" ? "\n" : src[i] === "t" ? "\t" : src[i] === "r" ? "\r" : src[i]);
+          buf.push(ANSI[src[i]] ?? "\0" + src[i]);
         } else buf.push(src[i]);
         i++;
       }
@@ -609,6 +611,9 @@ function find(command: string, ps: boolean, privateOk: boolean, depth: number): 
 /** [rule, what] for a command that can delete or overwrite a lot at once, or null. `privateOk` lets HTTP deletes to
  *  private addresses and `.test` hosts through, for agents that can only block. `what` is fixed wording, never tool
  *  input. */
+/** The commands in a shell command line, for the checks in known-local.ts. */
+export const readCommands = (command: string): { words: string[]; stdin: string[] }[] | null => commands(command, false, 0);
+
 export function findDestructive(command: string, powershell = false, privateOk = false): Hit | null {
   return find(command, powershell, privateOk, 0);
 }

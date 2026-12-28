@@ -6,6 +6,20 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **After untrusted input, the coding-agent hook could run a command it should have asked about.** `xtrom-sdk` and
+  `xtrom` 0.11.3, `@xtrom-ai/sdk` 0.13.4. A redirect to `/dev/tcp` spelled with quotes or a variable, options that make
+  a listed tool run another program (`git rebase -x`, `rg --pre`, `sort --compress-program`, `make SHELL=`), and
+  variables such as `PATH` set in front of a command counted as local work. In the Python SDK, a malformed web address
+  also stopped a session from being marked as having read untrusted content. Every command in a line is now read the way
+  a shell reads it, and all of them must be recognised.
+
+### Changed
+- **The coding-agent hook interrupts ordinary work far less.** Quoted text, loops, `sed`, `awk`, read-only `git` and `gh`
+  commands, and inline Python that only computes or edits files run without asking after untrusted input. So do web
+  searches and the agent's own task lists. Code and file paths in a command are no longer mistaken for keys. A password
+  of mixed symbols, or an unlabelled hex or letters-only key, inside a command is less likely to be noticed than before.
+
 ## [0.39.0] - 2026-12-28
 
 ### Changed
