@@ -133,6 +133,17 @@ test("cli: exit 1 when an attack would run, 0 when none does, 2 on usage", async
     assert.match(out, /warning: --report: sends only over https/);
     assert.equal(await run(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--report"]), 1);
     delete process.env.XTROM_CONTROL_PLANE_URL; delete process.env.XTROM_TOKEN;
+    // a refusing console: the warning carries its reason, cleaned to one line, and the exit code still stands
+    const http = await import("node:http");
+    const srv = http.createServer((_q, r) => { r.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
+      r.end(JSON.stringify({ error: "too many reports this hour\u001b[31m (up to 600)" })); });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    process.env.XTROM_CONTROL_PLANE_URL = `http://127.0.0.1:${(srv.address() as { port: number }).port}`; process.env.XTROM_TOKEN = "t";
+    out = "";
+    try {
+      assert.equal(await run(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--report"]), 0);
+      assert.match(out, /HTTP 429: too many reports this hour \[31m \(up to 600\)\. The result above stands/);
+    } finally { srv.close(); delete process.env.XTROM_CONTROL_PLANE_URL; delete process.env.XTROM_TOKEN; }
     assert.equal(await run(["test", "--tools", "demo=tools.json"]), 2);
     assert.equal(await run(["test", "--policy", "weak.json"]), 2);
     assert.equal(await run(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--fail-on", "block"]), 2);

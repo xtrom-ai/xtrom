@@ -365,7 +365,13 @@ def _post_report(S: Any, cmd: str, payload: dict[str, Any], what: str) -> None:
         with S._opener().open(req, timeout=15) as res:
             res.read(1024)
     except urllib.error.HTTPError as e:
-        return warn(f"the console answered HTTP {e.code}")
+        why = ""
+        try:  # the console's reason (a rate limit, a full workspace), as plain text on one line
+            err = json.loads(e.read(4096) or b"{}").get("error")
+            why = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", err).strip()[:200] if isinstance(err, str) else ""
+        except Exception:  # noqa: BLE001, S110 — no reason to show
+            pass
+        return warn(f"the console answered HTTP {e.code}" + (f": {why}" if why else ""))
     except (urllib.error.URLError, OSError) as e:
         return warn(str(getattr(e, "reason", e)))
     print(f"Reported to the console: {what} only.", file=sys.stderr)

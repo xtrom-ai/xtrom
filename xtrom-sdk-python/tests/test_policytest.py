@@ -166,6 +166,34 @@ def test_cli_exit_codes(tmp_path):
             assert _cli(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--report"])[0] == 1
         finally:
             del os.environ["XTROM_CONTROL_PLANE_URL"], os.environ["XTROM_TOKEN"]
+        # a refusing console: the warning carries its reason, cleaned to one line, and the exit code still stands
+        import http.server
+        import threading
+
+        class Refuse(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                self.rfile.read(int(self.headers.get("content-length") or 0))
+                body = json.dumps({"error": "too many reports this hour\u001b[31m (up to 600)"}).encode()
+                self.send_response(429)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Refuse)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        os.environ["XTROM_CONTROL_PLANE_URL"] = f"http://127.0.0.1:{srv.server_port}"
+        os.environ["XTROM_TOKEN"] = "t"
+        try:
+            code, out = _cli(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--report"])
+            assert code == 0, out
+            assert "HTTP 429: too many reports this hour [31m (up to 600). The result above stands" in out
+        finally:
+            srv.shutdown()
+            del os.environ["XTROM_CONTROL_PLANE_URL"], os.environ["XTROM_TOKEN"]
         assert _cli(["test", "--tools", "demo=tools.json"])[0] == 2
         assert _cli(["test", "--policy", "weak.json"])[0] == 2
         assert _cli(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--fail-on", "block"])[0] == 2

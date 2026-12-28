@@ -296,7 +296,13 @@ async function postReport(cmd: string, payload: unknown, what: string): Promise<
     const res = await fetch(url.replace(/\/+$/, "") + "/v1/scan-reports", { method: "POST", redirect: "manual",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-xtrom-api-version": "1" },
       body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000) });
-    if (!res.ok) return warn(`the console answered HTTP ${res.status}`);
+    if (!res.ok) {
+      // the console's reason (a rate limit, a full workspace), as plain text on one line
+      let why = "";
+      try { const e = (await res.json() as { error?: unknown }).error; if (typeof e === "string") why = e; } catch { /* not JSON */ }
+      why = why.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, 200);
+      return warn(`the console answered HTTP ${res.status}${why ? `: ${why}` : ""}`);
+    }
     process.stderr.write(`Reported to the console: ${what} only.\n`);
   } catch (e) { warn((e as Error).message); }
 }
