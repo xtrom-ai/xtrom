@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-28
+
 ### Fixed
 
 - **The SDK pages on PyPI and npm link to the `xtrom scan` and `xtrom test` guides again** (`xtrom-sdk` and `xtrom`
