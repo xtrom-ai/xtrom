@@ -14,7 +14,10 @@ RUN go mod download
 COPY . .
 # /out/state: where the last verified signed policy is kept (XTROM_POLICY_CACHE_FILE; docs/design/OUTAGE-RESILIENCE.md),
 # owned by the runtime user so a volume mounted here (ECS, Kubernetes) starts writable on a read-only root fs.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/gateway ./cmd/gateway \
+# The release version, reported in every heartbeat (publish.yml passes the tag's; a local build says 0.0.0-dev).
+ARG VERSION=0.0.0-dev
+RUN case "$VERSION" in *[!0-9A-Za-z.+-]*|"") echo "VERSION must be a version, got '$VERSION'" >&2; exit 1;; esac \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.gatewayVersion=${VERSION}" -o /out/gateway ./cmd/gateway \
     && mkdir -p /out/state
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab

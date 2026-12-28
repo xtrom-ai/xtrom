@@ -6,6 +6,13 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The gateway image reports its release version** (gateway image and Helm chart). Images were built without it,
+  so every gateway said `0.0.0-dev`: the console showed that, and could not flag a gateway too old to obey a stop
+  or to apply its policy's money and personal-data settings. The image now carries the tag's version, `gateway
+  -version` prints it, and the publish workflow refuses an image that doesn't report the version it is released as.
+
 ## [0.38.1] - 2026-12-28
 
 ### Fixed

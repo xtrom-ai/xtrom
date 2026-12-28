@@ -1403,6 +1403,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "-healthcheck" {
 		os.Exit(healthcheck())
 	}
+	if len(os.Args) > 1 && os.Args[1] == "-version" {
+		fmt.Println(gatewayVersion) // the release check reads this from the built image
+		return
+	}
 	// Standalone (no control plane): the tools this deployment may call. Unset allows none, so a
 	// gateway started without policy denies every tool call instead of guessing a broad default.
 	caps := set(getenv("XTROM_CAPS", ""))

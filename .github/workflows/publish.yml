@@ -159,7 +159,18 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
+          build-args: VERSION=${{ env.VERSION }}
           tags: ${{ env.IMAGE }}:${{ env.VERSION }}-rc   # release tags are added on approval, same digest
+      - name: the image reports the release version
+        # The control plane judges gateways by the version in their heartbeats; an unstamped image says 0.0.0-dev,
+        # which it never calls old, so a gateway too old to obey a stop would go unflagged.
+        env: { DIGEST: "${{ steps.build.outputs.digest }}" }
+        run: |
+          set -euo pipefail
+          for p in linux/amd64 linux/arm64; do
+            got="$(docker run --rm --platform "$p" "${IMAGE}@${DIGEST}" -version)"
+            [ "$got" = "$VERSION" ] || { echo "::error::$p image reports '$got', not $VERSION"; exit 1; }
+          done
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with: { cosign-release: 'v3.1.4' }
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4

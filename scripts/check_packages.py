@@ -114,6 +114,23 @@ def check_readmes() -> None:
     print(f"  package READMEs: {len(PACKAGE_READMES)} checked, every link absolute")
 
 
+def check_gateway_version_stamp() -> None:
+    """The gateway image must carry its release version: the control plane reads it from heartbeats to flag gateways
+    too old to obey a stop or apply a policy setting, and never calls an unstamped 0.0.0-dev build old."""
+    docker = (ROOT / "xtrom-gateway/Dockerfile").read_text(encoding="utf-8")
+    publish = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+    need = {
+        "Dockerfile takes the VERSION build argument": "ARG VERSION=" in docker,
+        "Dockerfile stamps it into the binary": "-X main.gatewayVersion=${VERSION}" in docker,
+        "publish.yml passes the tag's version": "build-args: VERSION=${{ env.VERSION }}" in publish,
+        "publish.yml checks the built image reports it": "-version)" in publish and '"$got" = "$VERSION"' in publish,
+    }
+    missing = [k for k, ok in need.items() if not ok]
+    if missing:
+        fail("the gateway image would ship without its version:\n  " + "\n  ".join(missing))
+    print("  gateway image: release version stamped and checked")
+
+
 def check_aliases() -> None:
     """The bare PyPI `xtrom` package must install exactly the SDK version it ships beside."""
     sdk_py = _toml_version(ROOT / "xtrom-sdk-python/pyproject.toml")
@@ -231,6 +248,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     try:
         check_readmes()
+        check_gateway_version_stamp()
         check_aliases()
         python_packages(out)
         if not a.skip_npm:

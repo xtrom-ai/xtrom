@@ -22,7 +22,10 @@ import (
 	"time"
 )
 
-// gatewayVersion is stamped at build time (-ldflags "-X main.gatewayVersion=1.2.3").
+// gatewayVersion is stamped at build time (-ldflags "-X main.gatewayVersion=1.2.3"); the Dockerfile takes it as the
+// VERSION build argument. The control plane reads it from heartbeats to tell an operator which enforcement points are
+// too old to obey a stop or apply a policy setting, and treats 0.0.0-… as a development build it never calls old, so
+// a released image must never carry it (publish.yml refuses one that does).
 var gatewayVersion = "0.0.0-dev"
 
 // apiVersion is the control-plane API version this gateway speaks (X-Xtrom-API-Version on every
