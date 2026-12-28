@@ -1,6 +1,6 @@
 package main
 
-// Xtrom inside Amazon Bedrock AgentCore (design/AGENTCORE-INTERCEPTOR.md). AgentCore Gateway calls a REQUEST
+// Xtrom inside Amazon Bedrock AgentCore. AgentCore Gateway calls a REQUEST
 // interceptor before Cedar policy and the target, and a RESPONSE interceptor before the result reaches the
 // agent. A thin Lambda (cmd/agentcore-hook) forwards both here, so the decision is the MCP proxy's own
 // (decideCall: tool integrity, live policy, MCP capabilities, taint against the session, approvals, monitor)

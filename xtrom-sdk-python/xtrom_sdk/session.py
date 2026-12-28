@@ -57,7 +57,7 @@ from xtrom.core import (
     plan_matches,
 )
 
-# Never loosened by monitor (docs/design/WORKSPACE-MODE.md): containment, and cloud metadata / link-local
+# Never loosened by monitor: containment, and cloud metadata / link-local
 # destinations, an attack control.
 _HELD_CODES = ("workspace.stopped", "agent.quarantined", "agent.held", "egress.cloud_metadata")
 
@@ -74,7 +74,7 @@ _STEERING_FLAGS = frozenset({"instruction", "hidden_unicode", "truncated"})
 
 class BlockedError(Exception):
     """Raised in enforce mode when the engine BLOCKs a tool call. `steer` is what the agent should do next after a
-    value-lineage refusal ({"steer", "remedies", "next_step"}, docs/design/VALUE-LINEAGE.md), else None."""
+    value-lineage refusal ({"steer", "remedies", "next_step"}), else None."""
 
     def __init__(self, decision):
         self.decision = decision
@@ -177,7 +177,7 @@ class _TaintTracker:
 
     def __init__(self, known_secret: Callable[[object], bool] = lambda _v: False) -> None:
         # Per output: its text, its label, its lower-case text, its whole typed fields, and whether it was read from
-        # a source the user's request named (docs/design/VALUE-LINEAGE.md).
+        # a source the user's request named.
         self._recorded: collections.deque[tuple[str, Label, str, frozenset[str], bool]] = collections.deque()
         self._chars = 0
         self._known_secret = known_secret
@@ -326,7 +326,7 @@ class Session:
         if mode not in ("enforce", "monitor"):
             raise ValueError("mode must be 'enforce' or 'monitor'")
         self._local_mode = mode
-        # Memory provenance (docs/design/MEMORY-PROVENANCE.md): what this agent stores in memory is recorded
+        # Memory provenance: what this agent stores in memory is recorded
         # clean or tainted, and what it recalls is labelled by that record. Default: a private file per agent.
         self._memory = memory
         self.identity = identity
@@ -337,11 +337,11 @@ class Session:
         # args win, else XTROM_OWNER / XTROM_DEVICE / XTROM_CLIENT; never guessed from the OS.
         self.attribution = attribution(owner, device, client)
         self.session_taint = session_taint
-        # Approvals that work (design/APPROVAL-ALLOWANCES.md): scoped approvals (e.g. from the control
+        # Approvals that work: scoped approvals (e.g. from the control
         # plane's allowance bundle) let a held call run. An approval from on_step_up covers only what
         # the human saw: by default (inherit_approvals=True / "exact") an EXACT repeat of the approved
         # call (same tool, same arguments) for approval_ttl seconds. "destination" also covers different
-        # content to the same destination; measured on AgentDojo, that lets an injection ride a
+        # content to the same destination; that lets an injection ride a
         # legitimate approval ("send Alice the summary" → "send Alice this link"), so it is opt-in.
         self.allowances: list[dict] = list(allowances or [])
         mode = "exact" if inherit_approvals is True else (inherit_approvals or "off")
@@ -360,10 +360,10 @@ class Session:
         self._plan: list[PlanStep] = list(plan or [])
         self._plan_used: set[int] = set()
         # A plan, once given (even empty), declares every write action the request implies: untrusted content may
-        # fill values in, never add an action (docs/design/VALUE-LINEAGE.md). No plan: the rule doesn't apply.
+        # fill values in, never add an action. No plan: the rule doesn't apply.
         self._plan_declared = plan is not None
         # List choices seen this session (tool → field → values), recorded only for tools a live plan names as a
-        # source (docs/design/GATEWAY-PLANS.md). Kept across set_plan(): they are what the session has seen.
+        # source. Kept across set_plan(): they are what the session has seen.
         self._choices: dict[str, dict[str, set[str]]] = {}
         self._context_origin: str | None = None  # first untrusted ingress of the current task
         self.context_flags: set[str] = set()  # result flags of everything ingested this session
@@ -546,7 +546,7 @@ class Session:
                     approved = bool(self._on_step_up(decision)) if self._on_step_up else False
                     if approved and self._call_key(action, named) != call_key:
                         # The call changed while it waited (an argument object was mutated): the person approved a
-                        # different call. It does not run (docs/design/APPROVAL-INTEGRITY.md, "approve A, run B").
+                        # different call. It does not run.
                         decision = dataclasses.replace(
                             decision,
                             verdict=Verdict.BLOCK,
@@ -603,7 +603,7 @@ class Session:
 
     def _apply_hold(self, d):
         """The workspace's quarantine (refuse every call) or SOC hold (every call waits for a person), from the
-        directive the control plane returns (design/CONTAINMENT-ENFORCEMENT.md)."""
+        directive the control plane returns."""
         from .workspace import held_as
 
         source = getattr(self._reporter, "workspace_mode", None)

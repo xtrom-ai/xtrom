@@ -124,7 +124,7 @@ jobs:
 
   product-gates:
     # The product invariants (fail closed, no clocks, randomness or network in a decision path) and the rule that a
-    # package's code never changes without its version: docs/reference/PRODUCT.md, AGENTS.md.
+    # package's code never changes without its version: AGENTS.md.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -201,7 +201,7 @@ jobs:
           exit $bad
 
   llm-gateways:
-    # The LLM-gateway guard against the real LiteLLM proxy and Portkey gateway (docs/design/LLM-GATEWAY-GUARD.md):
+    # The LLM-gateway guard against the real LiteLLM proxy and Portkey gateway:
     # injected content can't be sent out, clean calls pass, streams are refused, and both fail closed with Xtrom down.
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -234,7 +234,7 @@ jobs:
           OUT=$(helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set 'jit.roles[0].agent=payments-agent' --set 'jit.roles[0].name=reader' \
             --set 'jit.roles[0].role_arn=arn:aws:iam::123456789012:role/xtrom-jit-reader' --set 'jit.roles[0].max_ttl=900')
           echo "$OUT" | grep -q 'XTROM_JIT_ROLES' || { echo "::error::jit.roles not rendered"; exit 1; }
-          # The held-call page's address reaches the gateway only when set (docs/design/APPROVAL-INTEGRITY.md).
+          # The held-call page's address reaches the gateway only when set.
           helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set publicUrl=https://gw.example | grep -q 'XTROM_PUBLIC_URL' \
             || { echo "::error::publicUrl not rendered"; exit 1; }
           ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" | grep -q 'XTROM_PUBLIC_URL' \
@@ -314,7 +314,7 @@ jobs:
           echo "$OUT" | grep -q 'kind: Secret' || { echo "::error::enrollment Secret not rendered"; exit 1; }
           echo "$OUT" | grep -q 'XTROM_CONTROL_PLANE_URL' || { echo "::error::control-plane URL env missing"; exit 1; }
           echo "$OUT" | grep -q 'XTROM_AGENT' || { echo "::error::XTROM_AGENT missing with a control plane"; exit 1; }
-          # A connected gateway needs its agent and its gateway token (docs/design/GATEWAY-FLEET.md).
+          # A connected gateway needs its agent and its gateway token.
           ! helm template xtrom "$CHART" "${AUTH_ARGS[@]}" --set controlPlane.endpoint=https://cp.example \
             --set-string controlPlane.enrollmentToken=xtrom_dp_demo >/dev/null 2>&1 \
             || { echo "::error::a control plane without controlPlane.agent must fail rendering"; exit 1; }

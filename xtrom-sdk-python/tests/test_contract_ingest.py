@@ -1,7 +1,7 @@
 """Cross-component contract: what this SDK really posts to the control plane's /v1/ingest.
 
 Real guarded calls (a block, a hold, an allow) go through the real reporter, and the request bodies it sends
-are captured. They are kept in product/contracts/ingest/sdk-python.json, which the control plane's
+are captured. They are kept in contracts/ingest/sdk-python.json, which the control plane's
 tests/test_contract_ingest.py feeds through its real ingest route. If this test fails because the wire format
 changed on purpose, regenerate the file: XTROM_UPDATE_CONTRACTS=1 python -m pytest tests/test_contract_ingest.py
 """

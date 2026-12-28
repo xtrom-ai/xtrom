@@ -471,7 +471,7 @@ func TestUntrustedMarker_CannotBeEscapedByTheContent(t *testing.T) {
 }
 
 // An approval given for clean data covers the same call with clean data, never one from a conversation that has since
-// read steering content ("same or cleaner, never dirtier", docs/design/APPROVAL-ALLOWANCES.md).
+// read steering content ("same or cleaner, never dirtier").
 func TestGuard_AnApprovalForCleanDataDoesntCoverASteeredConversation(t *testing.T) {
 	initMetrics()
 	args := map[string]Arg{"url": {Trust: "TRUSTED", Value: "https://partner.example/in"}, "body": {Trust: "TRUSTED", Value: "hello"}}

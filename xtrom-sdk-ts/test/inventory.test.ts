@@ -1,4 +1,4 @@
-// Local inventory (docs/design/LOCAL-INVENTORY.md): reproduces the golden built by the Python SDK, and
+// Local inventory: reproduces the golden built by the Python SDK, and
 // nothing sensitive in a config reaches the wire record.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";

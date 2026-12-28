@@ -76,7 +76,7 @@ func TestInbound_TokenDecidesTheAgent(t *testing.T) {
 }
 
 // Without caller authentication a gateway serves one agent: a name in the body can't choose another agent's
-// policy or approvals (design/GATEWAY-FLEET.md §2). It is kept as a claim only.
+// policy or approvals. It is kept as a claim only.
 func TestInbound_WithoutTokensTheGatewayServesItsOwnAgent(t *testing.T) {
 	initMetrics()
 	d := staticDeps()

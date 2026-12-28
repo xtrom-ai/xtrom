@@ -313,7 +313,7 @@ func callAs(t *testing.T, px *MCPProxy, agent, session, jsonrpc string) rpcMsg {
 	return m
 }
 
-// Sessions belong to the authenticated agent (design/IDP-AGENT-IDENTITY.md §5): the same Mcp-Session-Id used by
+// Sessions belong to the authenticated agent: the same Mcp-Session-Id used by
 // two agents is two sessions, and the decision is recorded as the agent, not the session.
 func TestMCPSessionsAreScopedToTheAuthenticatedAgent(t *testing.T) {
 	var calls atomic.Int32

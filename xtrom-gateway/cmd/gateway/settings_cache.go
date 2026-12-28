@@ -1,11 +1,8 @@
 // Tenant settings cache (gateway side of the global kill-switch).
 //
-// The kill-switch is the single scariest control in the product: one boolean
-// that turns off L3/L4 enforcement for a whole tenant. It exists for exactly
-// one scenario — an active incident where the *product* itself has become the
-// customer's problem (e.g. a bad policy rollout is blocking legitimate work
-// during a live outage). In that moment the CISO needs a switch, not a
-// support ticket.
+// The kill-switch (the console calls it the enforcement bypass) turns off L3/L4
+// enforcement for a whole tenant, for emergencies such as a policy that blocks
+// legitimate work during an outage.
 //
 // The control plane owns the audited toggle: admin role required, human
 // reason required, before/after captured in the audit trail (the
@@ -15,12 +12,11 @@
 // cache polls GET /v1/gateway/directive on a short TTL (default 30s — same cadence as
 // PolicyCache); when `enforcement_enabled=false`, the /v1/authorize handler
 // short-circuits to ALLOW with layer=L0:enforcement-disabled and reason_code
-// enforcement.disabled, but STILL writes the audit event so the CISO can see
+// enforcement.disabled, but STILL writes the audit event so an operator can see
 // exactly what would have been blocked while the switch was flipped.
 //
 // Signed directive: with a policy verifier (every gateway that takes policy from a control plane), the kill
-// switch and monitor mode are taken ONLY from the signed directive the response carries (control plane:
-// app/directive.py), verified with the policy key, for this tenant, never older than the last one accepted.
+// switch and monitor mode are taken ONLY from the signed directive the response carries, verified with the policy key, for this tenant, never older than the last one accepted.
 // No directive, or one that fails any check, means enforce: a response edited in transit can't switch a
 // gateway off. Without a verifier (XTROM_LOCAL_DEV) the plain fields are used.
 //
@@ -69,7 +65,7 @@ type SettingsCache struct {
 	expiredLogged  bool
 	lastRefreshOK  time.Time
 	lastRefreshErr error
-	// Workspace mode (docs/design/WORKSPACE-MODE.md): monitor only while fresh and unexpired.
+	// Workspace mode: monitor only while fresh and unexpired.
 	monitor        bool
 	monitorExpires *time.Time
 }
@@ -101,13 +97,13 @@ type directivePayload struct {
 		ExpiresAt *string `json:"expires_at"`
 	} `json:"workspace_mode"`
 	SignedAt int64 `json:"signed_at"`
-	// AgentSignin: identity providers agents may sign in with, their client→agent links and signing keys
-	// (design/IDP-AGENT-IDENTITY.md). Present only when the workspace configured it.
+	// AgentSignin: identity providers agents may sign in with, their client→agent links and signing keys.
+	// Present only when the workspace configured it.
 	AgentSignin []signinIssuer `json:"agent_signin"`
 	// HeldAgents: agents every call of which is refused (block, a quarantine) or held for a person (hold, a SOC
-	// step-up, until its end). Present only when there are any (design/CONTAINMENT-ENFORCEMENT.md).
+	// step-up, until its end). Present only when there are any.
 	HeldAgents []heldAgent `json:"held_agents"`
-	// StopAll: every agent in the workspace is stopped, named above or not (docs/design/STOP-ALL-AGENTS.md).
+	// StopAll: every agent in the workspace is stopped, named above or not.
 	// Present only while it is on.
 	StopAll bool `json:"stop_all"`
 }
@@ -246,7 +242,7 @@ func (c *SettingsCache) Fresh() bool {
 }
 
 func (c *SettingsCache) Refresh() error {
-	// The gateway's own route, on its enrollment token (design/GATEWAY-FLEET.md).
+	// The gateway's own route, on its enrollment token.
 	u := strings.TrimRight(c.controlPlaneURL, "/") + "/v1/gateway/directive"
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {

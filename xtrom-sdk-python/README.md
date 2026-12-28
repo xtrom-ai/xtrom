@@ -25,9 +25,7 @@ Air-gapped or pinned installs use your console's copy of the same builds:
 set `XTROM_INSTALL_TOKEN` (CI). `--token <TOKEN>` still works for throwaway scripts.
 
 ## Protect your local coding agent
-Xtrom protects your coding agents locally through each agent's official command hooks. One
-decision engine serves them all; a small adapter per agent (`xtrom_sdk/local/agents.py`) speaks
-that agent's hook protocol.
+Xtrom protects your coding agents locally through each agent's official command hooks. 
 
 No account needed: decisions are made on this machine and nothing is sent anywhere.
 
@@ -113,8 +111,8 @@ tool call the agent reports to its hooks and judges it from the command text. Kn
 - In a session that hasn't read untrusted content, ordinary shell commands run without a prompt.
   The hook assumes the agent's own instructions came from you. Commands that delete a lot at once
   (`rm -rf ~`, `DROP TABLE`, `terraform destroy`, a cloud CLI's delete, an HTTP `DELETE` or GraphQL
-  delete mutation to a remote API) ask even then, but not when the delete is hidden in a script, a
-  file the command reads, or an MCP tool.
+  delete mutation to a remote API) ask even then. The hook doesn't look inside
+  scripts or files a command runs, and doesn't ask about deletes made through an MCP tool.
 - `npm test`, `make` and `npm run` stay silent after untrusted input, but they run code the agent
   may have edited.
 - A command's text isn't its behaviour. After untrusted input, anything not on the local-dev
@@ -186,9 +184,7 @@ Adapters in `xtrom_sdk.adapters`:
   `._run` / `.run`).
 
 Framework packages are not hard dependencies; imports are lazy/duck-typed so the SDK imports
-without OpenAI, Anthropic, LangChain, LangGraph, or CrewAI installed. Adapter tests use minimal
-fake framework objects. Live framework CI is not wired yet; the supported contract is the stable
-tool-call/tool object shape above.
+without OpenAI, Anthropic, LangChain, LangGraph, or CrewAI installed.
 
 ## Session taint (on by default)
 Once an agent reads untrusted content (a web page, an MCP tool result, an email), the model's
@@ -216,8 +212,8 @@ shipped to the control plane carries `session_id` and `mode` (enforce / monitor)
 never argument values.
 
 ## Value lineage: tell the session what the user asked
-Give the session the user's request, and it reports where every untrusted value came from
-(`docs/design/VALUE-LINEAGE.md`): the request, a source the request named, a field a tool listed, or free text.
+Give the session the user's request, and it reports where every untrusted value came from:
+the request, a source the request named, a field a tool listed, or free text.
 A deciding value (who, where, which, how much) copied out of free text is refused rather than held for approval,
 and a link copied from free text can't leave unless its host is allowlisted.
 
@@ -252,11 +248,7 @@ Heartbeats are never metered. Use an **agent**-kind enrollment token for the SDK
 labels the beat with the token kind, and agent tokens cannot impersonate a gateway/MCP proxy or
 send MCP tool inventories.
 
-## Version handshake (P2 hardening)
+## Version handshake
 `xtrom_headers()` returns the headers every HTTP integration should send:
 `X-Xtrom-API-Version` (contract), `X-Xtrom-SDK-Version` (build), `X-Xtrom-SDK-Lang: python`.
 Unknown API version → 400 pre-auth on the server, so misconfigured clients fail loud.
-
-## Status
-Built and tested against `xtrom-engine` (v0.1). The core `Session` decorator, local coding-agent
-hooks, reporter, heartbeat, and first framework adapters are implemented in this package.

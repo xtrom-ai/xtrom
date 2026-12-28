@@ -186,7 +186,7 @@ export function install(scope: Scope = "user", o: InstallOpts = {}): InstallResu
 }
 
 /** Turn reporting on (both given) or off (both undefined), keeping every other setting (parity: set_reporting).
- *  The same hooks keep deciding locally either way (docs/design/PUBLIC-INSTALL.md). */
+ *  The same hooks keep deciding locally either way. */
 /** Write `text` to `path` readable by this user only, atomically: a fresh 0600 file renamed over the old one, so the
  *  token is never in a file with a looser mode, even for an instant (an existing file would keep its old mode). */
 function writePrivate(path: string, text: string): void {

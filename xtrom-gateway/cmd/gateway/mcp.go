@@ -576,7 +576,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	knownRead := pol.tun.allowlistedReads && pol.tun.isFetch("mcp:"+tool) && allAllowed && !money
 	contentStepup := false
 	isDestructive := pol.tun.destructive["mcp:"+tool]
-	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+	// Untrusted content may fill values in; it may never add an action.
 	if sensitive && !pol.planned && !knownRead && unrequested("mcp:"+tool, pol.planActions, pol.hasPlan, ctxTainted || pol.readUntrusted, args) {
 		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
 		dec.Steer = "unrequested_action"
@@ -683,7 +683,7 @@ type MCPProxy struct {
 	// enforcementEnabled mirrors /v1/authorize's kill-switch (settings_cache). nil → always enforce.
 	enforcementEnabled func() bool
 	// allowances: scoped approvals for the gateway's agent (nil → holds stay holds). With authenticated callers
-	// they apply only to that agent's calls (design/IDP-AGENT-IDENTITY.md §6).
+	// they apply only to that agent's calls.
 	allowances *AllowanceCache
 	agent      string
 	agents     *agentPolicies            // authenticated agents other than `agent` (agent_policies.go); nil → none
@@ -724,7 +724,7 @@ func mcpToolAllowed(caps map[string]bool, tool string) bool {
 // audited as enforcement.disabled, exactly like /v1/authorize; tool integrity degrades to monitor.
 func (p *MCPProxy) killed() bool { return p.enforcementEnabled != nil && !p.enforcementEnabled() }
 
-// monitoring: the workspace has every agent in monitor (docs/design/WORKSPACE-MODE.md). Each call is still
+// monitoring: the workspace has every agent in monitor. Each call is still
 // adjudicated and recorded with its real verdict, then forwarded.
 func (p *MCPProxy) monitoring() bool { return p.monitor != nil && p.monitor() }
 
@@ -1074,7 +1074,7 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "invalid json-rpc"})
 		return
 	}
-	// Sessions belong to the authenticated agent (design/IDP-AGENT-IDENTITY.md §5): agent B presenting agent A's
+	// Sessions belong to the authenticated agent: agent B presenting agent A's
 	// session ID gets a session of its own, never A's taint or A's session-scoped approvals. A caller that names no
 	// conversation (MCP 2026-07-28 has no session header) joins its agent's keyless session (conversation.go). The
 	// upstream still sees the session ID it issued, if any.
@@ -1148,8 +1148,8 @@ func (p *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 var stoppedPasses = map[string]bool{"initialize": true, "ping": true, "server/discover": true, "tools/list": true,
 	"resources/list": true, "resources/templates/list": true, "prompts/list": true}
 
-// stoppedRequest refuses, and audits, a request that isn't a tool call while every agent is stopped
-// (docs/design/STOP-ALL-AGENTS.md). Tool calls are refused by decideCall.
+// stoppedRequest refuses, and audits, a request that isn't a tool call while every agent is stopped.
+// Tool calls are refused by decideCall.
 func (p *MCPProxy) stoppedRequest(msg rpcMsg, sess, via string) (Decision, bool) {
 	if p.held == nil || p.held("") != heldStopped || stoppedPasses[msg.Method] ||
 		strings.HasPrefix(msg.Method, "notifications/") {
@@ -1180,7 +1180,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 		killSwitchAllow.Inc()
 		return d, name, true
 	}
-	// A quarantined agent can't call anything (design/CONTAINMENT-ENFORCEMENT.md); a held one waits for a person.
+	// A quarantined agent can't call anything; a held one waits for a person.
 	whose := agent
 	if whose == "" {
 		whose = p.agent
@@ -1209,8 +1209,8 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 			return q, name, false
 		}
 	}
-	// Whose policy and approvals decide: the gateway agent's, or an authenticated agent's own
-	// (design/GATEWAY-FLEET.md §2). An agent without a verified policy yet fails closed.
+	// Whose policy and approvals decide: the gateway agent's, or an authenticated agent's own.
+	// An agent without a verified policy yet fails closed.
 	policyGet, policyOffline, allowances := p.policyGet, p.policyOffline, p.allowances
 	tuneGet, sensGet := p.tuneGet, p.sensGet
 	if agent != "" && agent != p.agent {

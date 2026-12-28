@@ -1257,7 +1257,7 @@ def test_shipper_heartbeat_reports_a_refused_loosening_attempt():
 
 
 def test_shipper_saves_the_workspace_mode_and_the_hook_follows_it():
-    """docs/design/WORKSPACE-MODE.md: Settings switches every agent; the hook learns it from the ingest answer."""
+    """Settings switches every agent; the hook learns it from the ingest answer."""
     reset()
     import time as _t
 

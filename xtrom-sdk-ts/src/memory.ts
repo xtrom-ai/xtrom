@@ -1,4 +1,4 @@
-// Memory provenance (docs/design/MEMORY-PROVENANCE.md in the Xtrom repo, OWASP ASI06). Mirrors
+// Memory provenance (OWASP ASI06). Mirrors
 // xtrom-engine/xtrom/memory.py and is held to xtrom-engine/memory_golden.json.
 // Taint tracking lives inside one session; agent memory outlives it. What an agent stores is fingerprinted
 // with whether it was clean or tainted, and what it later recalls is labelled by those fingerprints.

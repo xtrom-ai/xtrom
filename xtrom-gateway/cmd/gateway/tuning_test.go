@@ -30,7 +30,7 @@ func TestVerifyBundle_SchemaVersions(t *testing.T) {
 			t.Fatalf("schema %d must be refused: only 2 and 3 are read", other)
 		}
 	}
-	// Schema 3 adds plans (docs/design/GATEWAY-PLANS.md): who may plan, and the directory tools.
+	// Schema 3 adds plans: who may plan, and the directory tools.
 	var body map[string]any
 	_ = json.Unmarshal(tunedPayload(3, false, nil), &body)
 	body["planners"], body["directory_tools"] = []string{"orchestrator"}, []string{"mcp:get_channels"}

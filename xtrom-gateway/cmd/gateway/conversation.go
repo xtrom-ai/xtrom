@@ -1,4 +1,4 @@
-// Which conversation a tool call belongs to (design/MCP-STATELESS.md).
+// Which conversation a tool call belongs to.
 //
 // The gateway keeps two things per conversation: the untrusted data it has seen (taint) and approvals scoped to
 // "this agent session". The two fail in opposite directions:
@@ -54,7 +54,7 @@ func conversationKey(header func(string) string) string {
 	return keylessConv
 }
 
-// sessionKey scopes a conversation under the authenticated agent (design/IDP-AGENT-IDENTITY.md §5).
+// sessionKey scopes a conversation under the authenticated agent.
 func sessionKey(agent, conv string) string {
 	if agent == "" {
 		return conv

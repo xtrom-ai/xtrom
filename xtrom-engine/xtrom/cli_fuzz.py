@@ -12,7 +12,7 @@ Wire format (in):
      "args":[{"k":"amount","v":"1000","trust":"TRUSTED","secret":false}, ...]}
 
     Each arg may carry `lineage` ("user"|"known"|"delegated"|"typed"|"free"|anything, read as free) and `links`
-    (hosts) — docs/design/VALUE-LINEAGE.md — so the fuzzers exercise value lineage too.
+    (hosts), so the fuzzers exercise value lineage too.
 
     `fail_closed` is OPTIONAL and defaults to True (the Python reference
     default). When present it selects the policy's unknown-action semantics so
@@ -21,10 +21,10 @@ Wire format (in):
     lockstep per case.
 
     `tuning` is OPTIONAL: {"untrusted_content_stepup": bool, "known_destinations": [str]} turns on
-    balanced mode and known destinations for that case (design/CUSTOMER-TUNING.md), and
+    balanced mode and known destinations for that case, and
     {"transfer_stepup_threshold": number, "destructive_actions": [str], "financial_actions": [str],
     "amount_args": [str], "threshold_currency": str} sets the money and destructive holds
-    (design/POLICY-THRESHOLDS.md), and {"pii_egress": {"card"|"ssn"|"emails": "allow"|"step_up"|"block"}} what
+   , and {"pii_egress": {"card"|"ssn"|"emails": "allow"|"step_up"|"block"}} what
     personal data leaving to a destination off the allowlist does. Absent → strict and the built-in holds.
 
 Wire format (out):

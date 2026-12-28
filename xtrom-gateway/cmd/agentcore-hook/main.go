@@ -1,5 +1,5 @@
-// agentcore-hook is the Lambda behind an Amazon Bedrock AgentCore Gateway's REQUEST and RESPONSE interceptors
-// (design/AGENTCORE-INTERCEPTOR.md). It forwards each interceptor payload unchanged to the customer's Xtrom
+// agentcore-hook is the Lambda behind an Amazon Bedrock AgentCore Gateway's REQUEST and RESPONSE interceptors.
+// It forwards each interceptor payload unchanged to the customer's Xtrom
 // gateway (POST /v1/hooks/agentcore) and returns the gateway's answer. It decides nothing itself and keeps no
 // state: one decision path, in the gateway.
 //

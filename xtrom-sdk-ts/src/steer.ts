@@ -1,4 +1,4 @@
-// What an agent should do after a value-lineage refusal (docs/design/VALUE-LINEAGE.md, "The remedy"). A copy of
+// What an agent should do after a value-lineage refusal. A copy of
 // xtrom-engine/xtrom/steer.json that test/lineage.test.ts keeps equal to it. Names the argument and the tool, never a value.
 import type { Decision } from "./enforce.ts";
 

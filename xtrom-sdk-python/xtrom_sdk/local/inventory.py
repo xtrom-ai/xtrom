@@ -1,4 +1,4 @@
-"""What this machine has set up for AI agents, reported to the console (docs/design/LOCAL-INVENTORY.md):
+"""What this machine has set up for AI agents, reported to the console:
 the coding agents installed and whether an Xtrom hook covers each, and the MCP servers their configs name.
 Mirror of xtrom-sdk-ts/src/local/inventory.ts; both reproduce the shared inventory golden fixture.
 

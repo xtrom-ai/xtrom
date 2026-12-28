@@ -1,4 +1,4 @@
-# The LLM-gateway proof (docs/design/LLM-GATEWAY-GUARD.md): the real LiteLLM proxy and the open-source Portkey
+# The LLM-gateway proof: the real LiteLLM proxy and the open-source Portkey
 # gateway, a scripted model, and this repository's gateway built from source. Run: ./run.sh
 name: xtrom-llm-guard-e2e
 services:

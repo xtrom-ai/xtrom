@@ -84,7 +84,7 @@ type Arg struct {
 	// Raw is the argument as decoded from an MCP call (string, number, object, list), never serialized. Signals that
 	// walk an argument's strings use it, as the SDKs walk theirs: no second parse, and a number is not text.
 	Raw any `json:"-"`
-	// Lineage: where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed |
+	// Lineage: where an UNTRUSTED value came from: user | known | delegated | typed |
 	// free; absent or unknown reads as free. Links: hosts of links it carries copied from free text.
 	Lineage string   `json:"lineage,omitempty"`
 	Links   []string `json:"links,omitempty"`
@@ -147,8 +147,8 @@ type Decision struct {
 	Reason        string `json:"reason,omitempty"`         // local audit only; stripped on the control-plane ingest path
 	ReasonCode    string `json:"reason_code,omitempty"`    // Stable machine key
 	PolicyVersion string `json:"policy_version,omitempty"` // Bundle revision that produced this decision
-	// PolicyOffline: decided on the last-known-good signed bundle while the control plane was unreachable
-	// (design/OUTAGE-RESILIENCE.md). Still replayable: same bundle, same verdict.
+	// PolicyOffline: decided on the last-known-good signed bundle while the control plane was unreachable.
+	// Still replayable: same bundle, same verdict.
 	PolicyOffline bool `json:"policy_offline,omitempty"`
 	// Auth: how the caller authenticated — "idp" (identity provider token) or "token" (Xtrom inbound token).
 	Auth string `json:"auth,omitempty"`
@@ -213,7 +213,7 @@ type Decision struct {
 	// Plans (plans.go): the call matched a step of a planner-registered plan; the plan it presented; and,
 	// when that plan was not applied, why (plan.unknown | plan.other_agent | plan.foreign_session | plan.unavailable).
 	Planned bool `json:"planned,omitempty"`
-	// CallOnly: a hold only an approval of this exact call may cover (docs/design/APPROVAL-INTEGRITY.md).
+	// CallOnly: a hold only an approval of this exact call may cover.
 	CallOnly bool   `json:"call_only,omitempty"`
 	PlanID   string `json:"plan_id,omitempty"`
 	PlanNote string `json:"plan_note,omitempty"`
@@ -282,7 +282,7 @@ const (
 	layerKnownRead          = "L3:known-read"
 )
 
-// tuning is the customer-deployable loosening a signed bundle may carry (design/CUSTOMER-TUNING.md).
+// tuning is the customer-deployable loosening a signed bundle may carry.
 // The zero value is strict mode: untrusted data at a sink BLOCKs.
 type tuning struct {
 	// contentStepup ("balanced"): untrusted data that only reaches CONTENT args (or destinations that
@@ -290,7 +290,7 @@ type tuning struct {
 	contentStepup bool
 	// known: destinations the organisation already trusts, matched exactly.
 	known map[string]bool
-	// Tighten-only approval thresholds (design/POLICY-THRESHOLDS.md): a lower transfer hold (0 = built-in) and
+	// Tighten-only approval thresholds: a lower transfer hold (0 = built-in) and
 	// tools added to the built-in destructive set.
 	transferThreshold float64
 	destructive       map[string]bool
@@ -310,9 +310,9 @@ type tuning struct {
 	dlp           dlpPolicy
 	untrustedUser string
 	// directory: read tools that list the organisation's own users, channels or accounts; a plan may choose a
-	// destination from their results (docs/design/GATEWAY-PLANS.md).
+	// destination from their results.
 	directory map[string]bool
-	// Known-site reads (docs/design/GATEWAY-PLANS.md): a fetch whose every destination is allowlisted isn't held for
+	// Known-site reads: a fetch whose every destination is allowlisted isn't held for
 	// untrusted data. A fetch is http_fetch or a tool in fetch (never a built-in write or destructive tool).
 	allowlistedReads bool
 	fetch            map[string]bool
@@ -836,7 +836,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	// can't steer the tool or the destination. Secret, destructive, transfer and risk rules below still apply.
 	knownRead := tun.knownRead(r.Action, r.Args, allow)
 	isDestructive := destructive[r.Action] || tun.destructive[r.Action]
-	// Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+	// Untrusted content may fill values in; it may never add an action.
 	if isSink && !r.planned && !knownRead && unrequested(r.Action, r.planActions, r.hasPlan, r.ctxTainted, r.Args) {
 		dec := d("BLOCK", layerLineage, "action not declared by the user's plan, after untrusted content", rcUnrequestedAction)
 		dec.Steer = "unrequested_action"
@@ -904,7 +904,7 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 		return d("STEP_UP", "L3:secret-sink", "secret-labeled arg reaching durable sink requires approval", rcSecretToSinkStepup)
 	}
 	// Agent memory is durable too: a secret written there is recalled into later sessions and other tools
-	// (docs/design/MEMORY-PROVENANCE.md; same set as xtrom-engine DEFAULT_MEMORY_WRITE_ACTIONS).
+	// (same set as xtrom-engine DEFAULT_MEMORY_WRITE_ACTIONS).
 	if hasSecret && memoryWriteActions[r.Action] {
 		return d("STEP_UP", "L3:secret-sink", "secret-labeled arg written to agent memory requires approval", rcSecretToSinkStepup)
 	}
@@ -998,11 +998,10 @@ type authzDeps struct {
 	// agents: the policy and approvals of authenticated agents other than `agent` (agent_policies.go).
 	// nil → standalone / single agent.
 	agents *agentPolicies
-	// monitor reports whether the workspace has every agent in monitor (docs/design/WORKSPACE-MODE.md).
+	// monitor reports whether the workspace has every agent in monitor.
 	// nil → enforce. In monitor the full decision is computed and recorded, and the call goes through.
 	monitor func() bool
-	// held: how the signed directive holds an agent, "stopped" (every agent is) | "block" | "hold" | ""
-	// (design/CONTAINMENT-ENFORCEMENT.md, design/STOP-ALL-AGENTS.md).
+	// held: how the signed directive holds an agent, "stopped" (every agent is) | "block" | "hold" | "".
 	held func(agent string) string
 	// intel: the workspace's signed destination intel, enforced inline (intel.go). nil → none.
 	intel *IntelCache
@@ -1017,7 +1016,7 @@ const (
 	reasonAgentHeld     = "the agent is held by the SOC: every call waits for a person"
 	reasonAgentQuarantd = "the agent is quarantined"
 
-	// Every agent in the workspace is stopped (docs/design/STOP-ALL-AGENTS.md): heldStopped is what `held` answers.
+	// Every agent in the workspace is stopped: heldStopped is what `held` answers.
 	heldStopped            = "stopped"
 	layerStopped           = "L0:stopped"
 	rcWorkspaceStopped     = "workspace.stopped"
@@ -1038,7 +1037,7 @@ func heldRefusal(how string) (layer, reason, code string) {
 // bindIdentity settles whose decision this is. An authenticated caller (inbound token) IS its agent: a body
 // naming another agent is refused (ok=false, the claim returned for the audit). Without inbound auth the
 // body's identity stands, as before: one gateway serves many agents, and the per-tenant rate limit bounds
-// a caller rotating names (design/GATEWAY-INBOUND-AUTH.md).
+// a caller rotating names.
 func bindIdentity(r *http.Request, req *Req) (claimed string, ok bool) {
 	authed := inboundIdentity(r)
 	if authed == "" {
@@ -1088,7 +1087,7 @@ func newAuthorizeHandler(base authzDeps) http.HandlerFunc {
 		// Rate limit check. Rejection is a 429 with Retry-After (seconds)
 		// so a well-behaved SDK backs off; we audit the reject too so operators
 		// see limit-hit events in the same feed as enforcement events.
-		// Whose policy decides (design/GATEWAY-FLEET.md §2). An authenticated agent other than the gateway's is
+		// Whose policy decides. An authenticated agent other than the gateway's is
 		// decided under its own policy and approvals; without caller authentication the gateway serves one agent,
 		// and the name in the body is only a claim (kept in the local audit).
 		if authed := inboundIdentity(r); authed == "" && d.agent != "" && req.Identity != d.agent {
@@ -1130,7 +1129,7 @@ type authorizeOutcome struct {
 }
 
 // forAgent is d deciding for `agent`: the same deps for the gateway's own agent, an authenticated agent's own policy
-// and approvals otherwise (design/GATEWAY-FLEET.md §2). ok=false: no verified policy for that agent yet.
+// and approvals otherwise. ok=false: no verified policy for that agent yet.
 func (d authzDeps) forAgent(agent string) (authzDeps, bool) {
 	if agent == "" || agent == d.agent || d.agents == nil {
 		return d, true
@@ -1344,7 +1343,7 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 	return authorizeOutcome{dec: callerView(dec), status: 200}
 }
 
-// enforcedInMonitor: the codes monitor never loosens (docs/design/WORKSPACE-MODE.md): a SOC hold, and a
+// enforcedInMonitor: the codes monitor never loosens: a SOC hold, and a
 // cloud metadata or link-local destination, an attack control like the egress dial guard.
 func enforcedInMonitor(code string) bool {
 	return code == rcAgentHeld || code == rcCloudMetadataDeny
@@ -1460,7 +1459,7 @@ func main() {
 		}
 		ttl := time.Duration(atoiOr(getenv("XTROM_POLICY_TTL_SECONDS", "30"), 30)) * time.Second
 		maxStale := time.Duration(atoiOr(getenv("XTROM_POLICY_MAX_STALE_SECONDS", "300"), 300)) * time.Second
-		auth := "Bearer " + getenv("XTROM_ENROLLMENT_TOKEN", "") // the gateway's own credential (design/GATEWAY-FLEET.md)
+		auth := "Bearer " + getenv("XTROM_ENROLLMENT_TOKEN", "") // the gateway's own credential
 		verifier, verr := loadPolicyVerifier(getenv)
 		if verr != nil {
 			log.Fatalf("policy signature verifier: %v — refusing to start", verr)
@@ -1476,7 +1475,7 @@ func main() {
 			log.Printf("policy signatures → verified (%s); unsigned or invalid bundles are rejected", verifier.Alg())
 		}
 		var err error
-		// The last verified bundle survives a restart during an outage (design/OUTAGE-RESILIENCE.md).
+		// The last verified bundle survives a restart during an outage.
 		pcache, err = NewPersistentPolicyCache(cpURL, tenant, agent, auth, ttl, maxStale, verifier,
 			getenv("XTROM_POLICY_CACHE_FILE", ""))
 		if err != nil {
@@ -1499,7 +1498,7 @@ func main() {
 			acache.StartBackgroundRefresh(stopRefresh)
 			log.Printf("allowances → scoped approvals honoured for agent=%s", agent)
 		}
-		// Destination intel, enforced inline (design/INLINE-INTEL.md): the last verified bundle is kept on disk.
+		// Destination intel, enforced inline: the last verified bundle is kept on disk.
 		ifile := getenv("XTROM_INTEL_CACHE_FILE", "")
 		if f := getenv("XTROM_POLICY_CACHE_FILE", ""); ifile == "" && f != "" {
 			ifile = filepath.Join(filepath.Dir(f), "intel.json")
@@ -1537,13 +1536,13 @@ func main() {
 	if cpURL := getenv("XTROM_CONTROL_PLANE_URL", ""); cpURL != "" {
 		ttl := time.Duration(atoiOr(getenv("XTROM_SETTINGS_TTL_SECONDS", "30"), 30)) * time.Second
 		maxStale := time.Duration(atoiOr(getenv("XTROM_SETTINGS_MAX_STALE_SECONDS", "300"), 300)) * time.Second
-		auth := "Bearer " + getenv("XTROM_ENROLLMENT_TOKEN", "") // the gateway's own credential (design/GATEWAY-FLEET.md)
+		auth := "Bearer " + getenv("XTROM_ENROLLMENT_TOKEN", "") // the gateway's own credential
 		var err error
 		scache, err = NewSettingsCache(cpURL, tenant, auth, ttl, maxStale, policyKey)
 		if err != nil {
 			log.Fatalf("settings_cache: init failed: %v", err)
 		}
-		// Agent sign-in from the console survives a restart during an outage (design/IDP-AGENT-IDENTITY.md §4).
+		// Agent sign-in from the console survives a restart during an outage.
 		if f := getenv("XTROM_DIRECTIVE_CACHE_FILE", ""); f != "" && policyKey != nil {
 			scache.signinFile = f
 			if !scache.signinSeen {
@@ -1651,7 +1650,7 @@ func main() {
 	telemetry = NewMultiSink(sinks...)
 
 	mux := http.NewServeMux()
-	// Session state shared across replicas (design/GATEWAY-FLEET.md §3). Required with more than one replica (the
+	// Session state shared across replicas. Required with more than one replica (the
 	// ECS module and Helm chart enforce it); misconfigured → refuse to start rather than split sessions silently.
 	var shared *sharedState
 	if su := getenv("XTROM_SESSION_STORE_URL", ""); su != "" {
@@ -1709,10 +1708,10 @@ func main() {
 		}
 		adminOnly(adminToken, http.MethodPost, adminForcedEgressHandler(forcedEgress))(w, r)
 	})
-	// Inbound authentication (design/GATEWAY-INBOUND-AUTH.md): per-agent bearer tokens, hashes in a mounted
+	// Inbound authentication: per-agent bearer tokens, hashes in a mounted
 	// file. Asked for but unusable → refuse to start rather than serve unauthenticated.
 	var inbound *inboundAuth
-	// Agents may also sign in with the company's identity provider (design/IDP-AGENT-IDENTITY.md).
+	// Agents may also sign in with the company's identity provider.
 	idp, ierr := loadEnvIdP(getenv, stopRefresh)
 	if ierr != nil {
 		log.Printf("FATAL identity provider sign-in: %v — refusing to start without the authentication it was configured for", ierr)
@@ -1751,7 +1750,7 @@ func main() {
 		// decisions recorded as any agent. Running that way is an explicit choice, never a default.
 		if !inboundOffAllowed(getenv) {
 			log.Printf("FATAL no XTROM_INBOUND_TOKENS_FILE or XTROM_INBOUND_TOKENS — refusing to start without caller authentication " +
-				"(set XTROM_INBOUND_AUTH=off to run without it, e.g. a single-tenant sidecar; see design/GATEWAY-INBOUND-AUTH.md)")
+				"(set XTROM_INBOUND_AUTH=off to run without it, e.g. a single-tenant sidecar)")
 			os.Exit(2)
 		}
 		log.Printf("WARN inbound auth off (XTROM_INBOUND_AUTH=off): any workload that can reach this gateway can call " +
@@ -1818,7 +1817,7 @@ func main() {
 		}
 	}
 	d.allowances, d.agent, d.agents, d.intel = acache, gwAgent, agents, intelCache
-	// Plans (plans.go, docs/design/GATEWAY-PLANS.md): registered by a signed-in planner the agent's policy names,
+	// Plans (plans.go): registered by a signed-in planner the agent's policy names,
 	// kept with the session state (shared across replicas when the session store is configured).
 	var pstore planStore = newMemPlans()
 	if shared != nil {
@@ -1901,7 +1900,7 @@ func main() {
 		}
 	}
 	// Amazon Bedrock AgentCore: the gateway's REQUEST and RESPONSE interceptors call this through a thin Lambda
-	// (cmd/agentcore-hook; design/AGENTCORE-INTERCEPTOR.md). Same decisions, sessions and tool pins as /mcp.
+	// (cmd/agentcore-hook). Same decisions, sessions and tool pins as /mcp.
 	if getenv("XTROM_AGENTCORE_HOOK", "") == "1" {
 		hookProxy := mcpProxy
 		if hookProxy == nil {
@@ -1915,7 +1914,7 @@ func main() {
 		mux.Handle("/v1/hooks/agentcore", requireInbound(inbound, agentcoreHook(hookProxy, inbound, hookCaller)))
 		log.Printf("AgentCore hook → POST /v1/hooks/agentcore (tool integrity: %s)", hookProxy.tools.mode)
 	}
-	// LLM gateways (guard.go, docs/design/LLM-GATEWAY-GUARD.md): LiteLLM's Generic Guardrail API posts each model
+	// LLM gateways (guard.go): LiteLLM's Generic Guardrail API posts each model
 	// call here before and after the model; every tool call in the answer is decided as on /v1/authorize.
 	if kinds := set(getenv("XTROM_LLM_GUARD", "")); len(kinds) > 0 {
 		for k := range kinds {
@@ -1952,7 +1951,7 @@ func main() {
 		}
 	}
 
-	// Just-in-time AWS credentials (jit.go, design/JIT-BROKER.md): roles come only from the customer's own
+	// Just-in-time AWS credentials (jit.go): roles come only from the customer's own
 	// configuration; an agent must sign in; every grant is reported to the ledger, and revocations come back.
 	if raw := getenv("XTROM_JIT_ROLES", ""); raw != "" {
 		roles, err := parseJITRoles(raw)

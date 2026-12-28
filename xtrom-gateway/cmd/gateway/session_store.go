@@ -1,4 +1,4 @@
-// Session state shared across gateway replicas (design/GATEWAY-FLEET.md §3).
+// Session state shared across gateway replicas.
 //
 // One replica keeps session state in memory, as before. Several replicas behind a load balancer share it
 // through a Redis-protocol store (ElastiCache Serverless for Valkey on ECS, any Redis 7-compatible service in

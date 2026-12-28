@@ -1,4 +1,4 @@
-"""Approval integrity (docs/design/APPROVAL-INTEGRITY.md): what a person approves is what runs. A call whose
+"""Approval integrity: what a person approves is what runs. A call whose
 arguments change while it waits for approval ("approve A, run B", Loopjacking's post-approval substitution) is
 blocked, never run under the approval."""
 

@@ -1,6 +1,6 @@
 package main
 
-// Inbound authentication (design/GATEWAY-INBOUND-AUTH.md, audit finding G). Without it /v1/authorize and
+// Inbound authentication. Without it /v1/authorize and
 // /mcp trust network placement and the identity in the request body. With XTROM_INBOUND_TOKENS_FILE, every
 // call must carry a per-agent bearer token, and the token decides which agent the decision belongs to.
 //
@@ -28,7 +28,7 @@ const (
 
 type inboundAuth struct {
 	path string
-	// idp verifies access tokens the customer's identity provider issued (design/IDP-AGENT-IDENTITY.md).
+	// idp verifies access tokens the customer's identity provider issued.
 	// nil → hashed Xtrom tokens only. resourceMetadata is the URL MCP clients discover sign-in from.
 	idp              *idpVerifier
 	resourceMetadata string

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The workspace mode (docs/design/WORKSPACE-MODE.md): in monitor every path computes and records the real
+// The workspace mode: in monitor every path computes and records the real
 // decision and lets the call through; a stale, expired or absent monitor never loosens anything.
 
 func settingsServer(t *testing.T, body *atomic.Value) *httptest.Server {

@@ -173,7 +173,7 @@ PII_TUNINGS = [
 TRUSTS = ["TRUSTED", "UNTRUSTED", ""]
 
 
-# Value lineage (docs/design/VALUE-LINEAGE.md): labelled args carry a random lineage and, sometimes, free-text links;
+# Value lineage: labelled args carry a random lineage and, sometimes, free-text links;
 # a share of cases runs in balanced mode with known destinations, where the lineage refusal decides.
 LINEAGES = ["", "user", "known", "delegated", "typed", "free", "bogus"]
 LINK_SETS = [[], [], [], ["evil.example"], ["API.trusted.example"], ["evil.example", "api.trusted.example"]]
@@ -253,7 +253,7 @@ def case_to_json(case: dict) -> str:
         }
         for k in (
             "transfer_stepup_threshold",
-            "destructive_actions",  # design/POLICY-THRESHOLDS.md
+            "destructive_actions",
             "financial_actions",
             "amount_args",
             "threshold_currency",
@@ -364,7 +364,7 @@ def main() -> int:
         sys.stderr.write(
             f"cli_fuzz_cross: Go adapter binary not found at {adapter}\n"
             "Build it first:\n"
-            "  (cd product/xtrom-gateway && GOTOOLCHAIN=auto go build "
+            "  (cd xtrom-gateway && GOTOOLCHAIN=auto go build "
             "-o cmd/fuzz-adapter/fuzz-adapter ./cmd/fuzz-adapter/)\n"
         )
         return 2

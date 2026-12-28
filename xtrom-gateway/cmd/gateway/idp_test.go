@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// Agents sign in with the company's identity provider (design/IDP-AGENT-IDENTITY.md).
+// Agents sign in with the company's identity provider.
 
 const (
 	testIss = "https://login.example.test/tenant/v2.0"
@@ -349,7 +349,7 @@ func TestIdP_ManagedSigninComesOnlyFromTheVerifiedDirective(t *testing.T) {
 	}
 }
 
-// A person signed in to the agent's application is not the agent (design/IDP-AGENT-IDENTITY.md).
+// A person signed in to the agent's application is not the agent.
 func TestIdP_APersonsTokenThroughTheAgentsAppIsRefused(t *testing.T) {
 	k := newIdPKeys(t)
 	v := k.verifier(t)

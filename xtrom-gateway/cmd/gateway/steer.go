@@ -1,4 +1,4 @@
-// What an agent should do after a value-lineage refusal (docs/design/VALUE-LINEAGE.md, "The remedy"): a copy of
+// What an agent should do after a value-lineage refusal: a copy of
 // xtrom-engine/xtrom/steer.json that TestSteerTableIsTheEngines keeps equal. Names the argument and the tool, never a
 // value.
 package main

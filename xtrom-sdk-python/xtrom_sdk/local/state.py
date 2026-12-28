@@ -58,7 +58,7 @@ WORKSPACE_FILE = "workspace.json"  # the workspace mode the shipper last heard (
 def write_workspace_mode(base: Path, wm: dict, now: float | None = None) -> None:
     """Persist the workspace mode from an ingest answer for the hook to apply. Atomic and private; the hook's
     tamper guard keeps the agent out of ~/.xtrom, as it does for the config (which can already set monitor).
-    A stop (design/STOP-ALL-AGENTS.md) is kept when `wm` says nothing about it: an answer that didn't verify."""
+    A stop is kept when `wm` says nothing about it: an answer that didn't verify."""
     stop = wm.get("stopped") if "held" in wm else stopped(base / "config.json")
     try:
         tmp = base / (WORKSPACE_FILE + ".tmp")
@@ -104,7 +104,7 @@ def stopped(config_path: Path) -> bool:
 
 
 def _workspace_mode(config_path: Path, now: float | None) -> tuple[str, str] | None:
-    """The workspace decision, or None when this install has never heard one (docs/design/WORKSPACE-MODE.md)."""
+    """The workspace decision, or None when this install has never heard one."""
     from ..workspace import parse, resolve
 
     try:

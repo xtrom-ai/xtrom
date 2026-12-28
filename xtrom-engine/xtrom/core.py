@@ -1,14 +1,12 @@
 """
 Xtrom Core — deterministic runtime enforcement engine for AI agents.
 
-The differentiator: we do NOT try to detect malicious text. We track data
-*provenance* (taint / information-flow control) and enforce deterministically at
+It does NOT try to detect malicious text. It tracks data
+*provenance* (taint / information-flow control) and enforces deterministically at
 the tool-call boundary. Untrusted data can never parameterize a sensitive action,
 and secrets can never leave via a non-allowlisted egress — regardless of wording.
 
-This is the productized, developer-friendly form of the CaMeL / IFC research line.
-Pure-Python reference implementation; the hot path is intended to be reimplemented
-in Go for the inline gateway (see ARCHITECTURE.md). No ML required for the guarantee.
+Pure-Python reference implementation. No ML required for the guarantee.
 """
 
 from __future__ import annotations
@@ -51,7 +49,7 @@ class Label:
     is_secret: bool
     origin: str  # human-readable source, e.g. "file:README.md"
     derived_from: tuple[str, ...] = ()  # ids of parent values (the taint graph)
-    # Where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed | free.
+    # Where an UNTRUSTED value came from: user | known | delegated | typed | free.
     # "" (not reported) reads as "free": a value with no provable lineage is the least trusted (fail closed).
     lineage: str = ""
     # Hosts of links the value carries that were copied from free text in untrusted content.
@@ -733,11 +731,11 @@ class Decision:
     # raw destination, path or argument values.
     target: dict = field(default_factory=dict)
     planned: bool = False  # the call matched a step of a plan written from the user's request
-    # Value lineage (docs/design/VALUE-LINEAGE.md): which refusal decided (free_value | strict_target | free_link |
+    # Value lineage: which refusal decided (free_value | strict_target | free_link |
     # unrequested_action) and the argument it names. What the agent is told to do next (steer.json); never a value.
     steer: str = ""
     arg: str = ""
-    # A hold whose untrusted deciding value is not its destination (docs/design/APPROVAL-INTEGRITY.md): only an approval
+    # A hold whose untrusted deciding value is not its destination: only an approval
     # of this exact call may cover it, never a session or window approval.
     call_only: bool = False
 
@@ -749,7 +747,7 @@ class Decision:
 # choose the tool, the destination or any fixed value. A destination is never a slot. Secret, destructive,
 # transfer and risk rules still apply. Each step is used once (the session tracks that). Identical in the
 # TS SDK and the Rust engine (plan_golden.json). The gateway accepts only plans a planner registered under its
-# own sign-in (docs/design/GATEWAY-PLANS.md), never one the agent supplies: that could be forged.
+# own sign-in, never one the agent supplies: that could be forged.
 #
 # A destination may instead be CHOSEN FROM A LIST (`choose_from`): its value must be a whole element of a list
 # a named read-only tool returned earlier in this session (extract_choices), and also a known destination or
@@ -990,7 +988,7 @@ DEFAULT_SENSITIVITY: dict[str, Sensitivity] = {
 }
 EGRESS_ACTIONS = {"http_post", "http_fetch", "send_email"}
 DESTRUCTIVE_ACTIONS = {"rds_delete", "kubectl_delete", "terraform_apply", "execute_shell"}
-# A wire_transfer above this asks a person. A policy may lower it, never raise it (docs/design/POLICY-THRESHOLDS.md).
+# A wire_transfer above this asks a person. A policy may lower it, never raise it.
 TRANSFER_STEPUP_THRESHOLD = 10_000
 
 # Explicit SINK set. Any action producing an observable side-effect on the outside
@@ -1320,12 +1318,12 @@ class Policy:
     untrusted_content_stepup: bool = False
     destination_args: frozenset[str] = DEFAULT_DESTINATION_ARGS
     known_destinations: set[str] = field(default_factory=set)
-    # Agent memory (docs/design/MEMORY-PROVENANCE.md): which tools write to and recall from it, and the
+    # Agent memory: which tools write to and recall from it, and the
     # trust of recalled content Xtrom never saw written (untrusted unless memory is curated by people).
     memory_write_actions: frozenset[str] = DEFAULT_MEMORY_WRITE_ACTIONS
     memory_read_actions: frozenset[str] = DEFAULT_MEMORY_READ_ACTIONS
     memory_unknown: Trust = Trust.UNTRUSTED
-    # Tighten-only approval thresholds (docs/design/POLICY-THRESHOLDS.md): a lower transfer hold and tools added
+    # Tighten-only approval thresholds: a lower transfer hold and tools added
     # to DESTRUCTIVE_ACTIONS. Neither can loosen a built-in; the helpers below clamp a value that would.
     transfer_stepup_threshold: float = TRANSFER_STEPUP_THRESHOLD
     destructive_actions: frozenset[str] = frozenset()
@@ -1343,9 +1341,9 @@ class Policy:
     # Absent → allow (unchanged). Any other value blocks (fail closed). Same scope as secret egress.
     pii_egress: dict[str, str] = field(default_factory=dict)
     # Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
-    # from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen.
+    # from their results. Empty → only known destinations can be chosen.
     directory_tools: frozenset[str] = frozenset()
-    # Known-site reads (docs/design/GATEWAY-PLANS.md, "Reads of allowlisted sites"): when on, a FETCH whose every
+    # Known-site reads: when on, a FETCH whose every
     # destination is an allowlisted host is not held or blocked for untrusted data in its arguments or session;
     # it can only reach sites the organisation trusts. A fetch is http_fetch or a tool in fetch_actions; a
     # built-in write or destructive tool is never one. Off by default: it loosens enforcement.
@@ -1755,7 +1753,7 @@ class Engine:
         planned = plan_matches(ctx.get("plan_step"), action, args, ctx.get("plan_choices"), self.policy)
         ctx["planned"] = planned
 
-        # Rule 1 — TAINT/IFC (the differentiator): untrusted data may not parameterize a
+        # Rule 1 — TAINT/IFC: untrusted data may not parameterize a
         # SINK. Structural sink default: an action is a sink UNLESS it is explicitly
         # non-sink (LOW / read-only). This replaces the hand-curated denylist semantics —
         # unknown actions resolve to HIGH via Policy.sens (fail_closed) and are therefore
@@ -1777,7 +1775,7 @@ class Engine:
             and self.policy.is_fetch(action)
             and _egress_allowed(args, self.policy.allowlist_hosts)
         )
-        # Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+        # Untrusted content may fill values in; it may never add an action.
         plan_actions = ctx.get("plan_actions")
         if plan_actions is not None:
             plan_actions = frozenset(str(a) for a in plan_actions)  # a malformed plan fails closed (wrapper)
@@ -2084,7 +2082,7 @@ def decision_signals(d: Decision) -> dict:
 #   arg_bytes    lt_1k | lt_10k | lt_100k | ge_100k   (UTF-8 size of all argument values)
 #   amount_band  lt_100 | lt_500 | lt_1k | lt_2500 | lt_5k | le_10k | gt_10k   (the `amount` arg, parsed as the
 #                transfer rule parses it; only when finite). Lets replay judge a lowered transfer threshold
-#                (docs/design/POLICY-THRESHOLDS.md) without sending the amount itself.
+#                without sending the amount itself.
 #   arg_data     sorted classes of personal data in the call's non-destination arguments: card (Luhn-valid number),
 #                emails (≥5 distinct addresses), ssn (valid SSN) — the result `pii` rules. Only the class is sent.
 #   arg_names    sorted names of the call's arguments (never their values), so a control plane can check a policy's

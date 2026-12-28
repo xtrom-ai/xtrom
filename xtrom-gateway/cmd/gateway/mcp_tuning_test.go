@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// The policy's tuning reaches MCP and AgentCore calls, the same way it reaches /v1/authorize
-// (design/CUSTOMER-TUNING.md). Before, the MCP path ignored it: a tuned customer still got the strict default.
+// The policy's tuning reaches MCP and AgentCore calls, the same way it reaches /v1/authorize.
+// Before, the MCP path ignored it: a tuned customer still got the strict default.
 
 func balanced(known ...string) mcpPolicy {
 	k := map[string]bool{}

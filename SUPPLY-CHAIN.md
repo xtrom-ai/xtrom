@@ -154,7 +154,7 @@ curl -fsS  $B/npm/SHA256SUMS | sha256sum -c --ignore-missing -
 
 ## What "runs in your VPC" means for supply chain
 
-The data plane is **deterministic and zero-egress** ([`docs/reference/PRODUCT.md`](docs/reference/PRODUCT.md)):
+The data plane is **deterministic and zero-egress**:
 
 1. Pull the chart and images by digest from GHCR, or from your own mirror.
 2. Verify the signatures, SBOMs and SLSA provenance in CI (above), and at admission.

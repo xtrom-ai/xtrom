@@ -1,4 +1,4 @@
-// Stop all agents in the TS SDK and its coding-agent hook (docs/design/STOP-ALL-AGENTS.md). Mirrors test_stop_all.py in
+// Stop all agents in the TS SDK and its coding-agent hook. Mirrors test_stop_all.py in
 // the Python SDK: every call is refused, monitor or not, and only an answer the SDK accepted releases it.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";

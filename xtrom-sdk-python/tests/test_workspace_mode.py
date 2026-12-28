@@ -1,4 +1,4 @@
-"""The workspace mode in the Python SDK (docs/design/WORKSPACE-MODE.md): it wins over the local mode both
+"""The workspace mode in the Python SDK: it wins over the local mode both
 ways, monitor loosens only while fresh and unexpired, and nothing stale, malformed or absent loosens."""
 
 import json
@@ -159,7 +159,7 @@ def test_the_enrollment_token_never_follows_a_redirect():
 
 
 def test_a_quarantined_or_held_agent_is_stopped_even_in_monitor():
-    """Containment that stops the agent (design/CONTAINMENT-ENFORCEMENT.md): the workspace's quarantine refuses
+    """Containment that stops the agent: the workspace's quarantine refuses
     every call by the agent, a SOC hold makes every call wait for a person, in monitor mode too; an unverifiable
     answer never releases them."""
     from xtrom_sdk import BlockedError, Session, StepUpRequired
@@ -215,7 +215,7 @@ def test_an_unverifiable_answer_never_releases_a_hold():
 
 def test_a_cloud_metadata_destination_is_refused_even_in_monitor():
     """Monitor is for policy rollout; a cloud metadata or link-local destination is an attack control, refused in
-    monitor too (docs/design/WORKSPACE-MODE.md). Other would-blocks still go through in monitor."""
+    monitor too. Other would-blocks still go through in monitor."""
     from xtrom import Policy
     from xtrom_sdk import BlockedError, Session
 

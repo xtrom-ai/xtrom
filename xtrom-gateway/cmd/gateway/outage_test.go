@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Outage resilience (design/OUTAGE-RESILIENCE.md): a verified signed bundle stays in force for the window the
+// Outage resilience: a verified signed bundle stays in force for the window the
 // workspace signed into it, counted from the last successful refresh; past it, every call fails closed. The
 // last verified bundle survives a restart only with a valid signature and window.
 

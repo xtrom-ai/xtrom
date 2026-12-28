@@ -1,5 +1,5 @@
 """Allowances: a human approval for a held call (STEP_UP), scoped so the same kind of call isn't held
-again (design/APPROVAL-ALLOWANCES.md). Reference implementation; the control plane, Go gateway,
+again. Reference implementation; the control plane, Go gateway,
 TS SDK and Rust engine are gated on ../allowance_golden.json, generated from this module.
 
 An allowance is consulted only after the engine returns STEP_UP, never for a BLOCK. It covers the
@@ -38,7 +38,7 @@ def match(allowances: Iterable[dict], hold: dict, now: float, spent: Iterable[st
     """The live allowance covering `hold`, narrowest scope first, or None.
 
     hold: {action, reason_code, dest_fp, session_id, call_fp, tainted, context_tainted, call_only}
-    `call_only` (docs/design/APPROVAL-INTEGRITY.md): the held call has an untrusted deciding value other than its
+    `call_only`: the held call has an untrusted deciding value other than its
     destination, so only an approval of this exact call covers it: a session or window approval saw one value and
     must not cover the next one.
     allowance: {id, action, scope, dest_fp, data, session_id?, call_fp?, expires_at, revoked_at?, uses_left?}

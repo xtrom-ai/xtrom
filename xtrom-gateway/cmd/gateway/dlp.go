@@ -1,6 +1,6 @@
 package main
 
-// Data protection on the way to the model (docs/design/PROMPT-DLP.md). Before an LLM gateway sends a prompt to the
+// Data protection on the way to the model. Before an LLM gateway sends a prompt to the
 // model provider, the guard (guard.go) scans its messages for secrets, personal data and the customer's own
 // dictionary terms, and per class the agent's signed policy chooses allow, mask or block:
 //
@@ -12,7 +12,7 @@ package main
 //
 // Mask replaces each value with a stable placeholder ([CARD-1]; the same value gets the same number within a call),
 // so the model can still reason about it while the provider never sees it. Values never leave this process: a
-// decision records classes and counts only. Secrets are blocked when the policy says nothing (the founder default);
+// decision records classes and counts only. Secrets are blocked when the policy says nothing (the default);
 // every other class is allowed unless the policy chooses.
 
 import (

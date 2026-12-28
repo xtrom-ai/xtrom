@@ -1,4 +1,4 @@
-// What the local CLI tells a person (docs/design/PUBLIC-INSTALL.md): the install summary, `xtrom status` and
+// What the local CLI tells a person: the install summary, `xtrom status` and
 // `xtrom log` in words. Parity with xtrom_sdk/local/view.py. Pure functions over the local audit log and status
 // rows. The audit log holds metadata only (time, agent, tool, verdict, reason, untrusted-source hosts).
 import { readFileSync } from "node:fs";

@@ -1,5 +1,5 @@
 //! Allowances: a human approval for a held call (`STEP_UP`), scoped so the same kind of call isn't
-//! held again (`docs/design/APPROVAL-ALLOWANCES.md`). Parity with `xtrom-engine/xtrom/allowances.py`,
+//! held again. Parity with `xtrom-engine/xtrom/allowances.py`,
 //! gated on `xtrom-engine/allowance_golden.json`.
 //!
 //! Consulted only after the engine returns `STEP_UP`, never for a `BLOCK`. Covers the same tool, the
@@ -51,7 +51,7 @@ pub struct Hold {
     pub tainted: bool,
     #[serde(default)]
     pub context_tainted: bool,
-    /// An untrusted deciding value other than the destination (docs/design/APPROVAL-INTEGRITY.md): only an approval
+    /// An untrusted deciding value other than the destination: only an approval
     /// of this exact call covers it, never a session or window approval.
     #[serde(default)]
     pub call_only: bool,

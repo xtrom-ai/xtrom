@@ -1,4 +1,4 @@
-"""What an agent should do after a value-lineage refusal (docs/design/VALUE-LINEAGE.md, "The remedy").
+"""What an agent should do after a value-lineage refusal.
 
 `steer_for(decision)` turns Decision.steer into the fixed remedies and one instruction the agent reads as the tool
 result, so it can recover without a person. The words live in steer.json (the TypeScript SDK and the gateway carry

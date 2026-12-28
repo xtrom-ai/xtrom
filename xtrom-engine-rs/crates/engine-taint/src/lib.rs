@@ -4,7 +4,7 @@
 //! (see `xtrom-engine/xtrom/core.py`). Deterministic, allocation-free
 //! on the decision path, and never fails.
 //!
-//! Invariants (PRODUCT.md):
+//! Invariants:
 //! * pure functions, no I/O, no time reads, no allocation beyond input
 //! * lattice `join` is idempotent, commutative, associative
 #![forbid(unsafe_code)]
@@ -51,7 +51,7 @@ impl Sensitivity {
     }
 }
 
-/// Where an untrusted value came from (docs/design/VALUE-LINEAGE.md), most to least trusted: the declaration order
+/// Where an untrusted value came from, most to least trusted: the declaration order
 /// is the order, so `max` is the least trusted. Unreported or unknown reads as `Free` (fail closed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lineage {

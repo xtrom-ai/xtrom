@@ -1,4 +1,4 @@
-"""Local inventory (docs/design/LOCAL-INVENTORY.md): what a machine reports, and what it must never report."""
+"""Local inventory: what a machine reports, and what it must never report."""
 
 import json
 import tempfile

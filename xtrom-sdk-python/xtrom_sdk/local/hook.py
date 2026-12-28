@@ -868,7 +868,7 @@ def _decision_word(verdict: Any) -> str | None:
 
 
 def stop_check(tool_name: str, tool_input: dict[str, Any], origins: list[str], p: LocalPaths) -> LocalDecision | None:
-    """Every tool call is refused while the workspace has stopped every agent (docs/design/STOP-ALL-AGENTS.md)."""
+    """Every tool call is refused while the workspace has stopped every agent."""
     if not stopped(p.config):
         return None
     return LocalDecision(

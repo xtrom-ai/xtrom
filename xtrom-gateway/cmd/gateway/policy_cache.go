@@ -1,12 +1,6 @@
 // Policy cache invalidation + version tag.
 //
-// The gateway used to load `caps` / `allow` from environment variables once at
-// boot and never look at the control plane again. That meant a customer changing
-// their policy in the console had NO way to reach the data plane until the
-// gateway restarted — days, not seconds. Silent stale enforcement is the exact
-// failure mode a paying customer will not forgive.
-//
-// PolicyCache fixes that:
+// PolicyCache keeps the gateway on the policy in force:
 //   - Polls GET /v1/gateway/policy?agent= on a TTL (default 30s) and rebuilds
 //     the capability set from the returned bundle.
 //   - Stamps every Decision with the policy revision ("policy_version") that
@@ -16,7 +10,7 @@
 //     `maxStale`, the cache returns ok=false and the gateway fails CLOSED
 //     (denies with fail_closed reason_code). Better to be inconvenient than
 //     wrong — a firewall's job is to be safe, not agreeable.
-//   - Except for a VERIFIED signed bundle (design/OUTAGE-RESILIENCE.md): it stays in force for the
+//   - Except for a VERIFIED signed bundle: it stays in force for the
 //     window the workspace signed into it (max_offline_seconds), counted from the last successful
 //     refresh, then fails closed. Nothing about a signed bundle got less trustworthy because Xtrom is
 //     unreachable; an outage of ours must not stop every agent. With a cache file, the last verified
@@ -43,9 +37,7 @@ import (
 )
 
 // PolicyCache holds a single-agent view of the current entitlement policy. In
-// production one gateway is usually pinned to one (tenant, agent) pair — the
-// deployment story (sidecar next to the agent) makes multi-agent sharing rare.
-// If that changes, the internal map is trivially extendable.
+// production one gateway is usually pinned to one (tenant, agent) pair.
 type PolicyCache struct {
 	tenant          string
 	agent           string
@@ -307,7 +299,7 @@ func (c *PolicyCache) Fresh() bool {
 // concurrently; the network call is done outside the write lock so it can't
 // block Get() readers.
 func (c *PolicyCache) Refresh() error {
-	// The gateway's own route, on its enrollment token (design/GATEWAY-FLEET.md).
+	// The gateway's own route, on its enrollment token.
 	u := strings.TrimRight(c.controlPlaneURL, "/") + "/v1/gateway/policy?agent=" + url.QueryEscape(c.agent)
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {

@@ -2,9 +2,9 @@
 
 Deterministic runtime enforcement for **JS/TS and MCP** AI agents, plus a one-command
 hook for **coding agents**: Claude Code, GitHub Copilot CLI, Cursor, OpenAI Codex CLI, Gemini CLI,
-Devin Desktop and Windsurf. The SDK implements the scoped TypeScript enforcement surface documented in docs/reference/GUARANTEES.md, including known parity limits.
-Every guarded tool call is adjudicated by taint/IFC and policy, with optional fused detection
-risk, and fails closed. Zero runtime dependencies.
+Devin Desktop and Windsurf. Every guarded tool call is decided by your policy and by
+where its data came from, and errors block. Zero runtime dependencies. What is and isn't guaranteed:
+[`GUARANTEES.md`](https://github.com/xtrom-ai/xtrom/blob/main/docs/reference/GUARANTEES.md).
 
 ## Protect your local coding agent
 
@@ -160,7 +160,7 @@ new Session("svc");                          // a genuinely fresh conversation: 
 ```
 
 **Value lineage.** Give the session the user's request (`new Session(id, { request })`, or `s.setRequest(text)` per
-request) and it reports where every untrusted value came from (`docs/design/VALUE-LINEAGE.md`): a deciding value
+request) and it reports where every untrusted value came from: a deciding value
 copied out of free text is refused rather than held, and a free-text link can't leave unless its host is allowlisted.
 With a plan, declare every write the request implies, an unknown destination as an open argument
 (`s.setPlan([{ action: "send_money", slots: { amount: "number" }, open: ["recipient"] }], text)`): an action no step
@@ -171,47 +171,6 @@ response over TLS. Set `XTROM_POLICY_VERIFY_KEY` (the PEM from `GET /v1/signing-
 `XTROM_TENANT` to honour monitor only from a directive signed with that key, for that workspace, and no
 older than the last one accepted; anything else means enforce.
 
-## What the engine guarantees
-- **Untrusted data can't drive a sink.** Any non-read-only action counts as a sink. Unlabeled
-  args count as untrusted.
-- **Secrets can't leave.** Egress to a non-allowlisted host is blocked. Other durable sinks
-  (git, transfers, KMS) ask for approval.
-- **Session (context) taint.** After untrusted ingress, sink calls need approval even when the
-  model paraphrased the content. Tool results that carry `instruction`, `hidden_unicode`, `secret`
-  or `truncated` flags taint the session; `truncated` means the output exceeded the 256 KiB scan
-  budget, so the next sink asks instead of treating padding as safe.
-- **Encoding-resistant registered-secret matching.** Registered/fingerprinted secrets are matched
-  in common one-step forms — base64 and URL-safe base64 (with or without padding), hex,
-  percent-encoding and reversed strings. Split/chunked secrets are still not caught.
-- **Least-privilege scope.** Destructive actions in prod and high-value transfers step up.
-- **Fusion.** A detector's risk score can only escalate a decision, never relax one.
-- **Fail-closed.** Any adjudication error BLOCKs (`L0:fail-closed`).
-- **Signals v2.** Each decision carries a sink class, coarse taint origins and latency, plus what it
-  targeted as categories: `dest_class`, `dest_fp` / `dest_root_fp` (a truncated sha256 of the
-  destination host and its root, so the control plane can match known exfiltration services),
-  `dest_count`, `path_class`, `arg_bytes` and `arg_names` (the names of the call's arguments, never their
-  values). It is metadata only: argument values, destinations and paths never leave the process. Pinned against the Python engine by `xtrom-engine/target_golden.json`.
-
-## Parity and tests
-```bash
-npm test     # node --test test/*.test.ts  (native TS, zero deps)
-npm run build
-```
-`test/parity.test.ts` replays the shared golden vectors, the same ones the Python, Go and Rust
-engines are gated on. It then runs a seeded differential fuzz against the Python engine,
-comparing verdict, reason code, layer and signals and covering every reason code. Raise the volume
-with `XTROM_FUZZ_N=20000 XTROM_FUZZ_SEED=7 npm test`. `test/local.test.ts` checks the hook's
-decisions against the Python hook, and `test/agents.test.ts` checks every agent adapter's payload
-mapping and output protocol against the Python adapters.
-
 ## Version handshake
 `xtromHeaders()` returns `X-Xtrom-API-Version`, `X-Xtrom-SDK-Version` and `X-Xtrom-SDK-Lang`.
 An unknown API version gets a 400 before auth, so misconfigured clients fail loudly.
-
-## Not yet
-The Python engine's local WORM audit file is not ported; in TS the hook's local audit and the reporter
-cover that role.
-
-Strict-ingress anti-laundering is available on `Ingress` (the counterpart of Python `Engine.trusted()`):
-`new Ingress().trusted(x, origin)` returns an UNTRUSTED value when `x` is a verbatim copy of something
-the same `Ingress` labeled untrusted. The plain `trusted()` / `untrusted()` functions stay stateless.

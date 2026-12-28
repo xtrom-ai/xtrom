@@ -854,7 +854,7 @@ def check_case(case: Case):
                     )
             COUNT.sub_hit("P5b")
         else:
-            # Non-floor harness-sink (an unknown or custom tool). Spec since audit finding A: secret
+            # Non-floor harness-sink (an unknown or custom tool). Secret
             # egress is a property of the CALL — if it names any destination that isn't allowlisted, it
             # BLOCKs at L3:secret-egress (deterministic, so pinned across the whole risk grid). Otherwise
             # the independent expected risk-0 verdict is ALLOW (every deterministic rule inert).

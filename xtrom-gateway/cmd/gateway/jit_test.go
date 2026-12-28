@@ -18,7 +18,7 @@ import (
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
 
-// Just-in-time credentials (design/JIT-BROKER.md).
+// Just-in-time credentials.
 
 type fakeSTS struct {
 	mu   sync.Mutex

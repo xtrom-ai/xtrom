@@ -288,7 +288,7 @@ func TestS3SecretToDurableSinkStepUp(t *testing.T) {
 }
 
 // Agent memory is durable: a secret written to it needs approval even when the memory tool is LOW
-// (docs/design/MEMORY-PROVENANCE.md), and clean content into it still runs.
+// , and clean content into it still runs.
 func TestSecretToMemoryWriteStepUp(t *testing.T) {
 	c := map[string]bool{"remember": true, "create_entities": true}
 	low := map[string]int{"remember": 0, "create_entities": 0}
@@ -402,7 +402,7 @@ func TestHostOfBareAtReturnsRaw(t *testing.T) {
 	}
 }
 
-// --- wire hardening (CISO-grade DoS + info-disclosure) --------------------
+// --- wire hardening (DoS + info-disclosure) --------------------
 
 func TestWriteJSONSetsSecurityHeaders(t *testing.T) {
 	rec := httptest.NewRecorder()

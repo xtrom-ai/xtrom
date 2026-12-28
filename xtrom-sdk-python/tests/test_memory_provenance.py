@@ -1,4 +1,4 @@
-"""Memory poisoning (OWASP ASI06, docs/design/MEMORY-PROVENANCE.md): content written to memory while the
+"""Memory poisoning (OWASP ASI06): content written to memory while the
 session carried untrusted input comes back untrusted in a LATER, clean session, so it can't drive an
 action; clean memory comes back trusted."""
 

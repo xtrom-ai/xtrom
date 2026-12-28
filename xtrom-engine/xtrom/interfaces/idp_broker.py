@@ -13,14 +13,12 @@ Product invariants surfaced here:
   broker that returns a non-expiring credential is by definition broken.
 - **Scoped, not universal.** ``scope`` MUST be honored — the returned
   credential MUST NOT grant more than ``scope`` describes. A broker that
-  hands out a credential wider than requested is a Sev-1.
+  hands out a credential wider than requested is broken.
 - **Revoke-or-short-lived.** Either ``revoke()`` actually revokes (Vault,
   IAM session policy), OR the TTL is short enough that expiry is the
   revocation (STS, GCP WI, Azure MI). No "revoked but usable" states.
 
-The reference production implementations live in ``xtrom_jit.broker`` and
-are re-exported via ``xtrom_jit.resolve_backend``. New backends should
-subclass this ABC and register with ``AVAILABLE_BACKENDS`` in that module.
+New backends subclass this ABC.
 """
 
 from __future__ import annotations
@@ -68,9 +66,6 @@ class IdPBroker(ABC):
     the token is deterministic in ``(identity, scope, ttl, backend_state)`` up
     to the backend's own nonce. ``expires_at`` is the only time-varying field.
 
-    Concrete implementations live in ``xtrom_jit.broker`` (production) and
-    ``xtrom_jit.broker.MockBackend`` (tests). See ``resolve_backend()`` for
-    the config-driven factory.
     """
 
     #: Human-readable backend name (e.g. ``"aws-sts"``, ``"vault"``). Used

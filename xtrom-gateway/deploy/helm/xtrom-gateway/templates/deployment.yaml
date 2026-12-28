@@ -65,7 +65,7 @@ spec:
               valueFrom:
                 secretKeyRef: { name: {{ .Values.sessionStore.existingSecret | quote }}, key: key }
             {{- else if gt (int .Values.replicaCount) 1 }}
-            {{- fail "replicaCount > 1 needs sessionStore.existingSecret: replicas must share session state, or content read through one pod could be sent through another (docs/design/GATEWAY-FLEET.md)" }}
+            {{- fail "replicaCount > 1 needs sessionStore.existingSecret: replicas must share session state, or content read through one pod could be sent through another" }}
             {{- end }}
             {{- if .Values.controlPlane.enrollmentToken }}
             - name: XTROM_ENROLLMENT_TOKEN
@@ -79,7 +79,7 @@ spec:
               value: /etc/xtrom/inbound/tokens
             {{- else if or .Values.inboundAuth.idp.issuer .Values.inboundAuth.idp.managed .Values.inboundAuth.allowUnauthenticated }}
             {{- else }}
-            {{- fail "callers must authenticate: set inboundAuth.existingSecret or inboundAuth.idp.issuer (design/GATEWAY-INBOUND-AUTH.md). Set inboundAuth.allowUnauthenticated=true only to run without it." }}
+            {{- fail "callers must authenticate: set inboundAuth.existingSecret or inboundAuth.idp.issuer. Set inboundAuth.allowUnauthenticated=true only to run without it." }}
             {{- end }}
             {{- if .Values.inboundAuth.idp.managed }}
             {{- if or .Values.inboundAuth.idp.issuer (not .Values.controlPlane.policyVerifyKey) }}
@@ -166,7 +166,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             # The last verified signed policy, so a container restarted during an Xtrom outage keeps enforcing
-            # it within its signed offline window (docs/design/OUTAGE-RESILIENCE.md). The root fs stays read-only.
+            # it within its signed offline window. The root fs stays read-only.
             - name: policy-state
               mountPath: /var/lib/xtrom
             # Undelivered decisions, durable across restarts and outages (ingest_spool.go). A shared

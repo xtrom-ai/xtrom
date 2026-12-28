@@ -39,7 +39,7 @@ type wireArg struct {
 	V       string   `json:"v"`
 	Trust   string   `json:"trust"`
 	Secret  bool     `json:"secret"`
-	Lineage string   `json:"lineage"` // docs/design/VALUE-LINEAGE.md; absent or unknown reads as free
+	Lineage string   `json:"lineage"` // absent or unknown reads as free
 	Links   []string `json:"links"`
 }
 
@@ -47,7 +47,7 @@ type wireCase struct {
 	Action string    `json:"action"`
 	Risk   float64   `json:"risk"`
 	Args   []wireArg `json:"args"`
-	// Tuning (optional): balanced mode + known destinations for this case (design/CUSTOMER-TUNING.md).
+	// Tuning (optional): balanced mode + known destinations for this case.
 	Tuning *struct {
 		ContentStepup bool              `json:"untrusted_content_stepup"`
 		Known         []string          `json:"known_destinations"`
@@ -580,8 +580,8 @@ func readAmount(raw string) (float64, string, bool) {
 
 // decide replicates the hardened gateway decide() (fail-closed labeling, structural sinks, secret control) against the fixed policy.
 // Returns only the verdict string — the fuzz gate compares verdicts.
-// caseTuning is one case's tuning: balanced mode, known destinations (design/CUSTOMER-TUNING.md) and the
-// tighten-only approval thresholds (design/POLICY-THRESHOLDS.md; threshold 0 = the built-in 10000).
+// caseTuning is one case's tuning: balanced mode, known destinations and the
+// tighten-only approval thresholds (threshold 0 = the built-in 10000).
 type caseTuning struct {
 	balanced    bool
 	known       map[string]bool
@@ -591,7 +591,7 @@ type caseTuning struct {
 	amountArgs  map[string]bool // lower-cased
 	currency    string
 	pii         map[string]string // personal data leaving, per class (core.Policy.pii_egress)
-	// Known-site reads (docs/design/GATEWAY-PLANS.md).
+	// Known-site reads.
 	reads bool
 	fetch map[string]bool
 }

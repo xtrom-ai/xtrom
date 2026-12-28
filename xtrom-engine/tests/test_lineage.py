@@ -1,4 +1,4 @@
-"""Value lineage against the shared golden vectors (lineage_golden.json, docs/design/VALUE-LINEAGE.md)."""
+"""Value lineage against the shared golden vectors (lineage_golden.json)."""
 
 import json
 import os

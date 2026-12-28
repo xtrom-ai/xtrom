@@ -1,4 +1,4 @@
-"""Local mode with no account (docs/design/PUBLIC-INSTALL.md): `xtrom log`, `xtrom status`, `xtrom connect`, the
+"""Local mode with no account: `xtrom log`, `xtrom status`, `xtrom connect`, the
 install summary and agent aliases. Everything here runs against a temporary home; nothing touches the network."""
 
 import json

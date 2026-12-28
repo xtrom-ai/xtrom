@@ -7,7 +7,7 @@
 //! Python reference by the 10 000-run differential-fuzz harness in
 //! `engine-fuzz`; any divergence blocks CI.
 //!
-//! ### Invariants (PRODUCT.md, CI-enforced)
+//! ### Invariants (CI-enforced)
 //! * No I/O — pure functions on borrowed inputs.
 //! * Fails **closed**: any internal error returns `Verdict::Block`. No
 //!   `unwrap`, `expect`, or `panic!` on the decision path (clippy denies them).
@@ -103,7 +103,7 @@ pub enum ReasonCode {
     UntrustedContentStepup,
     /// Known-site read: untrusted data steered a fetch of an allowlisted site (`Policy::allowlisted_reads`).
     AllowlistedRead,
-    /// A deciding value copied from free text in untrusted content, or a free-text link (docs/design/VALUE-LINEAGE.md).
+    /// A deciding value copied from free text in untrusted content, or a free-text link.
     FreeTextValue,
     /// An action no step of the user's plan declares, attempted after untrusted content was read.
     UnrequestedAction,
@@ -197,22 +197,22 @@ pub struct Policy {
     /// auditable opt-out (e.g. a browsing agent). Proven taint (Rule 1) is
     /// never declassified. Mirrors `xtrom.core.Policy.context_taint_exempt`.
     pub context_taint_exempt: Vec<String>,
-    /// Balanced mode (design/CUSTOMER-TUNING.md): untrusted data that only reaches CONTENT args, or
+    /// Balanced mode: untrusted data that only reaches CONTENT args, or
     /// destinations already known, asks a person instead of blocking. Mirrors
     /// `xtrom.core.Policy.untrusted_content_stepup`. Default `false` (strict).
     pub untrusted_content_stepup: bool,
     /// Destinations the organisation already trusts (recipients, accounts, channels, hosts), matched
     /// exactly. Mirrors `xtrom.core.Policy.known_destinations`.
     pub known_destinations: Vec<String>,
-    /// Tighten-only transfer hold (design/POLICY-THRESHOLDS.md): a `wire_transfer` above it asks a person.
+    /// Tighten-only transfer hold: a `wire_transfer` above it asks a person.
     /// Only a value above 0 and at most `TRANSFER_STEPUP_THRESHOLD` applies; anything else (including the
     /// derived default 0.0) means the built-in. Tools a policy adds to the destructive set extend
     /// `destructive_actions`. Mirrors `xtrom.core.Policy.transfer_threshold`.
     pub transfer_stepup_threshold: f64,
     /// Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
-    /// from their results (docs/design/GATEWAY-PLANS.md). Mirrors `xtrom.core.Policy.directory_tools`.
+    /// from their results. Mirrors `xtrom.core.Policy.directory_tools`.
     pub directory_tools: Vec<String>,
-    /// Known-site reads (docs/design/GATEWAY-PLANS.md): a fetch whose every destination is allowlisted isn't held
+    /// Known-site reads: a fetch whose every destination is allowlisted isn't held
     /// for untrusted data in its arguments or session. Off by default. Mirrors `xtrom.core.Policy.allowlisted_reads`.
     pub allowlisted_reads: bool,
     /// Tools that only fetch a URL, besides `http_fetch`. A built-in write or destructive tool never counts.
@@ -459,8 +459,7 @@ impl<'p> Engine<'p> {
     }
 
     /// [`Self::authorize_planned_with_choices`] with every action the session's plan declares (`None`: no plan).
-    /// A sink outside it, attempted after untrusted content was read, is refused (`UnrequestedAction`;
-    /// docs/design/VALUE-LINEAGE.md).
+    /// A sink outside it, attempted after untrusted content was read, is refused (`UnrequestedAction`).
     #[must_use]
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub fn authorize_full(
@@ -671,7 +670,7 @@ impl<'p> Engine<'p> {
             };
         }
         // Agent memory is durable too: a secret written there is recalled into later sessions and other
-        // tools (docs/design/MEMORY-PROVENANCE.md; same set as xtrom-engine DEFAULT_MEMORY_WRITE_ACTIONS).
+        // tools (same set as xtrom-engine DEFAULT_MEMORY_WRITE_ACTIONS).
         if has_secret && MEMORY_WRITE_ACTIONS.contains(&action) {
             return Decision {
                 verdict: Verdict::StepUp,
@@ -1891,7 +1890,7 @@ mod tests {
     }
 
     // Agent memory is durable: a secret written to it needs approval even when the memory tool is LOW
-    // (docs/design/MEMORY-PROVENANCE.md); clean content into it still runs.
+    //; clean content into it still runs.
     #[test]
     fn secret_to_memory_write_steps_up() {
         let mut p = policy();

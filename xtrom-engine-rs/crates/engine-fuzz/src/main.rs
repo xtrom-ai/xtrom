@@ -170,7 +170,7 @@ const TRUSTS: &[&str] = &["TRUSTED", "UNTRUSTED", ""];
 
 /// One argument on the wire. The raw trust string is carried (rather than a typed `Trust`) so the wire JSON can
 /// emit "" verbatim and the typed Rust `Value` can fail-close "" to Untrusted — exercising fail-closed labeling.
-/// `lineage` and `links` are value lineage (docs/design/VALUE-LINEAGE.md): "" / empty when not reported.
+/// `lineage` and `links` are value lineage: "" / empty when not reported.
 struct WireArg {
     k: String,
     v: String,
@@ -217,7 +217,7 @@ struct Case {
     /// exercises both the fail-closed (unknown→HIGH→sink) and permissive
     /// (unknown→LOW) branches of `Policy::sensitivity_of` / `Policy.sens`.
     fail_closed: bool,
-    /// Customer tuning for THIS case (design/CUSTOMER-TUNING.md): balanced mode + known destinations.
+    /// Customer tuning for THIS case: balanced mode + known destinations.
     /// Sent on the wire so the Python reference builds the matching policy. `None` → strict.
     tuning: Option<Tuning>,
 }
@@ -225,14 +225,14 @@ struct Case {
 struct Tuning {
     balanced: bool,
     known: Vec<String>,
-    /// Tighten-only approval thresholds (design/POLICY-THRESHOLDS.md): 0.0 = the built-in transfer hold.
+    /// Tighten-only approval thresholds: 0.0 = the built-in transfer hold.
     threshold: f64,
     destructive: Vec<String>,
     /// Money tools added to the built-in `wire_transfer` (GHSA-m6mv-vw65-x5h7).
     financial: Vec<String>,
     amount_args: Vec<String>,
     currency: String,
-    /// Known-site reads (docs/design/GATEWAY-PLANS.md).
+    /// Known-site reads.
     reads: bool,
     fetch: Vec<String>,
     /// Personal data leaving, per class (`Policy::pii_egress`).

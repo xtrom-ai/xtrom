@@ -46,7 +46,7 @@ def test_monitor_is_taken_only_from_a_valid_signed_directive():
     k, pem = _key()
     v = directive.DirectiveVerifier(pem, "demo")
     enforce = {"mode": "enforce", "expires_at": None}
-    # An accepted answer says who is held (design/CONTAINMENT-ENFORCEMENT.md); an unverifiable one doesn't.
+    # An accepted answer says who is held; an unverifiable one doesn't.
     assert parse({"workspace_mode": MONITOR, "directive": _env(k)}, v) == {**MONITOR, "held": {}}
     assert parse({"workspace_mode": MONITOR}, v) == enforce  # unsigned
     other, _ = _key()

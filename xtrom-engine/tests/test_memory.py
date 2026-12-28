@@ -1,4 +1,4 @@
-"""Memory provenance reference (docs/design/MEMORY-PROVENANCE.md): reproduces memory_golden.json, which the
+"""Memory provenance reference: reproduces memory_golden.json, which the
 TS SDK, the Go gateway and the Rust engine are held to."""
 
 import json

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// The AgentCore hook (design/AGENTCORE-INTERCEPTOR.md), driven with interceptor payloads in the shape the
+// The AgentCore hook, driven with interceptor payloads in the shape the
 // AgentCore developer guide documents (interceptorInputVersion 1.0, mcp.gatewayRequest / gatewayResponse).
 
 func acRequest(sess, auth, body string) string {

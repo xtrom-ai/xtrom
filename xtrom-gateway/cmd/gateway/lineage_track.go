@@ -1,4 +1,4 @@
-// The gateway's own value lineage (docs/design/VALUE-LINEAGE.md): what the MCP proxy and the LLM guard can tell about
+// The gateway's own value lineage: what the MCP proxy and the LLM guard can tell about
 // where an untrusted argument came from, as the SDKs report it. Mirrors xtrom_sdk.session._TaintTracker.lineage:
 //
 //   - user: the value is in the user's request (the LLM guard sees it; the MCP proxy never does);

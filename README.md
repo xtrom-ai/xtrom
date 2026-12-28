@@ -18,8 +18,8 @@ Portkey). Fleet inventory, detections, incidents and response are in the hosted 
 [what the whole platform covers](https://xtrom.ai/aidr).
 
 This repository holds everything that runs next to your agents: the engine (Python and Rust), the Python and
-TypeScript SDKs with the hook for coding agents, and the gateway for MCP and HTTP tools. The same rules run in all
-four runtimes and are tested against shared golden vectors.
+TypeScript SDKs with the hook for coding agents, and the gateway for MCP and HTTP tools. All of them
+apply the same rules.
 
 ## Protect the coding agents on your machine
 
@@ -105,24 +105,22 @@ Configuration, Kubernetes and AWS (Terraform modules for ECS in your VPC, Bedroc
 
 ## How it decides
 
-Each call goes through layers; only the deterministic ones make the guarantee (L0 normalisation and secret
-detection, L3 taint and information flow, L4 policy). The answer is ALLOW, STEP_UP (a person approves) or BLOCK,
-with a reason code. Anything that fails, fails closed. What exactly is guaranteed, and what isn't:
-[`docs/reference/GUARANTEES.md`](docs/reference/GUARANTEES.md) ·
-[`docs/reference/ARCHITECTURE.md`](docs/reference/ARCHITECTURE.md) · design notes in [`docs/design`](docs/design).
+Xtrom tracks where data came from and applies your policy to each call. The answer is ALLOW, STEP_UP (a person approves) or
+BLOCK, with a reason code, and an error blocks. What exactly is guaranteed, and what isn't:
+[`docs/reference/GUARANTEES.md`](docs/reference/GUARANTEES.md).
 
 ## Repository
 
 | Folder | What it is | Install |
 |---|---|---|
 | `xtrom-engine/` | Python reference engine (zero dependencies) | `pip install xtrom-engine` |
-| `xtrom-engine-rs/` | Rust engine: the same rules, differentially fuzzed against the Python one | build from source |
+| `xtrom-engine-rs/` | Rust engine: the core rules as a library | build from source |
 | `xtrom-sdk-python/` | Python SDK, framework adapters, the `xtrom` CLI | `pip install xtrom-sdk` · `pipx install xtrom` |
 | `xtrom-sdk-ts/` | TypeScript SDK and CLI (engine built in, no runtime dependencies) | `npm install @xtrom-ai/sdk` |
 | `xtrom-gateway/` | Go gateway, Helm chart, Terraform modules, egress conformance check | `ghcr.io/xtrom-ai/xtrom-gateway` |
 | `contracts/` | What each component sends to and reads from an Xtrom control plane | |
 | `schemas/policy/` | The signed policy bundle format | |
-| `docs/` | Guarantees, architecture, design notes | |
+| `docs/` | What is guaranteed; guides to `xtrom scan` and `xtrom test` | |
 
 ## Verify what you install
 
@@ -133,7 +131,7 @@ signatures, SBOMs and SLSA-3 provenance for the images and chart. How to check e
 
 ## Contributing, security, conduct
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): building and testing each part, the parity rule, sign-off (DCO).
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): building and testing each part, sign-off (DCO).
 - [`SECURITY.md`](SECURITY.md): report vulnerabilities privately; we acknowledge within 2 business days.
 - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 - Working with a coding agent? [`AGENTS.md`](AGENTS.md) is written for it.

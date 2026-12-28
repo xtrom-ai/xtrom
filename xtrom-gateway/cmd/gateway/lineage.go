@@ -1,4 +1,4 @@
-// Value lineage (docs/design/VALUE-LINEAGE.md): where an untrusted value came from decides what it may do.
+// Value lineage: where an untrusted value came from decides what it may do.
 //
 // Parity with xtrom-engine/xtrom/core.py (lineage_of, is_content_arg, is_credential_arg, extract_links,
 // Engine._lineage_refusal), the TypeScript SDK and the Rust engine, pinned by xtrom-engine/lineage_golden.json.

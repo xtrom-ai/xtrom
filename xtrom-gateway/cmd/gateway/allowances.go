@@ -1,4 +1,4 @@
-// Approvals that work (design/APPROVAL-ALLOWANCES.md).
+// Approvals that work.
 //
 // The engine holds some calls for a human (STEP_UP). Before this, the gateway answered every hold
 // exactly like a block, and a console approval never reached enforcement: the agent's retry was
@@ -83,7 +83,7 @@ type allowancePayload struct {
 type hold struct {
 	Action, ReasonCode, DestFp, SessionID, CallFp string
 	Tainted, ContextTainted                       bool
-	// CallOnly: an untrusted deciding value other than the destination (docs/design/APPROVAL-INTEGRITY.md): only an
+	// CallOnly: an untrusted deciding value other than the destination: only an
 	// approval of this exact call covers it, never a session or window approval.
 	CallOnly bool
 }

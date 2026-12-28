@@ -1,4 +1,4 @@
-"""Stop all agents in the Python SDK and its coding-agent hook (docs/design/STOP-ALL-AGENTS.md): every call is refused,
+"""Stop all agents in the Python SDK and its coding-agent hook: every call is refused,
 monitor or not, however old the news is, and only an answer the SDK accepted releases it."""
 
 import json

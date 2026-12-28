@@ -10,7 +10,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 )
 
-// Two gateway tasks sharing one store, as two replicas behind a load balancer (design/GATEWAY-FLEET.md §3).
+// Two gateway tasks sharing one store, as two replicas behind a load balancer.
 
 func testStoreKey(t *testing.T) string {
 	t.Helper()

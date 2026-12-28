@@ -1,4 +1,4 @@
-"""Memory provenance (docs/design/MEMORY-PROVENANCE.md, OWASP ASI06).
+"""Memory provenance (OWASP ASI06).
 
 Taint tracking lives inside one session; agent memory outlives it. So memory keeps the provenance of what
 was written, and recall restores it: what an agent stores is fingerprinted with whether it was clean or

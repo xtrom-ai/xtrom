@@ -177,7 +177,7 @@ type dataPlaneLoop struct {
 	policyAgent string
 	tools       *ToolIntegrity
 	forced      *forcedEgressPosture
-	inboundAuth string // "token" or "off": whether callers authenticate (design/GATEWAY-INBOUND-AUTH.md)
+	inboundAuth string // "token" or "off": whether callers authenticate
 	heldView    string // where approvers open a held call's values (held.go): "" when not served
 	client      *http.Client
 	beats       int

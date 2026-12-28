@@ -1,4 +1,4 @@
-// What this machine has set up for AI agents, reported to the console (docs/design/LOCAL-INVENTORY.md):
+// What this machine has set up for AI agents, reported to the console:
 // the coding agents installed and whether an Xtrom hook covers each, and the MCP servers their configs
 // name. Mirror of xtrom_sdk/local/inventory.py; both reproduce test/fixtures/inventory_golden.json.
 //

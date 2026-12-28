@@ -1,4 +1,4 @@
-"""Just-in-time credentials from the gateway (docs/design/JIT-BROKER.md)."""
+"""Just-in-time credentials from the gateway."""
 
 import io
 import json

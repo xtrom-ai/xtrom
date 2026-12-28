@@ -5,10 +5,6 @@ customer's AWS account brings up the ECS Fargate service that runs the
 `xtrom-gateway` image, wired to VPC endpoints so nothing leaves the AWS
 backbone, using JIT/secretless for tool credentials.
 
-This module is what the **customer** runs, in their own AWS account. Xtrom's
-hosted gateway uses the same container image and environment-variable
-contract.
-
 ## Minimal wiring
 
 ```hcl
@@ -63,11 +59,11 @@ module "xtrom" {
 | **`aws_iam_role.task_exec`** | ECS execution role — ECR pull, log push, and (if set) read on the one enrollment-token secret (+ `kms:Decrypt` on `enrollment_token_kms_key_arn`). The task role never gets it. |
 | **`aws_iam_role.task`** | Task role — this is the ARN customers add to their target-role trust policies. |
 | **`aws_iam_role_policy.task_audit`** (conditional) | `s3:PutObject{,LegalHold,Retention}` on the audit bucket + KMS encrypt on the key. Only created when `audit_bucket_arn != ""`. |
-| **`aws_iam_role_policy.task_jit`** (only with `jit_roles`) | `sts:AssumeRole` + `sts:TagSession`, and `iam:GetRolePolicy` + `iam:PutRolePolicy` (the per-session revoke list), on exactly the configured role ARNs. Each role's trust policy must name `gateway_task_role_arn`. Agents get credentials from `POST {gateway_url}/v1/credentials` (docs/design/JIT-BROKER.md). None by default: no wildcard. |
+| **`aws_iam_role_policy.task_jit`** (only with `jit_roles`) | `sts:AssumeRole` + `sts:TagSession`, and `iam:GetRolePolicy` + `iam:PutRolePolicy` (the per-session revoke list), on exactly the configured role ARNs. Each role's trust policy must name `gateway_task_role_arn`. Agents get credentials from `POST {gateway_url}/v1/credentials`. None by default: no wildcard. |
 | **`aws_kms_key.logs`** (unless `log_kms_key_arn` names your own) | Encrypts the gateway and DNS-query log groups. Rotation on; only CloudWatch Logs may use it, and only for this module's log groups. |
 | **`aws_ecs_cluster.gateway`** | Container Insights enabled. |
 | **`aws_ecs_task_definition.gateway`** | ARM64, distroless-nonroot (UID 65532), readonly root FS, `XTROM_S3_SINK_ASYNC=1`. Container health check (`/gateway -healthcheck` — no shell needed) and `stopTimeout=30` so a stopping task drains, flushes evidence and sends its final `stopped` heartbeat. |
-| **`aws_elasticache_serverless_cache.sessions`** (with `desired_count > 1`, unless `session_store_url_secret_arn` names your own) | ElastiCache Serverless for Valkey: the tasks share session taint, AgentCore calls awaiting their result, replay answers, rate limits and first-seen tool pins (docs/design/GATEWAY-FLEET.md). TLS only, private subnets, reachable only from the gateway SG, no snapshots. The gateway encrypts every value under a key the module generates into Secrets Manager (`XTROM_SESSION_STORE_KEY`, injected by the execution role); the cache holds ciphertext only. |
+| **`aws_elasticache_serverless_cache.sessions`** (with `desired_count > 1`, unless `session_store_url_secret_arn` names your own) | ElastiCache Serverless for Valkey: the tasks share session taint, AgentCore calls awaiting their result, replay answers, rate limits and first-seen tool pins. TLS only, private subnets, reachable only from the gateway SG, no snapshots. The gateway encrypts every value under a key the module generates into Secrets Manager (`XTROM_SESSION_STORE_KEY`, injected by the execution role); the cache holds ciphertext only. |
 | **`aws_lb.gateway`** + TLS listener + target group | Internal NLB in the private subnets: TLS 1.3 policy on 443 with your certificate (plain TCP 8080 only with `allow_plaintext_listener`), reachable only from `allowed_source_security_group_ids` / `allowed_cidr_blocks`; tasks accept traffic only from it; health checks on `/readyz`, so a draining task stops receiving calls. Output `gateway_url` is the stable address (optionally a private Route 53 name). |
 | **`aws_efs_file_system.spool`** (with `ingest_spool`, default on) | Encrypted EFS shared by the tasks, through an access point (uid 65532, `0700`), TLS and IAM required by its file-system policy, reachable only from the gateway SG. Undelivered decisions are written to it before they are sent and removed once the control plane takes them, so a restart, a replaced task or a long Xtrom outage loses none (1 GB cap by default); a task delivers what a stopped task left behind. |
 | **`aws_ecs_service.gateway`** | Rolling deploy `min=100 max=200` so enforcement never goes dark; deployment circuit breaker rolls back a release that never turns healthy. |
@@ -80,11 +76,11 @@ module "xtrom" {
 - **The ECR repository.** The gateway image ships from Xtrom's ECR; the customer pulls by digest via a pull-through cache.
 - **The audit S3 bucket.** Customers control retention, KMS key, and legal-hold policies; we do not want to be in the way of their compliance controls.
 
-## Hardening surfaces exercised
+## Hardening
 
 - **Digest-pinned images.** `gateway_image_uri` validates it ends in `@sha256:<64 hex>` — a floating tag is refused. Prevents an in-flight tag re-push from silently swapping the running bits.
-- **Distroless nonroot + readonly root FS.** Same posture as `../engine_gateway` Fargate; matches the `product/README.md § "The honest guarantee"` operational claims.
-- **Async audit sink.** Long-lived Fargate → `XTROM_S3_SINK_ASYNC=1` is on by default. Under backpressure the sink drops rather than blocks (invariant #1).
+- **Distroless nonroot + readonly root FS.**
+- **Async audit sink.** Long-lived Fargate → `XTROM_S3_SINK_ASYNC=1` is on by default. Under backpressure the sink drops audit writes rather than blocking calls.
 - **JIT / secretless.** `XTROM_JIT_BACKEND=aws-sts` by default. The task role holds no long-lived credentials — every tool call brokers a scoped, short-lived credential via `sts:AssumeRole` on the customer's target roles.
 - **No plaintext secrets in the task definition.** The enrollment token comes only from `enrollment_token_secret_arn`, injected by ECS at task start. Caller tokens come only from `inbound_tokens_secret_arn` (as `XTROM_INBOUND_TOKENS`). `extra_environment` cannot set `XTROM_LOCAL_DEV`, so a deployed gateway always verifies its policy signature, nor `XTROM_INBOUND_AUTH`: running without caller tokens takes `allow_unauthenticated = true`, and a plan with neither fails.
 - **Graceful, observable lifecycle.** A stopping task fails readiness, drains, flushes queued decisions and reports `stopped`, so rolling deploys never trip the token's instance cap or lose evidence. Telemetry delivery retries with backoff (honouring `Retry-After`), keeps a bounded backlog, and never follows a redirect with the token.

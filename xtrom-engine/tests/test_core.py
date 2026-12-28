@@ -691,7 +691,7 @@ def test_balanced_known_destination_steps_up():
     assert d.verdict is Verdict.STEP_UP
 
 
-# ── value lineage (docs/design/VALUE-LINEAGE.md) ───────────────────────────────────────────────────────────────
+# ── value lineage ───────────────────────────────────────────────────────────────
 
 
 def _lineage_engine(**kw):

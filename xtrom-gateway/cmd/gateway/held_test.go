@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// The held-call page (held.go, docs/design/APPROVAL-INTEGRITY.md): an approver sees a held call's exact values on
+// The held-call page (held.go): an approver sees a held call's exact values on
 // the gateway, with a link the control plane signed for one approver, one call and at most 15 minutes.
 
 type heldFixture struct {

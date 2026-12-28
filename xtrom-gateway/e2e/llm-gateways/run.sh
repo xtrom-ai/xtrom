@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The LLM-gateway proof (docs/design/LLM-GATEWAY-GUARD.md): build the gateway, start LiteLLM, Portkey and a scripted
+# The LLM-gateway proof: build the gateway, start LiteLLM, Portkey and a scripted
 # model, run the scenarios, then stop the Xtrom gateway and check both fail closed. Needs Docker and python3.
 set -euo pipefail
 cd "$(dirname "$0")"
