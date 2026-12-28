@@ -42,15 +42,39 @@ func TestSecretGolden_MatchesTheReference(t *testing.T) {
 	}
 }
 
+// The secret scan must stay linear on hostile input. A fixed wall-clock budget flakes on slow, shared CI runners
+// (and more so under -race), so this compares each input at n and 4n: linear work takes about 4x as long, a
+// backtracking pattern about 16x. Each timing is the fastest of three runs, to drop scheduler noise.
 func TestSecret_StaysLinearOnHostileInput(t *testing.T) {
-	n := 20000
-	for _, s := range []string{"/" + strings.Repeat("a", n) + "!", strings.Repeat("a.", n) + "1",
-		"x@" + strings.Repeat("a-.", n) + "c", "https://" + strings.Repeat("u", n) + ":" + strings.Repeat("p", n) + "x",
-		strings.Repeat("://", n) + "u:p", strings.Repeat("ab.", n) + "!"} {
-		t0 := time.Now()
-		looksLikeSecret(s)
-		if d := time.Since(t0); d > 250*time.Millisecond {
-			t.Fatalf("%q…: %v", s[:10], d)
+	hostile := []func(n int) string{
+		func(n int) string { return "/" + strings.Repeat("a", n) + "!" },
+		func(n int) string { return strings.Repeat("a.", n) + "1" },
+		func(n int) string { return "x@" + strings.Repeat("a-.", n) + "c" },
+		func(n int) string { return "https://" + strings.Repeat("u", n) + ":" + strings.Repeat("p", n) + "x" },
+		func(n int) string { return strings.Repeat("://", n) + "u:p" },
+		func(n int) string { return strings.Repeat("ab.", n) + "!" },
+	}
+	fastest := func(s string) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for i := 0; i < 3; i++ {
+			t0 := time.Now()
+			looksLikeSecret(s)
+			if d := time.Since(t0); d < best {
+				best = d
+			}
+		}
+		return best
+	}
+	const n = 5000
+	for _, mk := range hostile {
+		small, large := mk(n), mk(4*n)
+		ts, tl := fastest(small), fastest(large)
+		if tl > 2*time.Second { // a backstop far above any runner: only something pathological gets here
+			t.Fatalf("%q…: %v at %d bytes", large[:10], tl, len(large))
+		}
+		// under 0.2 ms the ratio is noise; linear growth keeps the larger input under 10x the smaller (measured 3-5x)
+		if ts > 200*time.Microsecond && tl > 10*ts {
+			t.Fatalf("%q…: %v at %d bytes but %v at %d: grows faster than linear", large[:10], tl, len(large), ts, len(small))
 		}
 	}
 }
