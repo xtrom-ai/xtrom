@@ -8,7 +8,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **`xtrom scan` reviews MCP servers before agents use them** (`xtrom-sdk` and `xtrom` 0.11.0, `@xtrom-ai/sdk` 0.13.0;
+- **`xtrom scan` reviews MCP servers before agents use them** (`xtrom-sdk` and `xtrom` 0.11.0, `@xtrom-ai/sdk` 0.13.1;
   `docs/reference/SCAN.md`).
   - **Checks:** each tool definition is judged exactly as the gateway will judge it, plus risky setup (plain HTTP,
     credentials in the config, unpinned packages). Rules, hash and side-effect verdict are shared with the gateway
