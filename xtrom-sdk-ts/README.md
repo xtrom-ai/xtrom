@@ -120,7 +120,7 @@ npx -y @xtrom-ai/sdk scan --fetch --format sarif --output mcp.sarif
 
 `xtrom scan` judges each tool definition in the project's MCP configs exactly as the Xtrom gateway will (poisoned
 text, hidden characters, duplicate names), flags risky setup, and keeps a lock file (`xtrom-tools.lock`) of reviewed
-definitions. It never launches a server. See [`docs/reference/SCAN.md`](../docs/reference/SCAN.md).
+definitions. It never launches a server. See [`docs/reference/SCAN.md`](https://github.com/xtrom-ai/xtrom/blob/main/docs/reference/SCAN.md).
 
 ## Attack your policy before agents run
 
@@ -131,7 +131,7 @@ npx -y @xtrom-ai/sdk test --policy policy.json --key keys.json --tools github=to
 `xtrom test` builds attack calls from an agent's MCP tools (injected destinations, secrets, steering, deletes, money)
 and decides each one the way the Xtrom gateway would under your policy. Each call would run, be held, or be
 blocked; for each one that would run, it suggests the smallest fix and checks it. No model or network needed. See
-[`docs/reference/TEST.md`](../docs/reference/TEST.md).
+[`docs/reference/TEST.md`](https://github.com/xtrom-ai/xtrom/blob/main/docs/reference/TEST.md).
 
 ## Wrap your agent's tools
 
