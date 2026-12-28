@@ -110,7 +110,11 @@ Exactly one record either way.
 round trip), so the configured rate is the fleet's rate.
 
 **Provisional tool pins.** `HSETNX` per server and tool: the first definition any task saw is the one every
-task compares against.
+task compares against. Each control-plane pin carries `state`. A pin recorded from a first sight is `provisional`, and
+it keeps side-effecting calls behind approval on every task until an operator approves that definition (`approved`). The
+pull sends `x-xtrom-pin-state: 1`: the first such pull for a server is when the control plane keeps the tools that server
+already had (unchanged, unflagged, never reviewed) as approved, once, so upgrading the gateway doesn't start holding
+them.
 
 ### Failure: fail closed, visibly
 

@@ -29,6 +29,9 @@ var gatewayVersion = "0.0.0-dev"
 // control-plane call); the control plane refuses versions it does not support.
 const apiVersion = "1"
 
+// pinStateHeader tells the control plane this gateway enforces each pin's `state` (approved or provisional).
+const pinStateHeader = "x-xtrom-pin-state"
+
 const (
 	hbLatencyRing  = 4096
 	hbMaxIdentity  = 200
@@ -252,6 +255,9 @@ func (l *dataPlaneLoop) pullPins() {
 	}
 	req.Header.Set("authorization", "Bearer "+l.token)
 	req.Header.Set("x-xtrom-api-version", apiVersion)
+	// This gateway holds tools whose pin is provisional. The control plane keeps, as approved once, the tools this
+	// server already had before the first such pull (unchanged, unflagged), so upgrading doesn't start holding them.
+	req.Header.Set(pinStateHeader, "1")
 	resp, err := l.client.Do(req)
 	if err != nil {
 		return // keep the last known pins; local trust-on-first-use still enforces
