@@ -1,15 +1,8 @@
 """
-CorpusSink — the ITDR corpus + audit write contract.
+CorpusSink — the audit write contract.
 
-Where every enforcement decision, identity event, and ITDR detection goes
-after the data plane produces it. Two consumers downstream:
-
-1. **WORM audit trail** — customer-visible, replayable, tamper-evident.
-   Powers the console Audit screen, SIEM export, and compliance evidence.
-2. **Cross-fleet ITDR corpus** — the compounding moat. Every tenant's
-   labeled events feed the control-plane detection models (invariant #2:
-   ML stays server-side). Consent + tenancy boundaries are enforced by
-   the control plane; the sink itself is content-agnostic.
+Where every enforcement decision, identity event and detection goes after the
+data plane produces it: a replayable, tamper-evident audit trail.
 
 Product invariants surfaced here:
 
@@ -21,10 +14,6 @@ Product invariants surfaced here:
   previously-accepted event (WORM). Backends that support retention
   (S3 Object Lock, DynamoDB TTL) are configured externally, never by
   the enforcement path.
-
-Reference production implementation lives in ``xtrom_intel`` (corpus
-side) and the control-plane audit handlers (WORM audit side). Both
-conform to this interface.
 """
 
 from __future__ import annotations
@@ -39,8 +28,7 @@ class CorpusSinkError(Exception):
     """Raised on unrecoverable sink failure.
 
     Callers (the gateway, the SDK) MUST NOT drop the event on this exception.
-    Retry with backoff, then fall back to the DLQ (see gateway's
-    ``webhook_retry`` and the DLQ hardening). Losing an event to an
+    Retry with backoff, then fall back to the DLQ. Losing an event to an
     exception is an invariant-3 violation — the audit trail becomes
     incomplete and decisions become un-replayable.
     """
@@ -58,7 +46,7 @@ class CorpusEvent:
             time-ordering). Duplicate ids MUST be idempotent no-ops in the
             sink — replays and retries are normal.
         tenant: The tenant that produced the event. Sinks MUST enforce
-            tenant isolation on read (cross-tenant leak = Sev-1).
+            tenant isolation on read (no event may reach another tenant).
         actor: The agent identity that produced the event (e.g.
             ``"svc-claude-code"``).
         kind: A stable event-type discriminator: ``"decision"``,
@@ -129,12 +117,11 @@ class CorpusSink(ABC):
         until_ts: str | None = None,
         limit: int = 100,
     ) -> Iterable[CorpusEvent]:
-        """Read events back (for replay + audit-view + corpus training).
+        """Read events back (for replay and the audit view).
 
         Tenant scoping is REQUIRED — the ``tenant`` argument is not
-        optional. A sink implementation that returns cross-tenant events is
-        a Sev-1 bug (cross-tenant isolation is one of the hardening surfaces
-        in SECURITY.md).
+        optional. A sink implementation that returns another tenant's events is
+        broken.
 
         Args:
             tenant: The tenant scope. Non-negotiable.

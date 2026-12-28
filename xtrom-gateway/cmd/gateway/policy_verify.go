@@ -47,10 +47,10 @@ type bundlePayload struct {
 	Env                  string            `json:"env"`
 	SensitivityOverrides map[string]string `json:"sensitivity_overrides"`
 	SignedAt             int64             `json:"signed_at"`
-	// Tuning (design/CUSTOMER-TUNING.md): balanced mode and known destinations.
+	// Tuning: balanced mode and known destinations.
 	UntrustedContentStepup bool     `json:"untrusted_content_stepup"`
 	KnownDestinations      []string `json:"known_destinations"`
-	// Tighten-only approval thresholds (design/POLICY-THRESHOLDS.md). Absent → the built-in holds.
+	// Tighten-only approval thresholds. Absent → the built-in holds.
 	TransferStepupThreshold float64  `json:"transfer_stepup_threshold"`
 	DestructiveActions      []string `json:"destructive_actions"`
 	// Tools that move money, added to the built-in set (tighten-only; GHSA-m6mv-vw65-x5h7).
@@ -60,15 +60,15 @@ type bundlePayload struct {
 	ThresholdCurrency string   `json:"threshold_currency"`
 	// Personal data leaving to a destination off the allowlist, per class (tighten-only).
 	PIIEgress map[string]string `json:"pii_egress"`
-	// Data protection on the way to the model (docs/design/PROMPT-DLP.md): an action per class of what a prompt
+	// Data protection on the way to the model: an action per class of what a prompt
 	// carries, the customer's dictionaries, and whether user messages after the first are untrusted (RAG).
 	PromptDLP            map[string]string  `json:"prompt_dlp"`
 	DLPDictionaries      []policyDictionary `json:"dlp_dictionaries"`
 	UntrustedUserContent string             `json:"untrusted_user_content"`
 	// How long this bundle may be enforced after the last successful refresh while the control plane is
-	// unreachable (design/OUTAGE-RESILIENCE.md). Absent (0) → only maxStale, as before.
+	// unreachable. Absent (0) → only maxStale, as before.
 	MaxOfflineSeconds int64 `json:"max_offline_seconds"`
-	// Plans (schema 3, docs/design/GATEWAY-PLANS.md): who may register plans for this agent, and the read tools
+	// Plans (schema 3): who may register plans for this agent, and the read tools
 	// that list the organisation's own users, channels or accounts. Absent in schema 2 → no plans.
 	Planners       []string `json:"planners"`
 	DirectoryTools []string `json:"directory_tools"`

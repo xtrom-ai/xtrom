@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decide, defaultPolicy, extractChoices, extractLinks, type PlanChoices, type Value } from "../src/index.ts";
 
-// Value lineage (docs/design/VALUE-LINEAGE.md): the shared vectors in lineage_golden.json, decided exactly like the
+// Value lineage: the shared vectors in lineage_golden.json, decided exactly like the
 // Python reference.
 const golden = () => JSON.parse(readFileSync(new URL("../../xtrom-engine/lineage_golden.json", import.meta.url), "utf8"));
 

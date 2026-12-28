@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://xtrom.ai/schemas/policy/bundle.json",
   "title": "Xtrom signed policy bundle",
-  "description": "The exact payload the control plane signs (app/policy_bundle.payload_bytes) and every enforcer verifies before use: the Go gateway (policy_verify.go) and the Rust engine (engine-bundle). Schema 2 is the base policy with tuning; schema 3 adds plans (planners, directory_tools; docs/design/GATEWAY-PLANS.md) and is served only to enforcers that announce they read it. Within a schema every field is always present.",
+  "description": "The exact payload the control plane signs and every enforcer verifies before use: the Go gateway (policy_verify.go) and the Rust engine (engine-bundle). Schema 2 is the base policy with tuning; schema 3 adds plans (planners, directory_tools) and is served only to enforcers that announce they read it. Within a schema every field is always present.",
   "type": "object",
   "required": [
     "schema_version",
@@ -108,7 +108,7 @@
       "type": "number",
       "exclusiveMinimum": 0,
       "maximum": 10000,
-      "description": "Tighten-only: a wire_transfer above this asks a person. Absent means the built-in 10000, the most it can be (docs/design/POLICY-THRESHOLDS.md)."
+      "description": "Tighten-only: a wire_transfer above this asks a person. Absent means the built-in 10000, the most it can be."
     },
     "destructive_actions": {
       "type": "array",
@@ -177,7 +177,7 @@
       "type": "integer",
       "minimum": 3600,
       "maximum": 604800,
-      "description": "How long a gateway may keep enforcing this signed bundle after its last successful refresh while the control plane is unreachable (the workspace's policy_max_offline_hours). Absent: the gateway's own short staleness limit (design/OUTAGE-RESILIENCE.md)."
+      "description": "How long a gateway may keep enforcing this signed bundle after its last successful refresh while the control plane is unreachable (the workspace's policy_max_offline_hours). Absent: the gateway's own short staleness limit."
     },
     "planners": {
       "type": "array",
@@ -201,7 +201,7 @@
     },
     "allowlisted_reads": {
       "type": "boolean",
-      "description": "Schema 3: a fetch whose every destination is an allowlisted host is not held for untrusted data (docs/design/GATEWAY-PLANS.md)."
+      "description": "Schema 3: a fetch whose every destination is an allowlisted host is not held for untrusted data."
     },
     "fetch_actions": {
       "type": "array",
@@ -260,7 +260,7 @@
           ]
         }
       },
-      "description": "What a prompt may carry to the model provider, per class (docs/design/PROMPT-DLP.md; enforced by the gateway's LLM guard from 0.29.0): allow, mask (a stable placeholder replaces each value) or block. Secrets block when absent; every other class is allowed when absent. Absent means those defaults."
+      "description": "What a prompt may carry to the model provider, per class (enforced by the gateway's LLM guard from 0.29.0): allow, mask (a stable placeholder replaces each value) or block. Secrets block when absent; every other class is allowed when absent. Absent means those defaults."
     },
     "dlp_dictionaries": {
       "type": "array",

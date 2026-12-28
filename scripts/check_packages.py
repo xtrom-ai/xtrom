@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the public packages and prove they work from a clean machine (docs/design/PUBLIC-INSTALL.md).
+"""Build the public packages and prove they work from a clean machine.
 
 For xtrom-engine + xtrom-sdk (PyPI) and @xtrom-ai/sdk (npm), plus the bare `xtrom` name on PyPI (xtrom-alias/pypi:
 metadata only, pinned to the SDK's exact version). npm has no short name: it refuses `xtrom` as too close to `xterm`,
@@ -30,7 +30,7 @@ import venv
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent  # product/
+ROOT = Path(__file__).resolve().parent.parent
 PY_PKGS = {"xtrom-engine": "xtrom_engine", "xtrom-sdk-python": "xtrom_sdk", "xtrom-alias/pypi": "xtrom"}
 SECRETISH = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|id_rsa.*|credentials(\.json)?|\.npmrc|\.pypirc)$", re.I)
 CALL = {

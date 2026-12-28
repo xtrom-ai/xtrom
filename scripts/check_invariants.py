@@ -3,7 +3,7 @@
 check_invariants.py — CI-enforced product-invariant guard.
 
 Scans the enforcement-path code for any pattern that would violate the three
-Xtrom product invariants declared in docs/reference/PRODUCT.md.
+Xtrom product invariants (AGENTS.md, "Rules that are checked").
 
 Exits 0 if clean, 1 with a report if any invariant is at risk.
 
@@ -13,7 +13,7 @@ Scope:
     - Tests, benchmarks, docs, examples, demo scripts
     - Marketing / console web assets
 
-Invariants enforced (see docs/reference/PRODUCT.md for full text):
+Invariants enforced (see AGENTS.md):
   1. Deterministic, zero-egress data plane
   2. ML lives only in the control plane
   3. Every enforcement decision is replayable
@@ -243,7 +243,7 @@ def main() -> int:
         for h in hits:
             print(h)
         print()
-    print("Fix these before merging. See docs/reference/PRODUCT.md § 'Product invariants'.")
+    print("Fix these before merging. See AGENTS.md, 'Rules that are checked'.")
     return 1
 
 

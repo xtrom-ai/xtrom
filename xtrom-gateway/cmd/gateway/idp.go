@@ -1,6 +1,6 @@
 package main
 
-// Agents sign in with the company's identity provider (design/IDP-AGENT-IDENTITY.md). A caller presents an
+// Agents sign in with the company's identity provider. A caller presents an
 // access token its IdP issued (Okta, Entra ID, any OIDC provider); the gateway verifies it and maps the calling
 // application to an Xtrom agent. This is the transport shell (who may call), not the decision engine: the
 // verdict stays a pure function of policy, event and taint.

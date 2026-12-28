@@ -31,7 +31,7 @@ const STEERING_FLAGS = new Set(["instruction", "hidden_unicode", "truncated"]);
 
 export class BlockedError extends Error {
   decision: Decision;
-  /** What the agent should do next after a value-lineage refusal (docs/design/VALUE-LINEAGE.md), else null. */
+  /** What the agent should do next after a value-lineage refusal, else null. */
   steer: Steer | null;
   constructor(decision: Decision) {
     const steer = steerFor(decision);
@@ -146,7 +146,7 @@ const LINEAGE_RANK: Record<string, number> = { user: 0, delegated: 1, typed: 2, 
 
 class TaintTracker {
   // Per output: its text and label, its lower-case text, its whole typed fields, and whether it was read from a
-  // source the user's request named (docs/design/VALUE-LINEAGE.md).
+  // source the user's request named.
   private recorded: Array<{ s: string; label: Label; low: string; typed: Set<string>; named: boolean }> = [];
   private chars = 0;
   private policy: Policy;
@@ -261,7 +261,7 @@ export interface SessionOpts {
   allowances?: Allowance[];
   /** What an approval from onStepUp covers, for approvalTtlSeconds in this session: true / "exact"
    *  (default) = exact repeats of the approved call only; "destination" (opt-in) = any content to the same
-   *  destination with same-or-cleaner data — measured, that lets an injection ride a legitimate approval;
+   *  destination with same-or-cleaner data — that lets an injection ride a legitimate approval;
    *  false = nothing. */
   inheritApprovals?: boolean | "exact" | "destination";
   approvalTtlSeconds?: number;
@@ -270,14 +270,14 @@ export interface SessionOpts {
   /** Plan-then-execute: steps written from the user's request alone (never from tool output). A call
    *  matching an unused step may carry untrusted data in its slots; each step is used once. */
   plan?: PlanStep[];
-  /** The user's request for this task: values taken from it have lineage "user" (docs/design/VALUE-LINEAGE.md). */
+  /** The user's request for this task: values taken from it have lineage "user". */
   request?: string;
-  /** Memory provenance (docs/design/MEMORY-PROVENANCE.md). Default: a private file per agent under
+  /** Memory provenance. Default: a private file per agent under
    *  ~/.xtrom/memory, or this process only when there is no usable home. */
   memory?: MemoryProvenance;
 }
 
-// Never loosened by monitor (docs/design/WORKSPACE-MODE.md): containment, and cloud metadata / link-local
+// Never loosened by monitor: containment, and cloud metadata / link-local
 // destinations, an attack control.
 const HELD_CODES = new Set(["workspace.stopped", "agent.quarantined", "agent.held", "egress.cloud_metadata"]);
 
@@ -311,7 +311,7 @@ export class Session {
   private planUsed = new Set<number>();
   /** A plan, once given (even empty), declares every write action the request implies. */
   private planDeclared = false;
-  /** List choices seen this session (docs/design/GATEWAY-PLANS.md), kept across setPlan(). */
+  /** List choices seen this session, kept across setPlan(). */
   private choices: PlanChoices = {};
 
   constructor(identity: string, opts: SessionOpts = {}) {
@@ -409,7 +409,7 @@ export class Session {
 
   /** A held call that a live allowance covers runs, recorded as approved by that allowance. */
   /** The workspace's quarantine (refuse every call) or SOC hold (every call waits for a person), from the
-   *  directive the control plane returns (design/CONTAINMENT-ENFORCEMENT.md). */
+   *  directive the control plane returns. */
   private applyHold(d: Decision): Decision {
     const [wm] = this.reporter?.workspaceMode?.() ?? [null, null];
     const how = heldAs(wm, this.identity, this.clock());
@@ -517,7 +517,7 @@ export class Session {
         }
         if (approved && Session.callKey(action, args as Record<string, unknown>) !== key) {
           // The call changed while it waited (an argument object was mutated during the approval): the person
-          // approved a different call. It does not run (docs/design/APPROVAL-INTEGRITY.md, "approve A, run B").
+          // approved a different call. It does not run.
           d = { ...d, verdict: "BLOCK", layer: "L4:approval", reason: "the call changed after it was approved",
             reasonCode: "approval.changed" };
           this.decisions[this.decisions.length - 1] = d;

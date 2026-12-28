@@ -209,7 +209,7 @@ VECTORS = [
         "args": {"to": T("bob@corp.example"), "body": T("weekly summary")},
         "want": ["ALLOW", "policy.allow"],
     },
-    # destinations chosen from a list (docs/design/GATEWAY-PLANS.md)
+    # destinations chosen from a list
     {
         "note": "a destination chosen from the directory's list is planned",
         "step": POST,

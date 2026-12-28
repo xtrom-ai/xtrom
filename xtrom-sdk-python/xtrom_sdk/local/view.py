@@ -1,4 +1,4 @@
-"""What the local CLI tells a person (docs/design/PUBLIC-INSTALL.md): the install summary, `xtrom status` and
+"""What the local CLI tells a person: the install summary, `xtrom status` and
 `xtrom log` in words. Pure functions over the local audit log and status rows, so they are tested without a home
 directory. The audit log holds metadata only (time, coding agent, tool name, verdict, reason code, untrusted-source
 hostnames), never arguments, commands or output, so those can't be shown."""

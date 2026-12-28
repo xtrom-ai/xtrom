@@ -1,4 +1,4 @@
-// Just-in-time AWS credentials from the Xtrom gateway (docs/design/JIT-BROKER.md in the Xtrom repo).
+// Just-in-time AWS credentials from the Xtrom gateway.
 // Mirrors xtrom_sdk/credentials.py. The agent asks its gateway for a role its operator configured; the gateway
 // checks it is a signed-in agent allowed that role and returns short-lived credentials for this grant only.
 import { trimEnd } from "./enforce.ts";

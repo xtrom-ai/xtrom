@@ -1,7 +1,7 @@
 // Cross-component contract: what this SDK really posts to the control plane's /v1/ingest.
 //
 // Real guarded calls (a block, a hold, an allow) go through the real DecisionReporter, and the bodies it posts
-// are captured. They are kept in product/contracts/ingest/sdk-ts.json, which the control plane's
+// are captured. They are kept in contracts/ingest/sdk-ts.json, which the control plane's
 // tests/test_contract_ingest.py feeds through its real ingest route. Changed the wire format on purpose?
 // Regenerate: XTROM_UPDATE_CONTRACTS=1 node --test test/contract.test.ts
 import { test } from "node:test";

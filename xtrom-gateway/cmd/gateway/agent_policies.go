@@ -1,4 +1,4 @@
-// A policy per agent (design/GATEWAY-FLEET.md §2).
+// A policy per agent.
 //
 // A gateway enforces its own agent's policy (XTROM_AGENT). An authenticated caller is another agent only when
 // the gateway was told about it, through a caller token (XTROM_INBOUND_TOKENS) or an identity-provider link in

@@ -1,16 +1,16 @@
-// The workspace mode, as an agent applies it (docs/design/WORKSPACE-MODE.md in the Xtrom repo).
+// The workspace mode, as an agent applies it.
 // Mirrors xtrom_sdk/workspace.py. The control plane returns `workspace_mode: {mode, expires_at}` on every
 // ingest response. The workspace wins over the local mode (install config, `new Session({mode})`,
 // XTROM_MODE) in both directions, with one fail-safe rule: monitor loosens only while it is fresh and
 // unexpired. Enforce, once heard, sticks.
 
 /** An agent the workspace stops: block (quarantine, every call refused) or hold (SOC hold, every call waits for a
- *  person until `until`, epoch seconds). design/CONTAINMENT-ENFORCEMENT.md. */
+ *  person until `until`, epoch seconds). */
 export type HeldAgent = { mode: "block" | "hold"; until: number | null };
 /** `held` is present only in an answer the SDK accepted (verified, or unsigned without a key): an unverifiable
  *  answer leaves the agents held before held. */
 export type WorkspaceMode = { mode: "enforce" | "monitor"; expires_at: string | null; held?: Record<string, HeldAgent>;
-  /** true while every agent is stopped (design/STOP-ALL-AGENTS.md), absent otherwise; an answer without `held` wasn't
+  /** true while every agent is stopped, absent otherwise; an answer without `held` wasn't
    *  accepted and says nothing about it (see carryHolds). */
   stopped?: boolean };
 

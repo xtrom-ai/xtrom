@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Stop all agents (docs/design/STOP-ALL-AGENTS.md): a signed stop reaches every path a call can take, outranks the
+// Stop all agents: a signed stop reaches every path a call can take, outranks the
 // kill switch, monitor mode and approvals, and only a newer signed directive releases it.
 
 // stopDirectives serves signed directives; `extra` is merged into the payload.

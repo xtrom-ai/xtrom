@@ -159,7 +159,7 @@ def read_config(home: Path | None = None) -> dict:
 
 def set_reporting(control_plane_url: str | None, token: str | None, *, home: Path | None = None) -> bool:
     """Turn reporting on (both given) or off (both None), keeping every other setting. Returns whether it is on.
-    Nothing on the machine changes otherwise: the same hooks keep deciding locally (docs/design/PUBLIC-INSTALL.md)."""
+    Nothing on the machine changes otherwise: the same hooks keep deciding locally."""
     if (control_plane_url is None) != (token is None):
         raise ValueError("reporting needs both a console URL and a token")
     if control_plane_url:

@@ -1,4 +1,4 @@
-// Local mode with no account (docs/design/PUBLIC-INSTALL.md): `xtrom log`, `xtrom status`, `xtrom connect`, the
+// Local mode with no account: `xtrom log`, `xtrom status`, `xtrom connect`, the
 // install summary and agent aliases — parity with xtrom-sdk-python/tests/test_local_view.py.
 import { test } from "node:test";
 import assert from "node:assert/strict";

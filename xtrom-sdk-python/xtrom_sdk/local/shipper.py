@@ -252,7 +252,7 @@ def _write_state(state, data: dict) -> None:
 
 
 def _send_inventory(p, full: str, token: str, instance: str, now: float, build, hear) -> None:
-    """The machine's inventory (docs/design/LOCAL-INVENTORY.md), sent when it changed or a day passed. A
+    """The machine's inventory, sent when it changed or a day passed. A
     refusal (an older control plane) is remembered too, so it is retried daily, not on every run. Never raises."""
     try:
         from .hook import device_label

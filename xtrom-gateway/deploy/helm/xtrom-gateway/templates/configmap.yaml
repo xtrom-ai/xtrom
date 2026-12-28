@@ -30,7 +30,7 @@ data:
   {{- fail "controlPlane.agent is required with controlPlane.endpoint: the gateway enforces that agent's policy and refuses to start without it" }}
   {{- end }}
   {{- if not .Values.controlPlane.enrollmentToken }}
-  {{- fail "controlPlane.enrollmentToken (a gateway token from the console Connect screen) is required with controlPlane.endpoint: the gateway pulls its policy and directive with it (docs/design/GATEWAY-FLEET.md)" }}
+  {{- fail "controlPlane.enrollmentToken (a gateway token from the console Connect screen) is required with controlPlane.endpoint: the gateway pulls its policy and directive with it" }}
   {{- end }}
   {{- end }}
   {{- if .Values.controlPlane.agent }}

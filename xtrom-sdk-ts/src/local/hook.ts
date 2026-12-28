@@ -221,7 +221,7 @@ export function writeWorkspaceMode(p: LocalPaths, wm: WorkspaceMode, now = Date.
   const expires = wm.expires_at === null || (typeof wm.expires_at === "string" && /^[0-9TZ:.+-]{1,40}$/.test(wm.expires_at))
     ? wm.expires_at : undefined;
   if (expires === undefined) return;
-  // A stop (design/STOP-ALL-AGENTS.md) is kept when `wm` says nothing about it: an answer that didn't verify.
+  // A stop is kept when `wm` says nothing about it: an answer that didn't verify.
   const stop = wm.held ? wm.stopped === true : stopped(p);
   try {
     const file = join(p.base, WORKSPACE_FILE), tmp = `${file}.${process.pid}.new`;
@@ -250,7 +250,7 @@ export function forgetStop(p: LocalPaths): void {
   } catch { /* never heard from a workspace */ }
 }
 
-/** Every tool call is refused while the workspace has stopped every agent (docs/design/STOP-ALL-AGENTS.md). */
+/** Every tool call is refused while the workspace has stopped every agent. */
 function stopCheck(toolName: string, toolInput: Json, origins: string[], p: LocalPaths): LocalDecision | null {
   if (!stopped(p)) return null;
   return localDecision("BLOCK", classifyTool(toolName, toolInput)[0], "L0:stopped", "Your security team has stopped "

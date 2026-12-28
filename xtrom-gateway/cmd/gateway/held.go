@@ -1,5 +1,5 @@
-// The held-call page (docs/design/APPROVAL-INTEGRITY.md): an approver sees the exact values of a call Xtrom is holding,
-// served by this gateway, so the values never leave the customer's environment (founder decision A, 2026-12-19).
+// The held-call page: an approver sees the exact values of a call Xtrom is holding,
+// served by this gateway, so the values never leave the customer's environment.
 //
 //   - Every held call's arguments are kept here (memory, or the encrypted shared store with several replicas), bounded
 //     and for 24 hours, keyed by its decision id. They are never logged and never sent to the control plane.

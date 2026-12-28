@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-// Without a tokens file the gateway starts only on an explicit opt-out (design/GATEWAY-INBOUND-AUTH.md).
+// Without a tokens file the gateway starts only on an explicit opt-out.
 func TestInboundAuthOffNeedsAnExplicitOptOut(t *testing.T) {
 	env := func(kv map[string]string) func(k, def string) string {
 		return func(k, def string) string {

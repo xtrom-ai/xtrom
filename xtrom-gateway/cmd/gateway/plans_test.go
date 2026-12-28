@@ -14,7 +14,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 )
 
-// Plans at the gateway (plans.go, docs/design/GATEWAY-PLANS.md).
+// Plans at the gateway (plans.go).
 
 func testRegistry(store planStore) *planRegistry {
 	return &planRegistry{store: store, planners: func(agent string) ([]string, bool) {

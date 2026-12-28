@@ -2,8 +2,7 @@
 """Fail when a shipped package's code changes without its version changing.
 
 Customers install the engine and SDKs from each deploy's package index; if new behaviour ships under an
-old version number, pip won't upgrade it and nobody can tell which code they run (seen on alpha:
-allowances, plans and recipient keys all shipped as xtrom-sdk 0.2.2 / xtrom-engine 0.1.0).
+old version number, pip won't upgrade it and nobody can tell which code they run.
 
 Usage: python3 scripts/check_versions.py <base-ref>     (CI passes the PR's base commit)
 """

@@ -19,7 +19,7 @@ function env(priv: ReturnType<typeof key>["privateKey"], o: { tenant?: string; a
 test("monitor is taken only from a valid signed directive", () => {
   const k = key(), pem = k.publicKey.export({ type: "spki", format: "pem" }) as string;
   const v = new DirectiveVerifier(pem, "demo");
-  // An accepted answer says who is held (design/CONTAINMENT-ENFORCEMENT.md); an unverifiable one doesn't.
+  // An accepted answer says who is held; an unverifiable one doesn't.
   assert.deepEqual(parseWorkspaceMode({ workspace_mode: MONITOR, directive: env(k.privateKey) }, v), { ...MONITOR, held: {} });
   assert.deepEqual(parseWorkspaceMode({ workspace_mode: MONITOR }, v), ENFORCE);                        // unsigned
   assert.deepEqual(parseWorkspaceMode({ directive: env(key().privateKey, { at: 200 }) }, v), ENFORCE);    // wrong key

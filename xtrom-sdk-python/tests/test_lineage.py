@@ -1,4 +1,4 @@
-"""Value lineage in the SDK (docs/design/VALUE-LINEAGE.md): the tracker reports where each value came from, and
+"""Value lineage in the SDK: the tracker reports where each value came from, and
 the session tells the engine the user's request and the actions its plan declares."""
 
 import pytest

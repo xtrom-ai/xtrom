@@ -8,7 +8,7 @@ production engine (``xtrom-engine-rs``) both implement this contract and are
 tested against each other via 10k-run differential fuzz on every PR
 (see ``scripts/check_invariants.py``).
 
-Product invariants surfaced here (from ``docs/reference/PRODUCT.md``):
+Product invariants surfaced here:
 
 - **Invariant #1 — Determinism.** ``evaluate()`` is a pure function of
   ``(policy_bundle, event, prior_taint_state)``. No wall-clock reads. No
@@ -71,7 +71,7 @@ class EnforcementDecision:
     reason_text: str
     #: Structured trace of which rules fired, which taint labels contributed,
     #: which capabilities were checked. Populates the console decision-detail
-    #: view and is the replay input for the ITDR corpus (invariant #3).
+    #: view and is the replay input for the audit trail (invariant #3).
     trace: dict[str, Any] = field(default_factory=dict)
     #: The policy bundle version that produced this decision. A future replay
     #: against the same bundle version MUST reproduce the same verdict.

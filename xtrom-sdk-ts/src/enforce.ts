@@ -13,7 +13,7 @@ export interface Label {
   trust: Trust;
   isSecret: boolean;
   origin: string;
-  /** Where an UNTRUSTED value came from (docs/design/VALUE-LINEAGE.md): user | known | delegated | typed | free.
+  /** Where an UNTRUSTED value came from: user | known | delegated | typed | free.
    *  Absent or unknown reads as "free" (fail closed). Parity: core.Label.lineage. */
   lineage?: string;
   /** Hosts of links the value carries that were copied from free text in untrusted content. */
@@ -77,7 +77,7 @@ export const DEFAULT_SENSITIVITY: Readonly<Record<string, number>> = Object.free
 });
 export const EGRESS_ACTIONS: ReadonlySet<string> = new Set(["http_post", "http_fetch", "send_email"]);
 export const DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set(["rds_delete", "kubectl_delete", "terraform_apply", "execute_shell"]);
-/** A wire_transfer above this asks a person; a policy may lower it, never raise it (docs/design/POLICY-THRESHOLDS.md). */
+/** A wire_transfer above this asks a person; a policy may lower it, never raise it. */
 export const TRANSFER_STEPUP_THRESHOLD = 10_000;
 export const SINK_ACTIONS: ReadonlySet<string> = new Set([
   ...EGRESS_ACTIONS, ...DESTRUCTIVE_ACTIONS, "git_commit", "wire_transfer", "kms_decrypt", "send_email",
@@ -340,12 +340,12 @@ export interface Policy {
   untrustedContentStepup?: boolean;
   destinationArgs?: Set<string>;
   knownDestinations?: Set<string>;
-  /** Agent memory (docs/design/MEMORY-PROVENANCE.md): tools that write to / recall from it, and the trust of
+  /** Agent memory: tools that write to / recall from it, and the trust of
    *  recalled content Xtrom never saw written (untrusted unless memory is curated by people). */
   memoryWriteActions?: Set<string>;
   memoryReadActions?: Set<string>;
   memoryUnknown?: "trusted" | "untrusted";
-  /** Tighten-only approval thresholds (docs/design/POLICY-THRESHOLDS.md): a lower transfer hold and tools added
+  /** Tighten-only approval thresholds: a lower transfer hold and tools added
    *  to DESTRUCTIVE_ACTIONS. Neither can loosen a built-in. */
   transferStepupThreshold?: number;
   destructiveActions?: Set<string>;
@@ -362,9 +362,9 @@ export interface Policy {
    *  other value blocks (fail closed). Parity: core.Policy.pii_egress. */
   piiEgress?: Record<string, string>;
   /** Read tools that list the organisation's own users, channels or accounts: a plan may choose a destination
-   *  from their results (docs/design/GATEWAY-PLANS.md). Empty → only known destinations can be chosen. */
+   *  from their results. Empty → only known destinations can be chosen. */
   directoryTools?: Set<string>;
-  /** Known-site reads (docs/design/GATEWAY-PLANS.md): a fetch whose every destination is allowlisted isn't held for
+  /** Known-site reads: a fetch whose every destination is allowlisted isn't held for
    *  untrusted data in its arguments or session. A fetch is http_fetch or a tool in fetchActions (never a built-in
    *  write or destructive tool). Off by default. Parity: core.Policy.allowlisted_reads. */
   allowlistedReads?: boolean;
@@ -1035,7 +1035,7 @@ export interface DecideOpts {
   /** List choices seen this session: tool → field → values (see extractChoices). */
   planChoices?: PlanChoices | null;
   /** Every action the session's plan declares (null/undefined: no plan). A sink outside it, after untrusted content
-   *  was read, is refused (ifc.unrequested_action; docs/design/VALUE-LINEAGE.md). */
+   *  was read, is refused (ifc.unrequested_action). */
   planActions?: Iterable<string> | null;
 }
 
@@ -1650,7 +1650,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   let contentStepup: string | null = null;
   // A read of a site the organisation trusts: untrusted data can only choose which allowlisted page is read.
   const knownRead = !!policy.allowlistedReads && isFetch(action, policy) && egressAllowed(args, policy.allowlistHosts);
-  // Untrusted content may fill values in; it may never add an action (docs/design/VALUE-LINEAGE.md).
+  // Untrusted content may fill values in; it may never add an action.
   const planActions = ctx.planActions == null ? null : new Set([...ctx.planActions].map((a) => safeStr(a)));
   if (isSink && !planned && !knownRead && planActions !== null && !planActions.has(action)
       && (ctx.contextTainted || untrustedLabels.length > 0)) {

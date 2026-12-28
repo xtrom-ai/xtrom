@@ -170,6 +170,6 @@
    }
   ]
  },
- "note": "Local inventory oracle (docs/design/LOCAL-INVENTORY.md): built by xtrom_sdk.local.inventory from inventory-home with platform=linux and only claude hooked. The TS SDK must reproduce it exactly.",
+ "note": "Local inventory oracle: built by xtrom_sdk.local.inventory from inventory-home with platform=linux and only claude hooked. The TS SDK must reproduce it exactly.",
  "platform": "linux"
 }

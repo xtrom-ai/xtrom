@@ -1,24 +1,5 @@
-// Prometheus /metrics endpoint (scrape only; no OTLP, no traces yet).
-//
-// A CISO buying a security control asks two questions before signing: "Can I
-// see it working?" and "Will I know when it stops?". Every enterprise
-// monitoring stack already speaks Prometheus text format; giving them a
-// scrape target closes both questions in the language they already use.
-//
-// Scope-cut on purpose (kept out of this file until a paying customer asks):
-//   - No OTLP push, no OpenTelemetry SDK — Prometheus scrape covers 99% of
-//     the buyer conversation and adds zero deps.
-//   - No traces — every /v1/authorize decision is already stamped with an id,
-//     ts, and reason_code; a trace layer duplicates that at 10x the cost.
-//   - No dashboard JSON — Grafana ships with recording rules for the four
-//     standard metric families we expose; a bundled dashboard rots faster
-//     than the code and lies to whoever's on-call.
-//
-// This package is a hand-rolled, zero-dependency implementation of the small
-// subset of Prometheus we actually need — Counter and Histogram plus a
-// text-format exposition. Adding client_golang would be this repo's first
-// third-party Go dep; the calculus doesn't pay off for four counters and a
-// histogram. If we ever expose ~30 metrics or need summaries, revisit.
+// Prometheus /metrics endpoint: counters and a histogram in the text exposition format, with no
+// third-party dependency.
 package main
 
 import (

@@ -1,4 +1,4 @@
-// Just-in-time AWS credentials, brokered by the gateway (design/JIT-BROKER.md).
+// Just-in-time AWS credentials, brokered by the gateway.
 //
 // A signed-in agent asks POST /v1/credentials for one of the roles the customer configured for it (XTROM_JIT_ROLES,
 // set in the customer's own Terraform or Helm values: the control plane can never hand an agent a role). The

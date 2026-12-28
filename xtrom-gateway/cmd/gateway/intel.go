@@ -1,4 +1,4 @@
-// Destination intel, enforced inline (design/INLINE-INTEL.md).
+// Destination intel, enforced inline.
 //
 // The control plane serves each workspace a signed bundle of destination fingerprints (never hostnames), each
 // with a category and an action, plus network ranges (xtrom.intel/2: fingerprints packed 16 bytes each per

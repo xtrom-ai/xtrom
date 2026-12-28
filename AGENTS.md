@@ -1,7 +1,7 @@
 # Working in this repository (for coding agents and people)
 
 Xtrom decides every AI-agent tool call before it runs. A wrong change here can let an attack through, so the rules
-below are not style preferences. Read [`docs/reference/PRODUCT.md`](docs/reference/PRODUCT.md) (the invariants) and
+below are not style preferences. Read
 [`docs/reference/GUARANTEES.md`](docs/reference/GUARANTEES.md) (what is and isn't promised) before changing a decision.
 
 ## Layout
@@ -19,8 +19,8 @@ below are not style preferences. Read [`docs/reference/PRODUCT.md`](docs/referen
 ## Rules that are checked
 
 1. **Fail closed.** Anything that errors, times out or can't be parsed decides BLOCK. Never add a fallback to ALLOW.
-2. **Deterministic data plane.** No network calls, wall-clock reads, randomness or ML in a decision path
-   (`docs/reference/PRODUCT.md`, invariant 1). Advisory scores may only make a verdict stricter.
+2. **Deterministic data plane.** No network calls, wall-clock reads, randomness or ML in a decision path.
+   Advisory scores may only make a verdict stricter.
 3. **Same rules in four runtimes.** A change to how a call is decided changes Python, TypeScript, Go and Rust in the
    same pull request, and regenerates the shared vectors with `xtrom-engine/scripts/gen_*.py`. Each runtime's tests
    replay those vectors; the Go and Rust fuzzers compare against Python on random inputs.
@@ -31,6 +31,9 @@ below are not style preferences. Read [`docs/reference/PRODUCT.md`](docs/referen
 7. **Versions.** A change to a published package bumps its version (`xtrom-engine`, `xtrom-sdk-python` and
    `xtrom-alias/pypi` move together; `xtrom-sdk-ts` separately) and adds a line to `CHANGELOG.md` [Unreleased]
    (a PR with nothing user-visible is labelled `no-changelog`).
+
+8. **Docs are for users.** Document how to use a feature and the limits a user needs to know. Design notes and plans don't
+   belong here, in comments, commits or pull requests either.
 
 Rules 1, 2 and 7 are scripts you can run: `python3 scripts/check_invariants.py`,
 `python3 scripts/check_versions.py origin/main` and `python3 scripts/check_changelog.py origin/main`.

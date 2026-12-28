@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate xtrom-engine/memory_golden.json — the shared oracle for memory provenance
-(docs/design/MEMORY-PROVENANCE.md). Chunks, fingerprints and recall trust are COMPUTED by the Python
+. Chunks, fingerprints and recall trust are COMPUTED by the Python
 reference (xtrom.memory); `want` holds the hand-written intent for the trust cases and this script refuses
 to write the file if the reference disagrees. The TS SDK, the Go gateway and the Rust engine reproduce it.
 

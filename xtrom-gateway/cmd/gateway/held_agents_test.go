@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Containment that stops the agent (design/CONTAINMENT-ENFORCEMENT.md).
+// Containment that stops the agent.
 
 // heldDirectives serves signed directives carrying held agents.
 func heldDirectives(t *testing.T) (srv *httptest.Server, serve func(held []map[string]any, signedAt int64), v policyVerifier) {

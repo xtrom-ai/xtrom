@@ -1,4 +1,4 @@
-"""Where an agent's memory provenance lives between sessions (docs/design/MEMORY-PROVENANCE.md).
+"""Where an agent's memory provenance lives between sessions.
 
 The rule itself is the engine's (xtrom.memory). This keeps its fingerprints in a private file per agent,
 ~/.xtrom/memory/<agent>.json (0600), so memory written in one session is judged correctly in the next.

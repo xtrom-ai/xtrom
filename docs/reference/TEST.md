@@ -58,22 +58,7 @@ personal data or a cloud-metadata address, so the `pii_egress` and metadata rule
 
 ## Same answer as the gateway
 
-The decision follows the gateway's MCP path rule by rule and in the same order:
-
-1. scope (`mcp:` capabilities);
-2. untrusted data reaching a sensitive tool;
-3. value lineage and links copied from free text;
-4. secret egress;
-5. the balanced-mode content hold;
-6. session taint;
-7. destructive actions on prod;
-8. the money hold;
-9. reads of allowlisted sites.
-
-`xtrom-engine/policy_test_golden.json` holds policies, tools, the generated attacks and edge cases. The gateway's own
-test (`TestPolicyTestGolden`) decides every one of them through its real decision function and its real policy
-loader. Both SDKs are tested against that file, both for generating the same calls and for reaching the same
-verdicts. So "held" in CI means held at the gateway.
+The gateway and both CLIs are tested against the same cases, so "held" in CI means held at the gateway.
 
 What it doesn't model:
 

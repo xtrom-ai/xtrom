@@ -1,4 +1,4 @@
-"""Just-in-time AWS credentials from the Xtrom gateway (docs/design/JIT-BROKER.md in the Xtrom repo).
+"""Just-in-time AWS credentials from the Xtrom gateway.
 
 The agent asks its gateway for one of the roles its operator configured; the gateway checks it is a signed-in
 agent allowed that role, assumes the role for this grant only, and returns short-lived credentials. Nothing is

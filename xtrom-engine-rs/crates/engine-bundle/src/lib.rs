@@ -86,10 +86,10 @@ pub struct Bundle {
     pub allowlist_hosts: Vec<String>,
     pub sensitivity_overrides: BTreeMap<String, String>,
     pub signed_at: i64,
-    // Tuning (design/CUSTOMER-TUNING.md): balanced mode and known destinations.
+    // Tuning: balanced mode and known destinations.
     pub untrusted_content_stepup: bool,
     pub known_destinations: Vec<String>,
-    // Tighten-only approval thresholds (design/POLICY-THRESHOLDS.md).
+    // Tighten-only approval thresholds.
     #[serde(default)]
     pub transfer_stepup_threshold: f64,
     #[serde(default)]
@@ -105,7 +105,7 @@ pub struct Bundle {
     // Personal data leaving to a destination off the allowlist, per class (tighten-only).
     #[serde(default)]
     pub pii_egress: BTreeMap<String, String>,
-    // Plans (schema 3, docs/design/GATEWAY-PLANS.md): who may register plans (the gateway's concern) and the
+    // Plans (schema 3): who may register plans (the gateway's concern) and the
     // read tools a plan may choose destinations from. Absent in schema 2.
     #[serde(default)]
     pub planners: Vec<String>,
@@ -665,7 +665,7 @@ mod tests {
             );
             assert!(matches!(load(&p), Err(BundleError::UnsupportedSchema(_))));
         }
-        // Schema 3 adds plans (docs/design/GATEWAY-PLANS.md): its directory tools reach the policy; a schema 2
+        // Schema 3 adds plans: its directory tools reach the policy; a schema 2
         // bundle never carries them.
         let v3 = SIGNED.replace("\"schema_version\":2", "\"schema_version\":3").replace(
             "\"known_destinations\":[]}",

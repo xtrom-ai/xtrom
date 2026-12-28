@@ -171,7 +171,7 @@ async function updateCheck(p: LocalPaths, baseUrl: string, token: string): Promi
 const INVENTORY_RESEND_MS = 24 * 3600 * 1000;
 const INVENTORY_CHECK_MS = 3600 * 1000;   // configs can be large (~/.claude.json): look for changes at most hourly
 
-/** The machine's inventory (docs/design/LOCAL-INVENTORY.md), sent when it changed or a day passed. A refusal
+/** The machine's inventory, sent when it changed or a day passed. A refusal
  *  (an older control plane) is remembered too, so it is retried daily, not on every run. Never throws. */
 async function sendInventory(p: LocalPaths, full: string, token: string, instance: string, post: typeof postEvents,
   nowMs: number, build: () => Inventory, hear: (wm: WorkspaceMode) => void): Promise<void> {

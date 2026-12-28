@@ -292,8 +292,8 @@ type ToolIntegrity struct {
 	lastRefresh time.Time
 	emit        func(map[string]any) // data-plane event sink (nil → stdout only)
 	// firstSeen, with several replicas, returns the definition hash the FLEET saw first for a tool (storing hash
-	// when none was), so a rug-pull is a change on every task, not a first sighting on the task that missed v1
-	// (design/GATEWAY-FLEET.md §3). nil → this task's own first sighting.
+	// when none was), so a rug-pull is a change on every task, not a first sighting on the task that missed v1.
+	// nil → this task's own first sighting.
 	firstSeen func(name, hash string) string
 }
 

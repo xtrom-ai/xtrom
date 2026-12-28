@@ -1,4 +1,4 @@
-"""The workspace mode, as an agent applies it (docs/design/WORKSPACE-MODE.md in the Xtrom repo).
+"""The workspace mode, as an agent applies it.
 
 The control plane returns `workspace_mode: {mode, expires_at}` on every ingest response. The workspace
 wins over the local mode (install config, `Session(mode=…)`, `XTROM_MODE`) in both directions, with one
@@ -32,8 +32,8 @@ def parse(payload, verifier=None) -> dict | None:
     """A validated {mode, expires_at, held?} from a response body, or None. Monitor needs a well-formed expiry.
     With a verifier (xtrom_sdk.directive), the mode and the held agents come only from the signed directive;
     without a valid one the answer is enforce, and `held` is absent so the agents held before stay held.
-    `held` (design/CONTAINMENT-ENFORCEMENT.md): the agents this workspace has quarantined or put on hold.
-    `stopped` (design/STOP-ALL-AGENTS.md): True while every agent is stopped, absent otherwise; an answer without
+    `held`: the agents this workspace has quarantined or put on hold.
+    `stopped`: True while every agent is stopped, absent otherwise; an answer without
     `held` wasn't accepted and says nothing about it (see `carry`)."""
     held, stopped = None, False
     if verifier is not None:

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Parity with the engine reference (xtrom-engine/lineage_golden.json, docs/design/VALUE-LINEAGE.md): value lineage,
+// Parity with the engine reference (xtrom-engine/lineage_golden.json): value lineage,
 // unrequested actions, free-text links, open steps and declared sources, decided through /v1/authorize's
 // decideTuned and the MCP path's decideMCPTuned, plus the shared link scanner and list-field extraction.
 type goldenLineage struct {

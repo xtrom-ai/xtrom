@@ -12,7 +12,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-# /out/state: where the last verified signed policy is kept (XTROM_POLICY_CACHE_FILE; docs/design/OUTAGE-RESILIENCE.md),
+# /out/state: where the last verified signed policy is kept (XTROM_POLICY_CACHE_FILE),
 # owned by the runtime user so a volume mounted here (ECS, Kubernetes) starts writable on a read-only root fs.
 # The release version, reported in every heartbeat (publish.yml passes the tag's; a local build says 0.0.0-dev).
 ARG VERSION=0.0.0-dev

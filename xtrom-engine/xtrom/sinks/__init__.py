@@ -66,7 +66,7 @@ def _safe_component(name: str, field: str) -> str:
 
     Anything not matching a strict kebab-case lowercase pattern is rejected
     at the sink boundary. Cross-tenant leakage via ``../`` or Unicode
-    lookalikes is a Sev-1 class of bug; we make it un-representable.
+    lookalikes is a serious class of bug; we make it un-representable.
     """
     if not _SAFE_COMPONENT.match(name):
         raise CorpusSinkError(f"unsafe {field}: {name!r}")

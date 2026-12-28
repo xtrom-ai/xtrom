@@ -1,4 +1,4 @@
-// Plans at the gateway (docs/design/GATEWAY-PLANS.md).
+// Plans at the gateway.
 //
 // A planner (the part of the customer's app that saw the user's request, not the agent loop that reads tool
 // output) registers a plan for an agent with POST /v1/plans, signed in as itself. The agent's signed policy

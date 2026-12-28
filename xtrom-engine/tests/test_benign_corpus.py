@@ -2,7 +2,7 @@
 
 The secret detector was tested on attacks only, and on 2026-11-10 it flagged 1,519 of 3,600 ordinary
 values. benign_corpus.json (scripts/build_benign_corpus.py) holds it to a false-positive ceiling, overall
-and per category, so a change that starts flagging addresses, paths or names fails here, not on alpha.
+and per category, so a change that starts flagging addresses, paths or names fails here.
 The TS SDK reads the same file (xtrom-sdk-ts/test/secrets.test.ts)."""
 
 import json

@@ -36,9 +36,7 @@ prints a warning and the result stands, so a console outage can't fail your buil
 | `lock.missing_tool` | low | A locked tool the server no longer lists |
 | `fetch.failed` | low | A remote server couldn't be listed |
 
-**Same answer as the gateway.** The hash, flags and side-effect verdict come from the gateway's own rules.
-`xtrom-engine/tool_integrity_golden.json` records what the gateway computes, and both CLIs are tested against
-it, so a tool CI passes is a tool the gateway accepts, and the reverse.
+**Same answer as the gateway.** The gateway and both CLIs are tested against the same cases, so a tool CI passes is a tool the gateway accepts, and the reverse.
 
 ## The lock file
 

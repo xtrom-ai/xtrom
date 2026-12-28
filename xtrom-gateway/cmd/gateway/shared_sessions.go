@@ -1,4 +1,4 @@
-// Session taint shared across replicas as an append-only log (design/GATEWAY-FLEET.md §3).
+// Session taint shared across replicas as an append-only log.
 //
 // Every relayed tool result a session ingests becomes one log entry: what Tracker.recordFrom needs (the result's
 // texts and origin) and the result's flags. Any task rebuilds the session's tracker by replaying the log into
@@ -23,7 +23,7 @@ type logEntry struct {
 	// Mark: a named event in the session, carrying no content (the LLM guard's "request half seen", guard.go).
 	Mark string `json:"m,omitempty"`
 	// Named: the texts were read from a source the user's request named; Request: the user's own words (the LLM
-	// guard), so values taken from them have lineage "user" (docs/design/VALUE-LINEAGE.md).
+	// guard), so values taken from them have lineage "user".
 	Named   bool   `json:"n,omitempty"`
 	Request string `json:"r,omitempty"`
 }

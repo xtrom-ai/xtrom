@@ -1,4 +1,4 @@
-// The workspace mode in the TS SDK (docs/design/WORKSPACE-MODE.md): it wins over the local mode both ways,
+// The workspace mode in the TS SDK: it wins over the local mode both ways,
 // monitor loosens only while fresh and unexpired, and nothing stale, malformed or absent loosens.
 // Mirrors test_workspace_mode.py in the Python SDK; the hook file is shared, so its format is checked too.
 import { strict as assert } from "node:assert";

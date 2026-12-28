@@ -1,4 +1,4 @@
-//! Parity: value lineage reproduces every vector in `xtrom-engine/lineage_golden.json` (docs/design/VALUE-LINEAGE.md).
+//! Parity: value lineage reproduces every vector in `xtrom-engine/lineage_golden.json`.
 //! The Rust engine only decides: the SDKs and the gateway report lineage and links, and record list choices, so the
 //! `extract` and `links` sections are pinned in those runtimes.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

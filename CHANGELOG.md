@@ -6,6 +6,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Shorter documentation.** The READMEs and [`GUARANTEES.md`](docs/reference/GUARANTEES.md) focus on how to use Xtrom and
+  what it does and doesn't guarantee. `xtrom-engine` 0.6.7, `xtrom-sdk` and `xtrom` 0.11.2, `@xtrom-ai/sdk` 0.13.3: comments
+  and READMEs only, no change to any decision.
+
 ### Fixed
 
 - **The gateway image reports its release version** (gateway image and Helm chart). Images were built without it,
@@ -68,7 +74,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Stop all agents** (gateway, `xtrom-sdk` 0.10.0, `@xtrom-ai/sdk` 0.12.0; `docs/design/STOP-ALL-AGENTS.md`). A
+- **Stop all agents** (gateway, `xtrom-sdk` 0.10.0, `@xtrom-ai/sdk` 0.12.0). A
   signed, workspace-wide stop refuses every call by every agent: `/v1/authorize`, the MCP proxy, the AgentCore hook, the
   LLM guards, the egress proxy, the credential broker, both SDKs and the coding-agent hooks. It outranks the kill
   switch, monitor mode and approvals, never goes stale, and is released only by a newer accepted answer. The reason
@@ -175,8 +181,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   untrusted, as the SDKs treat it, however the output writes it ("500usd", "2,200", "98,70"), and a list or object is
   untrusted when a value inside it is. On the MCP proxy, with a plan presented, an action no step declares is refused
   once the session has read any tool output, not only output that looked like instructions. Update the gateway you
-  run yourself. Without plans, expect more calls held for approval (on AgentDojo, 37% → 50% of legitimate tasks,
-  where the SDK holds 52%); with plans, nothing changes for legitimate tasks.
+  run yourself. Without plans, expect more calls held for approval.
 - **Exact matching is capped per argument.** A result built to make lookups costly makes the value count as copied
   (origin `mcp:scan-limit`, counted in `xtrom_taint_scan_limit_total`) rather than slowing the gateway. Each session
   keeps up to 128 KB more output (worst case about 0.85 MB per session).
@@ -250,7 +255,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **The MCP gateway works with servers on MCP 2026-07-28** (docs/design/MCP-STATELESS.md). It relays
+- **The MCP gateway works with servers on MCP 2026-07-28**. It relays
   `MCP-Protocol-Version` and trace context, sets `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` from the body it checked, and no longer sends its internal session key when re-listing tools. A tool call the server
   asks to finish with input (`input_required`) continues when the client retries it with the same arguments and the
   server's `requestState` (`approval.continuation`), instead of being held again. Engine 0.6.3, `xtrom-sdk` and
@@ -301,7 +306,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the call code Xtrom shows on the approval. Invisible and direction-changing characters are made visible. The page
   has no scripts or forms; the decision is made in Xtrom. Set `publicUrl` (Helm) / `XTROM_PUBLIC_URL` to the address
   approvers' browsers use; the heartbeat reports it so the console can link there.
-  Design: `docs/design/APPROVAL-INTEGRITY.md`.
+ 
 
 ### Security
 
@@ -335,13 +340,11 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     (`ifc.unrequested_action`). Plans gain `open` steps (declare an action whose destination isn't known yet) and
     **declared sources** (`choose_from: {…, "declared": true}`: a source the user's request named).
 
-  Measured on AgentDojo (oracle, tuned balanced policy, plans), on seven attack styles where only one was measured
-  before: attacker side effects stay 0%; an attacker's call that would run if a person approved every hold drops
-  from 16.5% to 0.3%; no legitimate task is refused; utility rises from 84.5% to 86.6%. The SDKs report lineage when
+  The SDKs report lineage when
   given the user's request (`Session(request=…)` / `new Session(id, {request})`, or `set_request`); the gateway's MCP
   proxy reports `typed` or `free`; the LLM guard reports all of them from the conversation. Identical in all four
   runtimes (`lineage_golden.json`; the differential fuzzers carry lineage and links). Engine `xtrom-engine` 0.5.0,
-  `xtrom-sdk` 0.7.0, `@xtrom-ai/sdk` 0.9.0. Design: `docs/design/VALUE-LINEAGE.md`.
+  `xtrom-sdk` 0.7.0, `@xtrom-ai/sdk` 0.9.0.
 
 - **A refusal tells the agent what to do next** (SDKs, gateway). A value-lineage refusal carries fixed remedies
   (`use_user_value`, `choose_known`, `confirm_with_user`, `remove_link`) and one instruction naming the argument, never
@@ -367,7 +370,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   literal terms (any case, whole words), never patterns, bounded in size. New policy fields `prompt_dlp`,
   `dlp_dictionaries` (schema and example `08-prompt-dlp.json`; a bundle with an invalid dictionary is refused), and
   for a gateway without a control plane `XTROM_PROMPT_DLP`, `XTROM_DLP_DICTIONARIES`. Proven against the real LiteLLM
-  (rewritten texts) and Portkey (replacement body) in CI. Design: `docs/design/PROMPT-DLP.md`.
+  (rewritten texts) and Portkey (replacement body) in CI.
   Reason wording for `prompt.dlp_block` and `prompt.dlp_masked` in the one source (`xtrom-engine` 0.4.9,
   `@xtrom-ai/sdk` 0.8.11), so the local CLI and consoles read the same words.
 - **Retrieved content as untrusted** (gateway). `untrusted_user_content` per agent: `after_first` treats every user
@@ -393,7 +396,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   own caller token may call the guard, caller authentication is required, an unmapped key or unlisted agent is
   refused, and a response whose conversation was never seen is decided as untrusted. Decisions carry
   `integration`. Proven against the real LiteLLM and Portkey in CI (`xtrom-gateway/e2e/llm-gateways`). Helm:
-  `llmGuard.*`. Design: `docs/design/LLM-GATEWAY-GUARD.md`.
+  `llmGuard.*`.
 
 ## [0.27.0] - 2026-12-17
 

@@ -15,7 +15,7 @@ def test_golden_vectors():
 
 
 def test_known_site_reads_are_opt_in_audited_and_never_cover_writes():
-    """docs/design/GATEWAY-PLANS.md: a fetch whose every destination is allowlisted isn't held for untrusted data
+    """A fetch whose every destination is allowlisted isn't held for untrusted data
     in its arguments or session, when the policy turns allowlisted_reads on."""
     from xtrom.core import Engine, Label, Policy, Sensitivity, Trust, Value
 

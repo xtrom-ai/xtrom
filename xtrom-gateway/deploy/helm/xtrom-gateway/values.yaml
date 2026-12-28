@@ -1,6 +1,6 @@
 # Xtrom gateway — cloud-agnostic defaults. Override per cloud with --set / -f (see README.md).
 replicaCount: 2
-# Session state shared by the replicas (docs/design/GATEWAY-FLEET.md §3): a session's taint, AgentCore calls awaiting
+# Session state shared by the replicas: a session's taint, AgentCore calls awaiting
 # their result, replay answers, rate limits and first-seen tool pins. Required with replicaCount > 1 (the chart
 # refuses to render without it): otherwise content read through one pod could be sent through another.
 # existingSecret names a Secret with two keys: `url` (rediss://[user:password@]host:port[?cluster=1], a Redis
@@ -29,7 +29,7 @@ image:
 # for clusters that enforce signatures with Sigstore policy-controller or Kyverno).
 requireImageDigest: false
 
-# ── just-in-time AWS credentials (docs/design/JIT-BROKER.md) ──
+# ── just-in-time AWS credentials ──
 # The roles each agent may get from POST /v1/credentials, configured here (never by the control plane):
 #   - { agent: payments-agent, name: reader, role_arn: arn:aws:iam::123456789012:role/xtrom-jit-reader,
 #       session_policy: '<optional JSON narrowing the role>', max_ttl: 900 }
@@ -125,7 +125,7 @@ defaultTopologySpread: true
 shutdownDelayMs: 5000
 terminationGracePeriodSeconds: 30
 
-# Inbound authentication (design/GATEWAY-INBOUND-AUTH.md). Name a Secret you manage with a `tokens` key:
+# Inbound authentication. Name a Secret you manage with a `tokens` key:
 # one `<agent identity> <sha256 hex of its token>` line per agent. /v1/authorize and /mcp then require
 # `Authorization: Bearer <token>`, and each decision is recorded as the token's agent. Only hashes live in the
 # Secret; give each agent its plaintext token. Required: the chart refuses to render without it, because
@@ -134,7 +134,7 @@ terminationGracePeriodSeconds: 30
 inboundAuth:
   existingSecret: ""
   allowUnauthenticated: false
-  # Or let agents sign in with your identity provider (docs/design/IDP-AGENT-IDENTITY.md): an access token from
+  # Or let agents sign in with your identity provider: an access token from
   # Okta, Entra ID or any OIDC provider, verified against the issuer's published keys. `agents` links each
   # application's client ID (Entra azp/appid, Okta cid) to its Xtrom agent. publicUrl lets MCP clients discover
   # sign-in (RFC 9728 metadata at <publicUrl>/.well-known/oauth-protected-resource).
@@ -193,17 +193,17 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# Amazon Bedrock AgentCore (docs/design/AGENTCORE-INTERCEPTOR.md): serve POST /v1/hooks/agentcore for the
+# Amazon Bedrock AgentCore: serve POST /v1/hooks/agentcore for the
 # interceptor Lambda (Xtrom's AgentCore interceptor module). The Lambda authenticates like any caller.
 agentcoreHook: false
 # The identity of the interceptor's caller token (its line in the caller tokens): only it may call the hook.
 agentcoreHookCaller: ""
 
-# LLM gateways (docs/design/LLM-GATEWAY-GUARD.md): serve LiteLLM's Generic Guardrail API at
+# LLM gateways: serve LiteLLM's Generic Guardrail API at
 # POST /v1/guard/litellm/beta/litellm_basic_guardrail_api (LiteLLM api_base: https://<gateway>/v1/guard/litellm,
 # mode pre_call and post_call). Every tool call in a model answer is decided as on /v1/authorize.
 # Where approvers' browsers reach this gateway (https), for the held-call page: an approver opens a held call's exact
-# values here from a link Xtrom signs, so the values never leave your environment (docs/design/APPROVAL-INTEGRITY.md).
+# values here from a link Xtrom signs, so the values never leave your environment.
 # Needs the policy signing key. Empty: no link in the console; approvals show categories and the call code.
 publicUrl: ""
 

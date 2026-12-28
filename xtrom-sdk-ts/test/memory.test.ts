@@ -1,4 +1,4 @@
-// Memory poisoning (OWASP ASI06, docs/design/MEMORY-PROVENANCE.md). Mirrors test_memory_provenance.py and
+// Memory poisoning (OWASP ASI06). Mirrors test_memory_provenance.py and
 // reproduces xtrom-engine/memory_golden.json.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";

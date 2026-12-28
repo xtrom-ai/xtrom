@@ -1,5 +1,5 @@
 // Allowances: a human approval for a held call (STEP_UP), scoped so the same kind of call isn't held
-// again (design/APPROVAL-ALLOWANCES.md). Parity with xtrom-engine/xtrom/allowances.py, gated on
+// again. Parity with xtrom-engine/xtrom/allowances.py, gated on
 // ../xtrom-engine/allowance_golden.json.
 //
 // Consulted only after the engine returns STEP_UP, never for a BLOCK. Covers the same tool, the same

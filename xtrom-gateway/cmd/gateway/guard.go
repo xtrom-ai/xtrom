@@ -1,6 +1,6 @@
 package main
 
-// Xtrom as the guardrail inside LLM gateways (docs/design/LLM-GATEWAY-GUARD.md). LiteLLM, Portkey and Kong can call
+// Xtrom as the guardrail inside LLM gateways. LiteLLM, Portkey and Kong can call
 // an external HTTP guardrail before a request reaches the model and after the model answers. The model's answer
 // carries the tool calls the agent is about to run, so this gateway decides each one exactly as /v1/authorize does
 // (authorizeOne: the agent's signed policy, approvals, holds, intel, monitor, audit), with the provenance the
@@ -325,7 +325,7 @@ func namesRequestValue(args map[string]any, reqLow string) bool {
 
 // recordConversation records the conversation under sess and marks the request half as seen (LiteLLM).
 func (g *llmGuard) recordConversation(sess string, msgs []llmMessage, untrustedUser string) {
-	// The user's own words: values the model takes from them have lineage "user" (docs/design/VALUE-LINEAGE.md).
+	// The user's own words: values the model takes from them have lineage "user".
 	if req := requestText(msgs, untrustedUser); req != "" {
 		g.p.recordEntry(sess, logEntry{Request: req})
 	}

@@ -81,11 +81,11 @@ type EgressProxy struct {
 	// the next restart. ok=false (stale past max_stale) fails closed. nil → the boot-time maps above.
 	policyGet func() (caps, allow map[string]bool, env, version string, ok bool)
 	sensGet   func() map[string]int
-	// monitor: the workspace has every agent in monitor (docs/design/WORKSPACE-MODE.md). Policy and
+	// monitor: the workspace has every agent in monitor. Policy and
 	// allowlist decisions are recorded with their real verdict and the request goes through; fail-closed
 	// refusals and the cloud-metadata dial guard never loosen. nil → enforce.
 	monitor func() bool
-	// stopped: every agent is stopped (docs/design/STOP-ALL-AGENTS.md): no new request or tunnel, except to Xtrom's own
+	// stopped: every agent is stopped: no new request or tunnel, except to Xtrom's own
 	// control plane, which is how an SDK behind this proxy hears of the release.
 	stopped      func() bool
 	controlPlane string // host[:port] of XTROM_CONTROL_PLANE_URL

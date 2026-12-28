@@ -80,7 +80,7 @@ variable "policy_verify_key_pem" {
 
 variable "agent" {
   type        = string
-  description = "The Xtrom agent whose policy this gateway enforces (XTROM_AGENT). Agents signed in through an identity provider are served their own policy (docs/design/GATEWAY-FLEET.md)."
+  description = "The Xtrom agent whose policy this gateway enforces (XTROM_AGENT). Agents signed in through an identity provider are served their own policy."
   validation {
     condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$", var.agent))
     error_message = "agent must be an Xtrom agent identity (letters, digits, . _ : @ -; at most 128 characters)."
@@ -99,7 +99,7 @@ variable "enrollment_token_secret_arn" {
 variable "inbound_tokens_secret_arn" {
   type        = string
   default     = ""
-  description = "ARN of a Secrets Manager secret or SSM SecureString holding the gateway's caller tokens: one `<agent> <sha256 hex of its token>` line per agent (only hashes; docs/design/GATEWAY-INBOUND-AUTH.md). ECS injects it as XTROM_INBOUND_TOKENS at task start; rotate by updating the secret and redeploying. Required unless allow_unauthenticated is true: without it the gateway refuses to start."
+  description = "ARN of a Secrets Manager secret or SSM SecureString holding the gateway's caller tokens: one `<agent> <sha256 hex of its token>` line per agent (only hashes). ECS injects it as XTROM_INBOUND_TOKENS at task start; rotate by updating the secret and redeploying. Required unless allow_unauthenticated is true: without it the gateway refuses to start."
   validation {
     condition     = var.inbound_tokens_secret_arn == "" || can(regex("^arn:aws[a-z-]*:(secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+|ssm:[a-z0-9-]+:[0-9]{12}:parameter/[A-Za-z0-9/_.-]+)$", var.inbound_tokens_secret_arn))
     error_message = "inbound_tokens_secret_arn must be a Secrets Manager secret ARN (no JSON-key suffix) or an SSM parameter ARN."
@@ -116,7 +116,7 @@ variable "inbound_idp" {
     public_url = optional(string, "")
   })
   default     = null
-  description = "Let agents sign in with your identity provider instead of (or as well as) Xtrom tokens (docs/design/IDP-AGENT-IDENTITY.md): an access token from Okta, Entra ID or any OIDC provider, verified against the issuer's published keys. agents links each application's client ID (Entra azp/appid, Okta cid) to its Xtrom agent. The JWKS host must be reachable from the gateway (443 egress is open by default)."
+  description = "Let agents sign in with your identity provider instead of (or as well as) Xtrom tokens: an access token from Okta, Entra ID or any OIDC provider, verified against the issuer's published keys. agents links each application's client ID (Entra azp/appid, Okta cid) to its Xtrom agent. The JWKS host must be reachable from the gateway (443 egress is open by default)."
   validation {
     condition = var.inbound_idp == null || (
       startswith(try(var.inbound_idp.issuer, ""), "https://") && startswith(try(var.inbound_idp.jwks_url, ""), "https://")
@@ -201,7 +201,7 @@ variable "jit_roles" {
     max_ttl        = optional(number, 900)
   }))
   default     = []
-  description = "Just-in-time AWS credentials the gateway may issue (docs/design/JIT-BROKER.md): per agent, a named role, an optional session policy narrowing it, and the longest lifetime (60–43200 s). Configured here, in your account, never by the control plane. Each role's trust policy must name gateway_task_role_arn. Empty → no credentials are issued and the task role may assume nothing."
+  description = "Just-in-time AWS credentials the gateway may issue: per agent, a named role, an optional session policy narrowing it, and the longest lifetime (60–43200 s). Configured here, in your account, never by the control plane. Each role's trust policy must name gateway_task_role_arn. Empty → no credentials are issued and the task role may assume nothing."
   validation {
     condition     = alltrue([for r in var.jit_roles : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", r.role_arn)) && r.max_ttl >= 60 && r.max_ttl <= 43200])
     error_message = "jit_roles: role_arn must be an exact IAM role ARN (no wildcards) and max_ttl 60–43200 seconds."
@@ -304,7 +304,7 @@ variable "dns_firewall" {
 variable "session_store_url_secret_arn" {
   type        = string
   default     = ""
-  description = "Bring your own session store (docs/design/GATEWAY-FLEET.md §3): a Secrets Manager secret or SSM SecureString holding rediss://[user:password@]host:port[?cluster=1] of a Redis 7-compatible store. With more than one task the gateways share session state through it. Empty with desired_count > 1 → this module creates an ElastiCache Serverless for Valkey cache, TLS only, in the private subnets, reachable only from the gateway tasks."
+  description = "Bring your own session store: a Secrets Manager secret or SSM SecureString holding rediss://[user:password@]host:port[?cluster=1] of a Redis 7-compatible store. With more than one task the gateways share session state through it. Empty with desired_count > 1 → this module creates an ElastiCache Serverless for Valkey cache, TLS only, in the private subnets, reachable only from the gateway tasks."
   validation {
     condition     = var.session_store_url_secret_arn == "" || can(regex("^arn:aws[a-z-]*:(secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+|ssm:[a-z0-9-]+:[0-9]{12}:parameter/[A-Za-z0-9/_.-]+)$", var.session_store_url_secret_arn))
     error_message = "session_store_url_secret_arn must be a Secrets Manager secret ARN (no JSON-key suffix) or an SSM parameter ARN."
@@ -410,7 +410,7 @@ locals {
   dns_firewall_domains = flatten([for h in local.dns_firewall_hosts : ["${h}.", "*.${h}."]])
   dns_firewall_vpcs    = var.dns_firewall == null ? toset([]) : toset(var.dns_firewall.vpc_ids)
 
-  # More than one task shares session state (design/GATEWAY-FLEET.md §3): the customer's store, or one we create.
+  # More than one task shares session state: the customer's store, or one we create.
   max_tasks            = max(var.desired_count, var.max_count)
   shared_sessions      = local.max_tasks > 1
   create_session_store = local.shared_sessions && var.session_store_url_secret_arn == ""
@@ -624,7 +624,7 @@ resource "aws_security_group" "gateway" {
   }
 }
 
-# ── session store — state shared by the gateway tasks (design/GATEWAY-FLEET.md §3) ──
+# ── session store — state shared by the gateway tasks ──
 # The gateway encrypts every value before it reaches the store (AES-256-GCM under this key) and names keys by
 # HMAC, so the store holds ciphertext under opaque names. The key lives in Secrets Manager; ECS injects it.
 resource "random_password" "session_store_key" {
@@ -1045,7 +1045,7 @@ resource "aws_iam_role_policy" "task_audit" {
   policy = data.aws_iam_policy_document.audit_put[0].json
 }
 
-# JIT credentials (design/JIT-BROKER.md): the task role may assume exactly the roles in
+# JIT credentials: the task role may assume exactly the roles in
 # jit_roles, and edit exactly their inline revoke policy (a per-session deny list), nothing else. None by default.
 locals {
   jit_role_arns = distinct([for r in var.jit_roles : r.role_arn])
@@ -1183,7 +1183,7 @@ resource "aws_ecs_task_definition" "gateway" {
     user                   = "65532:65532"
     readonlyRootFilesystem = true
     portMappings           = [{ containerPort = 8080, protocol = "tcp" }]
-    # The last verified signed policy (docs/design/OUTAGE-RESILIENCE.md): a container restarted while Xtrom is
+    # The last verified signed policy: a container restarted while Xtrom is
     # unreachable keeps enforcing it within its signed offline window. Task storage: lost when the task is replaced.
     mountPoints = concat([{ sourceVolume = "policy-state", containerPath = "/var/lib/xtrom", readOnly = false }],
     var.ingest_spool ? [{ sourceVolume = "ingest-spool", containerPath = "/var/lib/xtrom/spool", readOnly = false }] : [])
@@ -1216,7 +1216,7 @@ resource "aws_ecs_task_definition" "gateway" {
     precondition {
       # Without caller tokens the gateway refuses to start; say so at plan time instead of in a crash loop.
       condition     = var.inbound_tokens_secret_arn != "" || var.inbound_idp != null || var.inbound_idp_managed || var.allow_unauthenticated
-      error_message = "Set inbound_tokens_secret_arn or inbound_idp (callers authenticate; docs/design/GATEWAY-INBOUND-AUTH.md), or allow_unauthenticated = true to run without it."
+      error_message = "Set inbound_tokens_secret_arn or inbound_idp (callers authenticate), or allow_unauthenticated = true to run without it."
     }
     precondition {
       # Credentials are issued only to a signed-in agent; the gateway refuses to start otherwise.

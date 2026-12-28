@@ -1029,7 +1029,7 @@ def test_taint_memory_is_bounded_and_forgotten_content_is_still_held():
 
 
 def test_a_plan_may_choose_a_destination_from_the_directory_list_the_session_read():
-    """docs/design/GATEWAY-PLANS.md: the channel comes from a directory tool's list, never from free text."""
+    """The channel comes from a directory tool's list, never from free text."""
     from xtrom.core import PlanStep, Sensitivity
 
     p = _policy()

@@ -1,5 +1,5 @@
 {
-  "_comment": "What an agent should do after a value-lineage refusal (docs/design/VALUE-LINEAGE.md, 'The remedy'). Keyed by Decision.steer. The one source: the Python SDK reads it, the TypeScript SDK and the gateway carry copies that tests keep equal to it. {arg} and {action} name the argument and the tool (cleaned: letters, digits, _ . - only, at most 64), never a value.",
+  "_comment": "What an agent should do after a value-lineage refusal. Keyed by Decision.steer. The one source: the Python SDK reads it, the TypeScript SDK and the gateway carry copies that tests keep equal to it. {arg} and {action} name the argument and the tool (cleaned: letters, digits, _ . - only, at most 64), never a value.",
   "steer": {
     "free_value": {
       "remedies": [

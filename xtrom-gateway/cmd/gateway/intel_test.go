@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// Destination intel, enforced inline (design/INLINE-INTEL.md).
+// Destination intel, enforced inline.
 
 func testIntel(entries ...intelEntry) *IntelCache {
 	c := &IntelCache{tenant: "demo", idx: &intelIndex{}}
@@ -157,7 +157,7 @@ func TestIntelRefusesAnHTTPSTunnelBeforeItOpens(t *testing.T) {
 	}
 }
 
-// v2 bundles: packed fingerprints per (category, action) and network ranges (design/INLINE-INTEL.md).
+// v2 bundles: packed fingerprints per (category, action) and network ranges.
 func v2Set(cat, action string, hosts ...string) intelSet {
 	var raw []byte
 	for _, h := range hosts {

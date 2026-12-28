@@ -64,7 +64,7 @@ fn bundle_02_destructive_prod_forces_step_up() {
         "destructive in prod must step-up"
     );
     assert_eq!(d.reason_code.as_str(), "DESTRUCTIVE_STEPUP");
-    // A tool the policy adds to the destructive set asks in prod too (design/POLICY-THRESHOLDS.md).
+    // A tool the policy adds to the destructive set asks in prod too.
     let table = trusted("users");
     let d = engine.authorize("drop_table", &[("table", &table)]);
     assert_eq!(

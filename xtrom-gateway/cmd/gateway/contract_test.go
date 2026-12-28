@@ -4,7 +4,7 @@ package main
 //
 // Every decision path (/v1/authorize, the MCP proxy, the AgentCore hook, the egress proxy, the fail-closed
 // recovery) is driven for real, and the bodies the real IngestSink posts are captured. They are kept in
-// product/contracts/ingest/gateway.json, and the control plane's test (tests/test_contract_ingest.py) feeds
+// contracts/ingest/gateway.json, and the control plane's test (tests/test_contract_ingest.py) feeds
 // that file through its real ingest route: every decision must be stored, and every hold must become an
 // approval. Each side is tested against the other's real output, so a field one side stops sending, or the
 // other starts requiring, fails CI on both sides instead of in production.

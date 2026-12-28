@@ -41,8 +41,8 @@ type Limiter struct {
 	tenant         map[string]*bucket
 	now            func() time.Time // injectable for tests
 	lastSweep      time.Time
-	// shared: the fleet's buckets in the session store, so the configured rate is the rate across all replicas
-	// (design/GATEWAY-FLEET.md §3). When the store fails, fallback (this task's share: rate / replicas) decides.
+	// shared: the fleet's buckets in the session store, so the configured rate is the rate across all replicas.
+	// When the store fails, fallback (this task's share: rate / replicas) decides.
 	shared   *sharedState
 	fallback *Limiter
 }

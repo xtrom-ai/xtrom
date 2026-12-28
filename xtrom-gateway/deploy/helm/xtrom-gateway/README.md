@@ -10,7 +10,7 @@ helm install xtrom ./xtrom-gateway -n xtrom --create-namespace -f my-values.yaml
 
 ## Just-in-time credentials (AWS)
 The gateway issues short-lived AWS credentials to signed-in agents (`POST /v1/credentials`) for the roles you
-configure here, one STS session per grant, revocable one session at a time (docs/design/JIT-BROKER.md). The pod's
+configure here, one STS session per grant, revocable one session at a time. The pod's
 identity comes from IRSA; it may assume exactly the configured roles and edit exactly their revoke policy.
 
 ```yaml
@@ -55,7 +55,7 @@ credentials only; GCP, Azure and Vault backends are not shipped.
 - **Shared session state** (`sessionStore.existingSecret`, required with more than one replica): the replicas
   share each session's taint, AgentCore calls awaiting their result, replay answers, rate limits and first-seen
   tool pins through a Redis 7-compatible store (TLS), so content read through one pod can't be sent through
-  another (docs/design/GATEWAY-FLEET.md). The gateway encrypts every value (AES-256-GCM) and names keys by
+  another. The gateway encrypts every value (AES-256-GCM) and names keys by
   HMAC; the store holds ciphertext only. While the store is unreachable, sessions fail closed and `/readyz`
   reports not ready.
 
