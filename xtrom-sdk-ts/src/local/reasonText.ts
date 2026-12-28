@@ -19,6 +19,7 @@ export const REASON_TEXT: Readonly<Record<string, string>> = Object.freeze({
   "tool.poisoned_description": "This tool's description tries to instruct the agent — blocked",
   "tool.provisional_pin": "This tool is new and not yet confirmed — needs approval",
   "tool.unverified": "This tool wasn't listed through Xtrom, so it can't be checked — blocked",
+  "tool.unreadable_definition": "The server listed a tool definition Xtrom couldn't read, so it can't be pinned — removed",
   "mcp.header_mismatch": "The request's MCP headers named a different call than its body — blocked",
   "ifc.context_tainted_stepup": "Sensitive action after untrusted input in this session",
   "egress.secret_non_allowlisted": "A secret was headed to a host not on the allowlist",
