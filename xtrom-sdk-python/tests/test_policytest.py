@@ -158,6 +158,14 @@ def test_cli_exit_codes(tmp_path):
         assert _cli(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--fail-on", "hold"])[0] == 1
         code, out = _cli(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--format", "json"])
         assert code == 0 and json.loads(out)["test"] == 1
+        # --report never changes the exit code: a console that's down or unconfigured can't fail CI
+        os.environ["XTROM_CONTROL_PLANE_URL"], os.environ["XTROM_TOKEN"] = "http://console.example.com", "t"
+        try:
+            code, out = _cli(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--report"])
+            assert code == 0 and "warning: --report: sends only over https" in out
+            assert _cli(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--report"])[0] == 1
+        finally:
+            del os.environ["XTROM_CONTROL_PLANE_URL"], os.environ["XTROM_TOKEN"]
         assert _cli(["test", "--tools", "demo=tools.json"])[0] == 2
         assert _cli(["test", "--policy", "weak.json"])[0] == 2
         assert _cli(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--fail-on", "block"])[0] == 2

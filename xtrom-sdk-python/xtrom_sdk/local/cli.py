@@ -334,52 +334,27 @@ def _scan_cmd(args: argparse.Namespace) -> int:
     else:
         sys.stdout.write(out)
     if args.report:
-        cfg = read_config()
-        url = os.environ.get("XTROM_CONTROL_PLANE_URL") or cfg.get("control_plane_url") or ""
-        token = os.environ.get("XTROM_TOKEN") or cfg.get("token") or ""
-        if not url or not token:
-            return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)")
-        if not S.fetch_allowed(url):
-            return fail("--report sends only over https://")
         repo = args.repo or os.environ.get("GITHUB_REPOSITORY") or cwd.name
         commit = args.commit or os.environ.get("GITHUB_SHA") or ""
-        import urllib.error
-        import urllib.request
-
-        body = json.dumps(S.report_payload(r, lock, repo, commit)).encode()
-        req = urllib.request.Request(  # noqa: S310 — scheme checked by fetch_allowed
-            url.rstrip("/") + "/v1/scan-reports",
-            data=body,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "X-Xtrom-API-Version": "1",
-            },
-        )
-        try:
-            with S._opener().open(req, timeout=15) as res:
-                res.read(1024)
-        except urllib.error.HTTPError as e:
-            return fail(f"--report: the console answered HTTP {e.code}")
-        except (urllib.error.URLError, OSError) as e:
-            return fail(f"--report: {getattr(e, 'reason', e)}")
-        print("Reported to the console: counts and tool hashes only.", file=sys.stderr)
+        _post_report(S, "scan", S.report_payload(r, lock, repo, commit), "counts and tool hashes")
     return code
 
 
-def _post_report(S: Any, payload: dict[str, Any], what: str, fail: Any) -> int | None:
-    """POST a scan or test report to the console; an exit code on failure, None on success."""
+def _post_report(S: Any, cmd: str, payload: dict[str, Any], what: str) -> None:
+    """--report never changes the exit code: CI must not fail because the console is unreachable or misconfigured."""
     import urllib.error
     import urllib.request
+
+    def warn(msg: str) -> None:
+        print(f"xtrom {cmd}: warning: --report: {msg}. The result above stands.", file=sys.stderr)
 
     cfg = read_config()
     url = os.environ.get("XTROM_CONTROL_PLANE_URL") or cfg.get("control_plane_url") or ""
     token = os.environ.get("XTROM_TOKEN") or cfg.get("token") or ""
     if not url or not token:
-        return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)")
+        return warn("needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)")
     if not S.fetch_allowed(url):
-        return fail("--report sends only over https://")
+        return warn("sends only over https://")
     req = urllib.request.Request(  # noqa: S310 — scheme checked by fetch_allowed
         url.rstrip("/") + "/v1/scan-reports",
         data=json.dumps(payload).encode(),
@@ -390,9 +365,9 @@ def _post_report(S: Any, payload: dict[str, Any], what: str, fail: Any) -> int |
         with S._opener().open(req, timeout=15) as res:
             res.read(1024)
     except urllib.error.HTTPError as e:
-        return fail(f"--report: the console answered HTTP {e.code}")
+        return warn(f"the console answered HTTP {e.code}")
     except (urllib.error.URLError, OSError) as e:
-        return fail(f"--report: {getattr(e, 'reason', e)}")
+        return warn(str(getattr(e, "reason", e)))
     print(f"Reported to the console: {what} only.", file=sys.stderr)
     return None
 
@@ -415,6 +390,8 @@ def _test_cmd(args: argparse.Namespace) -> int:
     raw: list[tuple[str, list[Any]]] = []
     try:
         key = Path(args.key).read_text(encoding="utf-8") if args.key else None
+        if Path(args.policy).stat().st_size > 4 * 1024 * 1024:
+            return fail("the policy file is larger than 4 MiB")
         loaded = T.read_policy(Path(args.policy).read_text(encoding="utf-8"), key_pem=key, no_verify=args.no_verify)
         S.scan(cwd, configs=args.config, tools=args.tools, fetch=args.fetch,
                on_tools=lambda label, lst: raw.append((label, lst)))  # fmt: skip
@@ -435,9 +412,7 @@ def _test_cmd(args: argparse.Namespace) -> int:
     if args.report:
         repo = args.repo or os.environ.get("GITHUB_REPOSITORY") or cwd.name
         commit = args.commit or os.environ.get("GITHUB_SHA") or ""
-        err = _post_report(S, T.report_payload(r, repo, commit), "counts and the policy version", fail)
-        if err is not None:
-            return err
+        _post_report(S, "test", T.report_payload(r, repo, commit), "counts and the policy version")
     return 1 if T.failed(r, args.fail_on) else 0
 
 

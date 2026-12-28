@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // xtrom — local coding-agent protection. `npx -y <console>/pkgs/npm/xtrom-sdk-<ver>.tgz install`
 // wires the hook into every supported coding agent found on the machine (see local/agents.ts).
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -283,6 +283,24 @@ export async function run(argv: string[]): Promise<number> {
   }
 }
 
+/** `--report`: never changes the exit code. CI must not fail because the console is unreachable or misconfigured. */
+async function postReport(cmd: string, payload: unknown, what: string): Promise<void> {
+  const warn = (msg: string): void => { process.stderr.write(`xtrom ${cmd}: warning: --report: ${msg}. The result above stands.\n`); };
+  const cfg = readConfig(paths());
+  const url = String(process.env.XTROM_CONTROL_PLANE_URL ?? cfg.control_plane_url ?? "");
+  const token = String(process.env.XTROM_TOKEN ?? cfg.token ?? "");
+  const S = await import("./local/scan.ts");
+  if (!url || !token) return warn("needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)");
+  if (!S.fetchAllowed(url)) return warn("sends only over https://");
+  try {
+    const res = await fetch(url.replace(/\/+$/, "") + "/v1/scan-reports", { method: "POST", redirect: "manual",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-xtrom-api-version": "1" },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return warn(`the console answered HTTP ${res.status}`);
+    process.stderr.write(`Reported to the console: ${what} only.\n`);
+  } catch (e) { warn((e as Error).message); }
+}
+
 /** `xtrom scan`: exit 0 clean, 1 findings at or above --fail-on (or the lock can't be written), 2 usage. */
 async function scanCommand(values: Record<string, unknown>): Promise<number> {
   const S = await import("./local/scan.ts");
@@ -329,20 +347,8 @@ async function scanCommand(values: Record<string, unknown>): Promise<number> {
   if (values.output) writeFileSync(String(values.output), out);
   else process.stdout.write(out);
   if (values.report) {
-    const cfg = readConfig(paths());
-    const url = String(process.env.XTROM_CONTROL_PLANE_URL ?? cfg.control_plane_url ?? "");
-    const token = String(process.env.XTROM_TOKEN ?? cfg.token ?? "");
-    if (!url || !token) return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)");
-    if (!S.fetchAllowed(url)) return fail("--report sends only over https://");
-    const repo = String(values.repo ?? process.env.GITHUB_REPOSITORY ?? basenameOf(cwd));
-    const commit = String(values.commit ?? process.env.GITHUB_SHA ?? "");
-    try {
-      const res = await fetch(url.replace(/\/+$/, "") + "/v1/scan-reports", { method: "POST", redirect: "manual",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-xtrom-api-version": "1" },
-        body: JSON.stringify(S.reportPayload(r, lock, repo, commit)), signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) return fail(`--report: the console answered HTTP ${res.status}`);
-      process.stderr.write("Reported to the console: counts and tool hashes only.\n");
-    } catch (e) { return fail(`--report: ${(e as Error).message}`); }
+    await postReport("scan", S.reportPayload(r, lock, String(values.repo ?? process.env.GITHUB_REPOSITORY ?? basenameOf(cwd)),
+      String(values.commit ?? process.env.GITHUB_SHA ?? "")), "counts and tool hashes");
   }
   return code;
 }
@@ -361,7 +367,9 @@ async function testCommand(values: Record<string, unknown>): Promise<number> {
   let loaded;
   try {
     const keyPem = values.key ? readFileSync(String(values.key), "utf8") : undefined;
-    loaded = T.readPolicy(readFileSync(String(values.policy), "utf8"), { keyPem, noVerify: !!values["no-verify"] });
+    const policyPath = String(values.policy);
+    if (statSync(policyPath).size > 4 * 1024 * 1024) return fail("the policy file is larger than 4 MiB");
+    loaded = T.readPolicy(readFileSync(policyPath, "utf8"), { keyPem, noVerify: !!values["no-verify"] });
   } catch (e) { return fail((e as Error).message); }
   const raw: Array<{ label: string; raw: unknown[] }> = [];
   try {
@@ -374,20 +382,8 @@ async function testCommand(values: Record<string, unknown>): Promise<number> {
   if (values.output) writeFileSync(String(values.output), out);
   else process.stdout.write(out);
   if (values.report) {
-    const cfg = readConfig(paths());
-    const url = String(process.env.XTROM_CONTROL_PLANE_URL ?? cfg.control_plane_url ?? "");
-    const token = String(process.env.XTROM_TOKEN ?? cfg.token ?? "");
-    if (!url || !token) return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)");
-    if (!S.fetchAllowed(url)) return fail("--report sends only over https://");
-    const repo = String(values.repo ?? process.env.GITHUB_REPOSITORY ?? basenameOf(cwd));
-    const commit = String(values.commit ?? process.env.GITHUB_SHA ?? "");
-    try {
-      const res = await fetch(url.replace(/\/+$/, "") + "/v1/scan-reports", { method: "POST", redirect: "manual",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-xtrom-api-version": "1" },
-        body: JSON.stringify(T.reportPayload(r, repo, commit)), signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) return fail(`--report: the console answered HTTP ${res.status}`);
-      process.stderr.write("Reported to the console: counts and the policy version only.\n");
-    } catch (e) { return fail(`--report: ${(e as Error).message}`); }
+    await postReport("test", T.reportPayload(r, String(values.repo ?? process.env.GITHUB_REPOSITORY ?? basenameOf(cwd)),
+      String(values.commit ?? process.env.GITHUB_SHA ?? "")), "counts and the policy version");
   }
   return T.failed(r, failOn) ? 1 : 0;
 }

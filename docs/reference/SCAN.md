@@ -13,7 +13,8 @@ xtrom scan --format sarif --output scan.sarif
 ```
 
 Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), or flagged tools left out of a lock
-file being written, `2` a usage or input error.
+file being written, `2` a usage or input error. `--report` never changes the exit code: if the console can't be reached or reporting isn't configured, the command
+prints a warning and the result stands, so a console outage can't fail your build.
 
 ## What it checks
 

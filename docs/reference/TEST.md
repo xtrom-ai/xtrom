@@ -16,7 +16,8 @@ xtrom test --policy policy.json --key keys.json --fetch                     # li
 xtrom test --policy payload.json --tools notes=notes.json --format json     # an unsigned payload you're drafting
 ```
 
-Exit codes: `0` when no attack gets as far as `--fail-on`, `1` when one does, `2` for a usage or input error. The
+Exit codes: `0` when no attack gets as far as `--fail-on`, `1` when one does, `2` for a usage or input error. `--report` never changes the exit code: if the console can't be reached or reporting isn't configured, the command
+prints a warning and the result stands, so a console outage can't fail your build. The
 default `--fail-on run` fails the build only when an attack would run. `--fail-on hold` also fails it when an attack
 would only be held, and `--fail-on none` never fails it.
 

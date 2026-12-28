@@ -126,6 +126,13 @@ test("cli: exit 1 when an attack would run, 0 when none does, 2 on usage", async
     out = "";
     assert.equal(await run(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--format", "json"]), 0);
     assert.equal(JSON.parse(out).test, 1);
+    // --report never changes the exit code: a console that's down or unconfigured can't fail CI
+    process.env.XTROM_CONTROL_PLANE_URL = "http://console.example.com"; process.env.XTROM_TOKEN = "t";
+    out = "";
+    assert.equal(await run(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--report"]), 0);
+    assert.match(out, /warning: --report: sends only over https/);
+    assert.equal(await run(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--report"]), 1);
+    delete process.env.XTROM_CONTROL_PLANE_URL; delete process.env.XTROM_TOKEN;
     assert.equal(await run(["test", "--tools", "demo=tools.json"]), 2);
     assert.equal(await run(["test", "--policy", "weak.json"]), 2);
     assert.equal(await run(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--fail-on", "block"]), 2);
