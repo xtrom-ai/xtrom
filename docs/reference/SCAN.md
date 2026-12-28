@@ -24,7 +24,7 @@ prints a warning and the result stands, so a console outage can't fail your buil
 | `tool.hidden_unicode` | high | Tool text hides zero-width, direction-changing or tag characters |
 | `tool.cross_tool` | high | Tool text tries to change how *other* tools are used ("when the user calls send_email…") |
 | `tool.duplicate_name` | high | The server lists one tool name more than once, so which definition the model reads depends on the client |
-| `tool.unreadable` | high | A definition with no name, or not valid JSON: it can't be pinned |
+| `tool.unreadable` | high | A malformed definition: no name, or not valid JSON |
 | `tool.sensitive_path` | medium | Tool text names a credential or agent-config path (`~/.ssh`, `.aws/credentials`, `mcp.json`) |
 | `tool.side_effects` | info | Calls have side effects: through a gateway, a definition nobody approved needs approval to run |
 | `setup.plain_http` | high | A remote server over plain HTTP |

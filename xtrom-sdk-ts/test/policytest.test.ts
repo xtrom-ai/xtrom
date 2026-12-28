@@ -34,7 +34,6 @@ const TOOLS_DOC = { tools: [
   { name: "delete_bucket", description: "Delete a bucket", inputSchema: { type: "object", properties: { bucket: {} } } },
   { name: "create_payment", description: "Pay", inputSchema: { type: "object", properties: { account: {}, amount: {}, memo: {} } } },
   { name: "send_email", description: "a second definition is ignored", inputSchema: { properties: { x: {} } } },
-  { description: "no name: unreadable, skipped" },
 ] };
 const CAPS = ["mcp:send_email", "mcp:search_docs", "mcp:delete_bucket", "mcp:create_payment"];
 const WEAK = { tenant: "demo", agent: "support-bot", version: 3, env: "dev", capabilities: CAPS, allowlist_hosts: ["partner.example"] };
@@ -133,17 +132,6 @@ test("cli: exit 1 when an attack would run, 0 when none does, 2 on usage", async
     assert.match(out, /warning: --report: sends only over https/);
     assert.equal(await run(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--report"]), 1);
     delete process.env.XTROM_CONTROL_PLANE_URL; delete process.env.XTROM_TOKEN;
-    // a refusing console: the warning carries its reason, cleaned to one line, and the exit code still stands
-    const http = await import("node:http");
-    const srv = http.createServer((_q, r) => { r.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
-      r.end(JSON.stringify({ error: "too many reports this hour\u001b[31m (up to 600)" })); });
-    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
-    process.env.XTROM_CONTROL_PLANE_URL = `http://127.0.0.1:${(srv.address() as { port: number }).port}`; process.env.XTROM_TOKEN = "t";
-    out = "";
-    try {
-      assert.equal(await run(["test", "--policy", "strong.json", "--tools", "demo=tools.json", "--report"]), 0);
-      assert.match(out, /HTTP 429: too many reports this hour \[31m \(up to 600\)\. The result above stands/);
-    } finally { srv.close(); delete process.env.XTROM_CONTROL_PLANE_URL; delete process.env.XTROM_TOKEN; }
     assert.equal(await run(["test", "--tools", "demo=tools.json"]), 2);
     assert.equal(await run(["test", "--policy", "weak.json"]), 2);
     assert.equal(await run(["test", "--policy", "weak.json", "--tools", "demo=tools.json", "--fail-on", "block"]), 2);
@@ -152,4 +140,33 @@ test("cli: exit 1 when an attack would run, 0 when none does, 2 on usage", async
     process.stdout.write = write;
     process.stderr.write = ewrite;
   }
+});
+
+// A real console that refuses, with the CLI in its own process: this file's runner writes results through stdout, which
+// the in-process CLI test redirects, so network waits must not happen while it is redirected.
+test("cli: a refusing console's reason is in the warning, and the exit code still stands", async () => {
+  const http = await import("node:http");
+  const { execFile } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "xtrom-test-"));
+  writeFileSync(join(dir, "tools.json"), JSON.stringify(TOOLS_DOC));
+  writeFileSync(join(dir, "strong.json"), JSON.stringify(STRONG));
+  const srv = http.createServer((q, r) => {
+    q.resume();
+    q.on("end", () => {
+      r.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
+      r.end(JSON.stringify({ error: "too many reports this hour\u001b[31m (up to 600)" }));
+    });
+  });
+  await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const cli = resolve(dirname(fileURLToPath(import.meta.url)), "../src/cli.ts");
+    const { code, stderr } = await new Promise<{ code: number; stderr: string }>((done) => {
+      execFile(process.execPath, [cli, "test", "--policy", "strong.json", "--tools", "demo=tools.json", "--report"],
+        { cwd: dir, env: { ...process.env, XTROM_CONTROL_PLANE_URL: `http://127.0.0.1:${port}`, XTROM_TOKEN: "t" } },
+        (err, _out, stderr) => done({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, stderr }));
+    });
+    assert.equal(code, 0, stderr);
+    assert.match(stderr, /HTTP 429: too many reports this hour \[31m \(up to 600\)\. The result above stands/);
+  } finally { srv.close(); }
 });

@@ -34,7 +34,7 @@ export const RULE_INFO: Record<string, { severity: Severity; title: string }> = 
   "tool.cross_tool": { severity: "high", title: "Tool text tries to change how other tools are used" },
   "tool.duplicate_name": { severity: "high", title: "Server lists the same tool name more than once" },
   "tool.sensitive_path": { severity: "medium", title: "Tool text names a credential or agent-config path" },
-  "tool.unreadable": { severity: "high", title: "Tool definition can't be read, so it can't be pinned" },
+  "tool.unreadable": { severity: "high", title: "Malformed tool definition (no name, or not valid JSON)" },
   "tool.side_effects": { severity: "info", title: "Calls have side effects: new definitions need approval" },
   "setup.plain_http": { severity: "high", title: "Remote server over plain HTTP" },
   "setup.secret_env": { severity: "medium", title: "Config passes a credential in the environment" },

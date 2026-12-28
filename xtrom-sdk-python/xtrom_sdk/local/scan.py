@@ -41,7 +41,7 @@ RULE_INFO: dict[str, tuple[str, str]] = {
     "tool.cross_tool": ("high", "Tool text tries to change how other tools are used"),
     "tool.duplicate_name": ("high", "Server lists the same tool name more than once"),
     "tool.sensitive_path": ("medium", "Tool text names a credential or agent-config path"),
-    "tool.unreadable": ("high", "Tool definition can't be read, so it can't be pinned"),
+    "tool.unreadable": ("high", "Malformed tool definition (no name, or not valid JSON)"),
     "tool.side_effects": ("info", "Calls have side effects: new definitions need approval"),
     "setup.plain_http": ("high", "Remote server over plain HTTP"),
     "setup.secret_env": ("medium", "Config passes a credential in the environment"),

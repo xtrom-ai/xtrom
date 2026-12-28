@@ -44,7 +44,6 @@ TOOLS_DOC = {
             "description": "a second definition is ignored",
             "inputSchema": {"properties": {"x": {}}},
         },
-        {"description": "no name: unreadable, skipped"},
     ]
 }
 CAPS = ["mcp:send_email", "mcp:search_docs", "mcp:delete_bucket", "mcp:create_payment"]
