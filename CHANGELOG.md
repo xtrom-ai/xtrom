@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-28
+
 ### Changed
 
 - **Shorter documentation.** The READMEs and [`GUARANTEES.md`](docs/reference/GUARANTEES.md) focus on how to use Xtrom and
