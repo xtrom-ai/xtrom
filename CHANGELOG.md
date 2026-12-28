@@ -40,7 +40,10 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A tool nobody reviewed stays provisional after the control plane syncs** (gateway). A pin the control plane served
   back was always treated as approved, so a first-seen tool's side-effecting calls stopped needing approval at the
   first sync. Pins now carry `state` (`approved` or `provisional`), and only an operator's approval lifts the gate.
-  A pin without `state`, from an older control plane, is still treated as approved.
+  A pin without `state`, from an older control plane, is still treated as approved. Upgrading doesn't start holding
+  the tools a server already had: the gateway says on its pin pull that it enforces `state`, and the hosted control
+  plane then keeps that server's tools as approved once (unchanged, unflagged, first seen before its release), shown as
+  "kept as approved at the upgrade" and audited.
 
 ## [0.37.0] - 2026-12-27
 
