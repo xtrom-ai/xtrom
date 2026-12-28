@@ -584,7 +584,7 @@ func TestHeartbeatSnapshotAndPayload(t *testing.T) {
 func TestDataPlaneLoopBeatsAndPullsPins(t *testing.T) {
 	var mu sync.Mutex
 	var events []map[string]any
-	var pinAuth, pinServer string
+	var pinAuth, pinServer, pinState string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/ingest":
@@ -598,6 +598,7 @@ func TestDataPlaneLoopBeatsAndPullsPins(t *testing.T) {
 		case "/v1/mcp-tool-pins":
 			mu.Lock()
 			pinAuth, pinServer = r.Header.Get("Authorization"), r.URL.Query().Get("server")
+			pinState = r.Header.Get("X-Xtrom-Pin-State")
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"tenant":"t","pins":[{"server":"mcp.local:9","name":"add","pinned_hash":"` + strings.Repeat("a", 64) + `","accepted_flags_hash":null}]}`))
 		}
@@ -625,6 +626,9 @@ func TestDataPlaneLoopBeatsAndPullsPins(t *testing.T) {
 	defer mu.Unlock()
 	if pinAuth != "Bearer xtrom_dp_tok" || pinServer != "mcp.local:9" {
 		t.Fatalf("pins pull must use the enrollment token and server filter: %q %q", pinAuth, pinServer)
+	}
+	if pinState != "1" {
+		t.Fatalf("pins pull must say this gateway enforces pin state (the control plane's upgrade baseline keys on it): %q", pinState)
 	}
 	if ti.remote["add"].PinnedHash != strings.Repeat("a", 64) {
 		t.Fatal("remote pins not applied")
