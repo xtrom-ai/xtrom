@@ -91,6 +91,29 @@ def _toml_version(path: Path) -> str:
     return m.group(1) if m else ""
 
 
+# A package README is the page PyPI and npm show, where a relative link has nothing to resolve against.
+PACKAGE_READMES = (
+    "xtrom-engine/README.md",
+    "xtrom-sdk-python/README.md",
+    "xtrom-sdk-ts/README.md",
+    "xtrom-alias/pypi/README.md",
+)
+_RELATIVE_LINK = re.compile(r"\]\((?!https?://|#|mailto:)([^)\s]+)")
+
+
+def check_readmes() -> None:
+    """Every link in a package README must work on PyPI and npm: absolute, an in-page anchor, or mailto."""
+    bad = [
+        f"{readme}: relative link ({target}): use https://github.com/xtrom-ai/xtrom/blob/main/…"
+        for readme in PACKAGE_READMES
+        if (ROOT / readme).exists()
+        for target in _RELATIVE_LINK.findall((ROOT / readme).read_text(encoding="utf-8"))
+    ]
+    if bad:
+        fail("links that break on PyPI/npm:\n  " + "\n  ".join(bad))
+    print(f"  package READMEs: {len(PACKAGE_READMES)} checked, every link absolute")
+
+
 def check_aliases() -> None:
     """The bare PyPI `xtrom` package must install exactly the SDK version it ships beside."""
     sdk_py = _toml_version(ROOT / "xtrom-sdk-python/pyproject.toml")
@@ -207,6 +230,7 @@ def main() -> int:
     out = Path(a.out).resolve() if a.out else Path(tempfile.mkdtemp(prefix="xtrom-pkgcheck-"))
     out.mkdir(parents=True, exist_ok=True)
     try:
+        check_readmes()
         check_aliases()
         python_packages(out)
         if not a.skip_npm:

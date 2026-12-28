@@ -6,6 +6,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The SDK pages on PyPI and npm link to the `xtrom scan` and `xtrom test` guides again** (`xtrom-sdk` and `xtrom`
+  0.11.1, `@xtrom-ai/sdk` 0.13.2). The READMEs linked to them by relative paths, which lead nowhere on PyPI and npm.
+  The package check now refuses a relative link in any package README, before anything is built or uploaded.
+
 ## [0.38.0] - 2026-12-28
 
 ### Added
