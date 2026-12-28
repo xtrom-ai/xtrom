@@ -132,3 +132,17 @@ It never sends tool text, argument names or values. The console compares the pay
 signed bundle, so the view shows which agents were tested against the policy in force, which were tested against an
 older one, and which were never tested. A version number isn't enough for this, because a policy can change without
 its version going up.
+
+### What a report proves
+
+A report is what your CI says it found; the console doesn't rerun the test. Anyone holding one of your install tokens
+can send a report, including one claiming nothing would run. So:
+
+- each result on Coverage names the install token that sent it, and says if that token has since been revoked or
+  deleted;
+- give the CI job its own install token, labelled for the pipeline, and don't reuse it for agents;
+- if you need proof rather than a claim, run `xtrom test` yourself against the policy the console serves
+  (`--fetch`); the result is the same as the gateway's decision for each attack call.
+
+The policy fingerprint does tie a report to the policy in force: a report made against an older or different policy
+counts as untested, whatever its counts say.
