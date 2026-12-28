@@ -33,10 +33,13 @@ MAX_PAGES = 20
 FETCH_TIMEOUT_S = 15.0
 _LOOPBACK = re.compile(r"^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$", re.I)
 _URL_RX = re.compile(r"^([a-z][a-z0-9+.-]*)://(?:[^/?#@]*@)?([^/?#]+)", re.I)
+
+
 # Control characters shown as ⟨U+XXXX⟩: C0 except tab and newline, DEL, and C1.
 def _is_control(c: str) -> bool:
     o = ord(c)
     return o <= 0x08 or 0x0B <= o <= 0x1F or 0x7F <= o <= 0x9F
+
 
 RULE_INFO: dict[str, tuple[str, str]] = {
     "tool.hidden_instructions": ("high", "Tool text carries instructions aimed at the model"),
