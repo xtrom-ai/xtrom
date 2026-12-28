@@ -1,0 +1,44 @@
+{
+  "about": "Reviewed MCP tool definitions, written by `xtrom scan --lock`. Import it in the Xtrom console (Coverage, Before deployment) to propose pins: once approved, a gateway trusts exactly these definitions from the first call and quarantines any other.",
+  "lockfile": 1,
+  "servers": {
+    "api.githubcopilot.com": {
+      "tools": {
+        "add": {
+          "flags": [
+            "hidden_instructions",
+            "sensitive_path"
+          ],
+          "hash": "7696d24883733e4678c46a080477e36390deaff3e41aa83032eda2867cf58e9c",
+          "side_effects": true
+        },
+        "create_issue": {
+          "flags": [],
+          "hash": "bacab2db476a662359cdde0e5f5f11922120372b9bd01c08f2a4438fe60e8262",
+          "side_effects": true
+        },
+        "get_issue": {
+          "flags": [],
+          "hash": "bcd51c767d39a0aeaae90a322c6724e386ae8fc91a404640d6f47fb5255d1031",
+          "side_effects": false
+        }
+      }
+    },
+    "notes": {
+      "tools": {
+        "list_notes": {
+          "flags": [],
+          "hash": "3109679aeec0406d9a2f48ed6b1a6d991f2f9fcb3128e36802110a4e17151875",
+          "side_effects": false
+        },
+        "search_notes": {
+          "flags": [
+            "cross_tool"
+          ],
+          "hash": "ff43fd4ae741c8021e20ce80b2163dfcfda2fee651b37fc03aaa944f51b18241",
+          "side_effects": false
+        }
+      }
+    }
+  }
+}

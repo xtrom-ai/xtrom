@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" },
+    "notes": { "command": "npx", "args": ["-y", "notes-mcp"], "env": { "NOTES_TOKEN": "placeholder" } },
+    "legacy": { "url": "http://mcp.internal.example:8080/mcp", "headers": { "X-Team": "red" } }
+  }
+}

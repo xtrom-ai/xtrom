@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import agents, view
 from . import discover as discover_mod
@@ -126,6 +127,43 @@ def main(argv: list[str] | None = None) -> int:
     p_connect.add_argument("--off", action="store_true", help="stop reporting; decisions stay on this machine")
     p_discover = sub.add_parser("discover")
     p_discover.add_argument("--json", action="store_true")
+    p_scan = sub.add_parser(
+        "scan",
+        help="review MCP servers before agents use them: poisoned tool text, risky setup, drift from "
+        "xtrom-tools.lock (checked when present). Never launches a server.",
+    )
+    p_scan.add_argument("--config", action="append", help="an MCP config file (default: the project's own)")
+    p_scan.add_argument("--tools", action="append", help="LABEL=FILE: a saved tools/list response for server LABEL")
+    p_scan.add_argument("--fetch", action="store_true", help="list remote servers' tools (https only)")
+    p_scan.add_argument(
+        "--header-env", action="append", help="NAME=ENV_VAR: send header NAME with the value of ENV_VAR when fetching"
+    )
+    p_scan.add_argument("--format", default="text", choices=["text", "json", "sarif"])
+    p_scan.add_argument("--output", help="write the report here instead of stdout")
+    p_scan.add_argument("--fail-on", default="high", choices=["high", "medium", "low", "none"])
+    p_scan.add_argument("--lock", action="store_true", help="write xtrom-tools.lock from the tools read")
+    p_scan.add_argument("--allow-flagged", action="store_true", help="with --lock: include reviewed flagged tools")
+    p_scan.add_argument("--lock-file", default="xtrom-tools.lock")
+    p_scan.add_argument("--report", action="store_true", help="send counts and tool hashes to your console")
+    p_scan.add_argument("--repo", help="repository label for --report (default: GITHUB_REPOSITORY)")
+    p_scan.add_argument("--commit", help="commit for --report (default: GITHUB_SHA)")
+    p_test = sub.add_parser(
+        "test",
+        help="attack your policy before agents run: injected destinations, secrets, steering, deletes, money. "
+        "Decides each call as the gateway would and proposes the smallest fix.",
+    )
+    p_test.add_argument("--policy", help="the agent's policy (GET /v1/policies/{agent}, signed) or a bundle payload")
+    p_test.add_argument("--key", help="GET /v1/signing-keys's answer (or a PEM) to verify a signed bundle")
+    p_test.add_argument("--no-verify", action="store_true", help="read a signed bundle without verifying it")
+    p_test.add_argument("--config", action="append", help="an MCP config file (default: the project's own)")
+    p_test.add_argument("--tools", action="append", help="LABEL=FILE: a saved tools/list response for server LABEL")
+    p_test.add_argument("--fetch", action="store_true", help="list remote servers' tools (https only)")
+    p_test.add_argument("--format", default="text", choices=["text", "json"])
+    p_test.add_argument("--output", help="write the report here instead of stdout")
+    p_test.add_argument("--fail-on", default="run", choices=["run", "hold", "none"])
+    p_test.add_argument("--report", action="store_true", help="send counts and the policy version to your console")
+    p_test.add_argument("--repo", help="repository label for --report (default: GITHUB_REPOSITORY)")
+    p_test.add_argument("--commit", help="commit for --report (default: GITHUB_SHA)")
     sub.add_parser("hook", help="hook entrypoint (invoked by the coding agent)")
     args = parser.parse_args(argv)
     scope = "project" if getattr(args, "project", False) else "user"
@@ -221,6 +259,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Reporting to {args.url}: decision metadata only (tool, verdict, reason), never arguments or output.")
         print("Same hooks, same local decisions. `xtrom connect --off` stops reporting.")
         return 0
+    if args.cmd == "scan":
+        return _scan_cmd(args)
+    if args.cmd == "test":
+        return _test_cmd(args)
     if args.cmd == "discover":
         rows = discover_mod.discover_dicts()
         if args.json:
@@ -231,6 +273,153 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{row['name']}\t{row['transport']}\t{row['command_or_url']}\t{row['source_file']}{hints}")
         return 0
     return 2
+
+
+def _scan_cmd(args: argparse.Namespace) -> int:
+    """`xtrom scan`: exit 0 clean, 1 findings at or above --fail-on (or flagged tools left out of the lock), 2 usage."""
+    from . import scan as S
+
+    def fail(msg: str) -> int:
+        print(f"xtrom scan: {msg}", file=sys.stderr)
+        return 2
+
+    headers: dict[str, str] = {}
+    for h in args.header_env or []:
+        m = re.fullmatch(r"([A-Za-z0-9-]{1,64})=([A-Za-z_][A-Za-z0-9_]*)", h)
+        if not m:
+            return fail(
+                "--header-env takes NAME=ENV_VAR (the value is read from the environment, never the command line)"
+            )
+        v = os.environ.get(m.group(2))
+        if not v:
+            return fail(f"--header-env: {m.group(2)} is not set")
+        if "\r" in v or "\n" in v:
+            return fail(f"--header-env: {m.group(2)} contains a line break")
+        headers[m.group(1)] = v
+    cwd = Path.cwd()
+    lock_path = cwd / args.lock_file
+    lock = None
+    try:
+        if not args.lock and lock_path.exists():
+            lock = S.parse_lock(lock_path.read_text(encoding="utf-8"))
+        r = S.scan(cwd, configs=args.config, tools=args.tools, fetch=args.fetch, headers=headers, lock=lock)
+    except (S.ScanError, OSError) as e:
+        return fail(str(e))
+    code = 1 if S.failed(r, args.fail_on) else 0
+    if args.lock:
+        built, refused = S.build_lock(r["servers"], args.allow_flagged)
+        if not built["servers"]:
+            return fail("no tool lists to lock: pass --fetch or --tools LABEL=FILE")
+        lock_path.write_text(S.lock_text(built), encoding="utf-8")
+        lock = built
+        n = sum(len(s["tools"]) for s in built["servers"].values())
+        print(f"Wrote {lock_path}: {n} tools.", file=sys.stderr)
+        if refused:
+            names = ", ".join(S.safe_text(x) for x in refused[:10])
+            print(
+                f"Left out {len(refused)} flagged tool(s): {names}. "
+                "Review them, then pass --allow-flagged to lock them "
+                "anyway (duplicate names are never locked).",
+                file=sys.stderr,
+            )
+            code = 1
+    if args.format == "json":
+        out = json.dumps(r, indent=2, ensure_ascii=False) + "\n"
+    elif args.format == "sarif":
+        out = json.dumps(S.sarif(r), indent=2, ensure_ascii=False) + "\n"
+    else:
+        out = "\n".join(S.text_report(r, args.fail_on)) + "\n"
+    if args.output:
+        Path(args.output).write_text(out, encoding="utf-8")
+    else:
+        sys.stdout.write(out)
+    if args.report:
+        repo = args.repo or os.environ.get("GITHUB_REPOSITORY") or cwd.name
+        commit = args.commit or os.environ.get("GITHUB_SHA") or ""
+        _post_report(S, "scan", S.report_payload(r, lock, repo, commit), "counts and tool hashes")
+    return code
+
+
+def _post_report(S: Any, cmd: str, payload: dict[str, Any], what: str) -> None:
+    """--report never changes the exit code: CI must not fail because the console is unreachable or misconfigured."""
+    import urllib.error
+    import urllib.request
+
+    def warn(msg: str) -> None:
+        print(f"xtrom {cmd}: warning: --report: {msg}. The result above stands.", file=sys.stderr)
+
+    cfg = read_config()
+    url = os.environ.get("XTROM_CONTROL_PLANE_URL") or cfg.get("control_plane_url") or ""
+    token = os.environ.get("XTROM_TOKEN") or cfg.get("token") or ""
+    if not url or not token:
+        return warn("needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)")
+    if not S.fetch_allowed(url):
+        return warn("sends only over https://")
+    req = urllib.request.Request(  # noqa: S310 — scheme checked by fetch_allowed
+        url.rstrip("/") + "/v1/scan-reports",
+        data=json.dumps(payload).encode(),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Xtrom-API-Version": "1"},
+    )
+    try:
+        with S._opener().open(req, timeout=15) as res:
+            res.read(1024)
+    except urllib.error.HTTPError as e:
+        why = ""
+        try:  # the console's reason (a rate limit, a full workspace), as plain text on one line
+            err = json.loads(e.read(4096) or b"{}").get("error")
+            why = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", err).strip()[:200] if isinstance(err, str) else ""
+        except Exception:  # noqa: BLE001, S110 — no reason to show
+            pass
+        return warn(f"the console answered HTTP {e.code}" + (f": {why}" if why else ""))
+    except (urllib.error.URLError, OSError) as e:
+        return warn(str(getattr(e, "reason", e)))
+    print(f"Reported to the console: {what} only.", file=sys.stderr)
+    return None
+
+
+def _test_cmd(args: argparse.Namespace) -> int:
+    """`xtrom test`: exit 0 when no attack gets as far as --fail-on (default: run), 1 when one does, 2 usage."""
+    from .. import __version__
+    from . import policytest as T
+    from . import scan as S
+
+    def fail(msg: str) -> int:
+        print(f"xtrom test: {msg}", file=sys.stderr)
+        return 2
+
+    if not args.policy:
+        return fail(
+            "--policy FILE is required: the agent's policy (GET /v1/policies/{agent}, signed) or a bundle payload"
+        )
+    cwd = Path.cwd()
+    raw: list[tuple[str, list[Any]]] = []
+    try:
+        key = Path(args.key).read_text(encoding="utf-8") if args.key else None
+        if Path(args.policy).stat().st_size > 4 * 1024 * 1024:
+            return fail("the policy file is larger than 4 MiB")
+        loaded = T.read_policy(Path(args.policy).read_text(encoding="utf-8"), key_pem=key, no_verify=args.no_verify)
+        S.scan(cwd, configs=args.config, tools=args.tools, fetch=args.fetch,
+               on_tools=lambda label, lst: raw.append((label, lst)))  # fmt: skip
+    except (T.PolicyTestError, S.ScanError, OSError) as e:
+        return fail(str(e))
+    if not raw:
+        return fail("no tool lists: pass --tools LABEL=FILE (a tools/list response) or --fetch")
+    r = T.run_tests(T.manifest_of(raw), loaded, __version__)
+    out = (
+        json.dumps(r, indent=2, ensure_ascii=False) + "\n"
+        if args.format == "json"
+        else "\n".join(T.text_report(r)) + "\n"
+    )
+    if args.output:
+        Path(args.output).write_text(out, encoding="utf-8")
+    else:
+        sys.stdout.write(out)
+    if args.report:
+        repo = args.repo or os.environ.get("GITHUB_REPOSITORY") or cwd.name
+        commit = args.commit or os.environ.get("GITHUB_SHA") or ""
+        _post_report(S, "test", T.report_payload(r, repo, commit), "counts and the policy version")
+    return 1 if T.failed(r, args.fail_on) else 0
 
 
 if __name__ == "__main__":

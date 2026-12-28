@@ -6,6 +6,29 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`xtrom scan` reviews MCP servers before agents use them** (`xtrom-sdk` and `xtrom` 0.11.0, `@xtrom-ai/sdk` 0.13.0;
+  `docs/reference/SCAN.md`).
+  - **Checks:** each tool definition is judged exactly as the gateway will judge it, plus risky setup (plain HTTP,
+    credentials in the config, unpinned packages). Rules, hash and side-effect verdict are shared with the gateway
+    through `xtrom-engine/tool_integrity_golden.json`, so CI and the gateway agree.
+  - **Lock file:** `xtrom-tools.lock` records the definitions you reviewed, and later scans flag any change.
+  - **Output:** text, JSON or SARIF for GitHub code scanning. `--report` sends counts and hashes, never tool text,
+    to the console.
+  - **Safety:** it never launches a local server, and `--fetch` lists remote servers over HTTPS only.
+- **`xtrom test` attacks your policy before agents run** (same versions; `docs/reference/TEST.md`).
+  - **What it does:** builds attack calls from an agent's MCP tools (injected destinations, secrets, steering after
+    injected content, destructive calls, money over the hold) and decides each one as the gateway's MCP proxy would,
+    under the agent's signed policy. Each call would run, be held for a person, or be blocked. No model, network or
+    agent is needed.
+  - **Fixes:** for each call that would run, it suggests the smallest policy change, and checks it by deciding the
+    same call again.
+  - **Same answer as the gateway:** `xtrom-engine/policy_test_golden.json` records the gateway's verdict on every
+    generated call and edge case. Both SDKs reproduce all of them.
+  - **Trust:** a signed bundle is verified against `GET /v1/signing-keys` by `kid`, or the test refuses it.
+    `--report` sends counts and the policy version, never tool text or values.
+
 ## [0.37.0] - 2026-12-27
 
 ### Added

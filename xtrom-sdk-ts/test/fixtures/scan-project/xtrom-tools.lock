@@ -1,0 +1,25 @@
+{
+  "lockfile": 1,
+  "about": "fixture",
+  "servers": {
+    "api.githubcopilot.com": {
+      "tools": {
+        "create_issue": {
+          "hash": "bacab2db476a662359cdde0e5f5f11922120372b9bd01c08f2a4438fe60e8262",
+          "flags": [],
+          "side_effects": true
+        },
+        "get_issue": {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "flags": [],
+          "side_effects": false
+        },
+        "delete_repo": {
+          "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "flags": [],
+          "side_effects": true
+        }
+      }
+    }
+  }
+}
