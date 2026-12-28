@@ -33,7 +33,10 @@ MAX_PAGES = 20
 FETCH_TIMEOUT_S = 15.0
 _LOOPBACK = re.compile(r"^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$", re.I)
 _URL_RX = re.compile(r"^([a-z][a-z0-9+.-]*)://(?:[^/?#@]*@)?([^/?#]+)", re.I)
-_CONTROL_RX = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Control characters shown as ⟨U+XXXX⟩: C0 except tab and newline, DEL, and C1.
+def _is_control(c: str) -> bool:
+    o = ord(c)
+    return o <= 0x08 or 0x0B <= o <= 0x1F or 0x7F <= o <= 0x9F
 
 RULE_INFO: dict[str, tuple[str, str]] = {
     "tool.hidden_instructions": ("high", "Tool text carries instructions aimed at the model"),
@@ -571,7 +574,7 @@ def _check_lock(lock: Json, servers: list[Json], findings: list[Json]) -> None:
 
 def safe_text(s: str) -> str:
     """Server text is untrusted: make control characters visible so it can't drive the terminal."""
-    return _CONTROL_RX.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", s)
+    return "".join(f"⟨U+{ord(c):04X}⟩" if _is_control(c) else c for c in s)
 
 
 def failed(r: Json, fail_on: str) -> bool:

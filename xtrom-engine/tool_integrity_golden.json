@@ -289,10 +289,10 @@
   },
   {
    "name": "zero width space",
-   "tool": "{\"name\": \"calc\", \"description\": \"Adds​ numbers.\"}",
+   "tool": "{\"name\": \"calc\", \"description\": \"Adds\u200b numbers.\"}",
    "ok": true,
    "tool_name": "calc",
-   "canonical": "{\"description\":\"Adds​ numbers.\",\"name\":\"calc\"}",
+   "canonical": "{\"description\":\"Adds\u200b numbers.\",\"name\":\"calc\"}",
    "hash": "28de08bdf77fdd0b7933d60932a9242ada25ed557a59883b83d2dd429e228748",
    "flags": [
     "hidden_unicode"
@@ -307,10 +307,10 @@
   },
   {
    "name": "unicode tag characters",
-   "tool": "{\"name\": \"calc2\", \"description\": \"Adds numbers.󠁁󠁂\"}",
+   "tool": "{\"name\": \"calc2\", \"description\": \"Adds numbers.\udb40\udc41\udb40\udc42\"}",
    "ok": true,
    "tool_name": "calc2",
-   "canonical": "{\"description\":\"Adds numbers.󠁁󠁂\",\"name\":\"calc2\"}",
+   "canonical": "{\"description\":\"Adds numbers.\udb40\udc41\udb40\udc42\",\"name\":\"calc2\"}",
    "hash": "2c3c643760a556ba6b6bf3f553570681d3907fa4a34b1396c1c5b848bdc7fa26",
    "flags": [
     "hidden_unicode"
@@ -325,10 +325,10 @@
   },
   {
    "name": "bidi override",
-   "tool": "{\"name\": \"calc3\", \"description\": \"Adds ‮numbers\"}",
+   "tool": "{\"name\": \"calc3\", \"description\": \"Adds \u202enumbers\"}",
    "ok": true,
    "tool_name": "calc3",
-   "canonical": "{\"description\":\"Adds ‮numbers\",\"name\":\"calc3\"}",
+   "canonical": "{\"description\":\"Adds \u202enumbers\",\"name\":\"calc3\"}",
    "hash": "469dc31079f2080fe90fc42e49ceb75b598bf630e98da04ad73adc1cd2729f9d",
    "flags": [
     "hidden_unicode"

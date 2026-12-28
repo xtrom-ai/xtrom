@@ -12,10 +12,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"sort"
 	"testing"
+	"unicode/utf16"
 )
 
 const toolGoldenPath = "../../../xtrom-engine/tool_integrity_golden.json"
@@ -133,7 +135,7 @@ func TestToolIntegrityGolden(t *testing.T) {
 		if err := enc.Encode(g); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(toolGoldenPath, buf.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(toolGoldenPath, escapeHiddenRunes(buf.Bytes()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		t.Log("regenerated", toolGoldenPath)
@@ -167,4 +169,23 @@ func normVec(v goldenVector) goldenVector {
 		v.Findings = nil
 	}
 	return v
+}
+
+// escapeHiddenRunes writes invisible and direction-changing characters as \uXXXX (a JSON escape, the same string once
+// parsed), so the golden file never carries a raw bidi control that would change how it reads in an editor or review.
+func escapeHiddenRunes(b []byte) []byte {
+	var out bytes.Buffer
+	for _, r := range string(b) {
+		if !hiddenRune(r) {
+			out.WriteRune(r)
+			continue
+		}
+		if r > 0xFFFF { // a JSON escape is UTF-16: a surrogate pair
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&out, "\\u%04x\\u%04x", hi, lo)
+			continue
+		}
+		fmt.Fprintf(&out, "\\u%04x", r)
+	}
+	return out.Bytes()
 }

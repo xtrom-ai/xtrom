@@ -7,7 +7,7 @@
 // HTTP to loopback only), follows no redirects, caps every response, and never prints header values. Output that
 // came from a server is untrusted text: control characters are made visible before it reaches a terminal.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { parseTomlLite } from "./discover.ts";
 import { serverOf } from "./inventory.ts";
@@ -68,9 +68,15 @@ export type Lock = { lockfile: 1; about: string; servers: Record<string, { tools
 
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
-function readCapped(path: string): string {
-  if (statSync(path).size > MAX_FILE_BYTES) throw new Error(`${path} is larger than ${MAX_FILE_BYTES} bytes`);
-  return readFileSync(path, "utf8");
+/** Read a file of at most `max` bytes. One open file: the size checked is the size of what is read. */
+export function readCapped(path: string, max = MAX_FILE_BYTES): string {
+  const fd = openSync(path, "r");
+  try {
+    if (fstatSync(fd).size > max) throw new Error(`${path} is larger than ${max} bytes`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** (name, config) for every MCP server a config file names, under the keys the agents use. */

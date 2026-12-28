@@ -44,7 +44,8 @@ export const RULES = {
 export function goRegex(pattern: string, unicodeFold = false): RegExp {
   if (!pattern.startsWith("(?i)")) throw new Error("tool-integrity rules are case-insensitive");
   const body = pattern.slice(4).replace(/\\s/g, "[\\t\\n\\f\\r ]");
-  return new RegExp(body, unicodeFold ? "iu" : "i");
+  // The patterns are this module's own constants (RULES, from the gateway's golden file), never input.
+  return new RegExp(body, unicodeFold ? "iu" : "i"); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- built-in rule constants only
 }
 
 const HIDDEN_RX = RULES.hidden_instructions.map((p) => goRegex(p));

@@ -373,9 +373,12 @@ async function testCommand(values: Record<string, unknown>): Promise<number> {
   let loaded;
   try {
     const keyPem = values.key ? readFileSync(String(values.key), "utf8") : undefined;
-    const policyPath = String(values.policy);
-    if (statSync(policyPath).size > 4 * 1024 * 1024) return fail("the policy file is larger than 4 MiB");
-    loaded = T.readPolicy(readFileSync(policyPath, "utf8"), { keyPem, noVerify: !!values["no-verify"] });
+    let text: string;
+    try { text = S.readCapped(String(values.policy), 4 * 1024 * 1024); } catch (e) {
+      if (/larger than/.test((e as Error).message)) return fail("the policy file is larger than 4 MiB");
+      throw e;
+    }
+    loaded = T.readPolicy(text, { keyPem, noVerify: !!values["no-verify"] });
   } catch (e) { return fail((e as Error).message); }
   const raw: Array<{ label: string; raw: unknown[] }> = [];
   try {
