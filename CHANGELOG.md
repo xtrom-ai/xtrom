@@ -6,6 +6,8 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-28
+
 ### Added
 
 - **`xtrom scan` reviews MCP servers before agents use them** (`xtrom-sdk` and `xtrom` 0.11.0, `@xtrom-ai/sdk` 0.13.1;
