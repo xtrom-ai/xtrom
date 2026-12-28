@@ -238,6 +238,7 @@ export interface ScanOpts {
   headers?: Record<string, string>;
   lock?: Lock | null;            // when given, every server is checked against it
   fetchImpl?: typeof fetch;
+  onTools?: (label: string, raw: unknown[]) => void; // each server's raw tool list, for `xtrom test`
 }
 
 /** 1-based line of the first `"name"` in a config file, for SARIF locations. */
@@ -258,6 +259,7 @@ export async function scan(o: ScanOpts): Promise<ScanResult> {
   const findings: ScanFinding[] = [];
   const push = (f: Omit<ScanFinding, "severity">) => findings.push({ ...f, severity: RULE_INFO[f.rule].severity });
   const addTools = (s: ScanServer, raw: unknown[], line?: number) => {
+    o.onTools?.(s.label, raw);
     const j = judgeTools(raw);
     s.tools = j.tools;
     s.listed = true;

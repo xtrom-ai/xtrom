@@ -130,6 +130,17 @@ definition exactly as the Xtrom gateway will (poisoned text, hidden characters, 
 and keeps a lock file of reviewed definitions. It writes text, JSON or SARIF, and never launches a server. See
 [`docs/reference/SCAN.md`](../docs/reference/SCAN.md).
 
+## Attack your policy before agents run
+
+```bash
+xtrom test --policy policy.json --key keys.json --tools github=tools.json
+```
+
+`xtrom test` builds attack calls from an agent's MCP tools (injected destinations, secrets, steering, deletes, money)
+and decides each one the way the Xtrom gateway would under your policy. Each call would run, be held, or be
+blocked; for each one that would run, it suggests the smallest fix and checks it. No model or network needed. See
+[`docs/reference/TEST.md`](../docs/reference/TEST.md).
+
 ## In-process SDK and framework adapters
 Tool names are action names. `http_fetch`, `http_post` and `send_email` are in the default policy; in enforce mode
 (the default) a tool the policy doesn't list is blocked by scope, so add your tools to the agent's policy

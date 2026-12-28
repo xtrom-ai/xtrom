@@ -413,25 +413,30 @@ func stringify(v any) string {
 	return string(b)
 }
 
+// argHost: the destination host an MCP argument names (`xtrom test` in the SDKs reads it the same way).
+func argHost(k, s string) string {
+	host := ""
+	if k == "host" || k == "url" || k == "to" || k == "endpoint" {
+		host = s
+	}
+	if i := strings.Index(s, "://"); host == "" && i >= 0 {
+		host = strings.SplitN(s[i+3:], "/", 2)[0]
+		if j := strings.IndexFunc(host, unicode.IsSpace); j >= 0 {
+			host = host[:j] // a URL inside free text: the host ends at the first space
+		}
+	} else if strings.HasPrefix(host, "http") {
+		if i := strings.Index(host, "://"); i >= 0 {
+			host = strings.SplitN(host[i+3:], "/", 2)[0]
+		}
+	}
+	return host
+}
+
 func buildArgs(arguments map[string]any, tr *Tracker) map[string]Arg {
 	out := map[string]Arg{}
 	for k, v := range arguments {
 		s := stringify(v)
-		host := ""
-		if k == "host" || k == "url" || k == "to" || k == "endpoint" {
-			host = s
-		}
-		if i := strings.Index(s, "://"); host == "" && i >= 0 {
-			host = strings.SplitN(s[i+3:], "/", 2)[0]
-			if j := strings.IndexFunc(host, unicode.IsSpace); j >= 0 {
-				host = host[:j] // a URL inside free text: the host ends at the first space
-			}
-		} else if strings.HasPrefix(host, "http") {
-			if i := strings.Index(host, "://"); i >= 0 {
-				host = strings.SplitN(host[i+3:], "/", 2)[0]
-			}
-		}
-		a := Arg{Trust: trustOfValue(tr, s, v), Secret: looksLikeSecret(s), Value: s, Host: host, Raw: v, Links: tr.freeLinks(s)}
+		a := Arg{Trust: trustOfValue(tr, s, v), Secret: looksLikeSecret(s), Value: s, Host: argHost(k, s), Raw: v, Links: tr.freeLinks(s)}
 		if a.Trust == "UNTRUSTED" {
 			a.Lineage = tr.valueLineage(v) // where it came from: refused if free text decides the call (lineage.go)
 		}

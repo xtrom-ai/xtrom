@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import agents, view
 from . import discover as discover_mod
@@ -146,6 +147,23 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--report", action="store_true", help="send counts and tool hashes to your console")
     p_scan.add_argument("--repo", help="repository label for --report (default: GITHUB_REPOSITORY)")
     p_scan.add_argument("--commit", help="commit for --report (default: GITHUB_SHA)")
+    p_test = sub.add_parser(
+        "test",
+        help="attack your policy before agents run: injected destinations, secrets, steering, deletes, money. "
+        "Decides each call as the gateway would and proposes the smallest fix.",
+    )
+    p_test.add_argument("--policy", help="the agent's policy (GET /v1/policies/{agent}, signed) or a bundle payload")
+    p_test.add_argument("--key", help="GET /v1/signing-keys's answer (or a PEM) to verify a signed bundle")
+    p_test.add_argument("--no-verify", action="store_true", help="read a signed bundle without verifying it")
+    p_test.add_argument("--config", action="append", help="an MCP config file (default: the project's own)")
+    p_test.add_argument("--tools", action="append", help="LABEL=FILE: a saved tools/list response for server LABEL")
+    p_test.add_argument("--fetch", action="store_true", help="list remote servers' tools (https only)")
+    p_test.add_argument("--format", default="text", choices=["text", "json"])
+    p_test.add_argument("--output", help="write the report here instead of stdout")
+    p_test.add_argument("--fail-on", default="run", choices=["run", "hold", "none"])
+    p_test.add_argument("--report", action="store_true", help="send counts and the policy version to your console")
+    p_test.add_argument("--repo", help="repository label for --report (default: GITHUB_REPOSITORY)")
+    p_test.add_argument("--commit", help="commit for --report (default: GITHUB_SHA)")
     sub.add_parser("hook", help="hook entrypoint (invoked by the coding agent)")
     args = parser.parse_args(argv)
     scope = "project" if getattr(args, "project", False) else "user"
@@ -243,6 +261,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "scan":
         return _scan_cmd(args)
+    if args.cmd == "test":
+        return _test_cmd(args)
     if args.cmd == "discover":
         rows = discover_mod.discover_dicts()
         if args.json:
@@ -346,6 +366,79 @@ def _scan_cmd(args: argparse.Namespace) -> int:
             return fail(f"--report: {getattr(e, 'reason', e)}")
         print("Reported to the console: counts and tool hashes only.", file=sys.stderr)
     return code
+
+
+def _post_report(S: Any, payload: dict[str, Any], what: str, fail: Any) -> int | None:
+    """POST a scan or test report to the console; an exit code on failure, None on success."""
+    import urllib.error
+    import urllib.request
+
+    cfg = read_config()
+    url = os.environ.get("XTROM_CONTROL_PLANE_URL") or cfg.get("control_plane_url") or ""
+    token = os.environ.get("XTROM_TOKEN") or cfg.get("token") or ""
+    if not url or not token:
+        return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)")
+    if not S.fetch_allowed(url):
+        return fail("--report sends only over https://")
+    req = urllib.request.Request(  # noqa: S310 — scheme checked by fetch_allowed
+        url.rstrip("/") + "/v1/scan-reports",
+        data=json.dumps(payload).encode(),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Xtrom-API-Version": "1"},
+    )
+    try:
+        with S._opener().open(req, timeout=15) as res:
+            res.read(1024)
+    except urllib.error.HTTPError as e:
+        return fail(f"--report: the console answered HTTP {e.code}")
+    except (urllib.error.URLError, OSError) as e:
+        return fail(f"--report: {getattr(e, 'reason', e)}")
+    print(f"Reported to the console: {what} only.", file=sys.stderr)
+    return None
+
+
+def _test_cmd(args: argparse.Namespace) -> int:
+    """`xtrom test`: exit 0 when no attack gets as far as --fail-on (default: run), 1 when one does, 2 usage."""
+    from .. import __version__
+    from . import policytest as T
+    from . import scan as S
+
+    def fail(msg: str) -> int:
+        print(f"xtrom test: {msg}", file=sys.stderr)
+        return 2
+
+    if not args.policy:
+        return fail(
+            "--policy FILE is required: the agent's policy (GET /v1/policies/{agent}, signed) or a bundle payload"
+        )
+    cwd = Path.cwd()
+    raw: list[tuple[str, list[Any]]] = []
+    try:
+        key = Path(args.key).read_text(encoding="utf-8") if args.key else None
+        loaded = T.read_policy(Path(args.policy).read_text(encoding="utf-8"), key_pem=key, no_verify=args.no_verify)
+        S.scan(cwd, configs=args.config, tools=args.tools, fetch=args.fetch,
+               on_tools=lambda label, lst: raw.append((label, lst)))  # fmt: skip
+    except (T.PolicyTestError, S.ScanError, OSError) as e:
+        return fail(str(e))
+    if not raw:
+        return fail("no tool lists: pass --tools LABEL=FILE (a tools/list response) or --fetch")
+    r = T.run_tests(T.manifest_of(raw), loaded, __version__)
+    out = (
+        json.dumps(r, indent=2, ensure_ascii=False) + "\n"
+        if args.format == "json"
+        else "\n".join(T.text_report(r)) + "\n"
+    )
+    if args.output:
+        Path(args.output).write_text(out, encoding="utf-8")
+    else:
+        sys.stdout.write(out)
+    if args.report:
+        repo = args.repo or os.environ.get("GITHUB_REPOSITORY") or cwd.name
+        commit = args.commit or os.environ.get("GITHUB_SHA") or ""
+        err = _post_report(S, T.report_payload(r, repo, commit), "counts and the policy version", fail)
+        if err is not None:
+            return err
+    return 1 if T.failed(r, args.fail_on) else 0
 
 
 if __name__ == "__main__":

@@ -363,12 +363,15 @@ def scan(
     headers: dict[str, str] | None = None,
     lock: Json | None = None,
     opener: Any = None,
+    on_tools: Any = None,
 ) -> Json:
     base = Path(cwd)
     servers: list[Json] = []
     findings: list[Json] = []
 
     def add_tools(s: Json, raw: list[Any], line: int | None) -> None:
+        if on_tools is not None:
+            on_tools(s["label"], raw)  # each server's raw tool list, for `xtrom test`
         j = judge_tools(raw)
         s["tools"], s["listed"] = j["tools"], True
         for tool, f in j["findings"]:

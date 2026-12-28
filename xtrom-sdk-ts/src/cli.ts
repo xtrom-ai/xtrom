@@ -38,6 +38,11 @@ Usage:
                                           Review MCP servers before agents use them: poisoned tool
                                           text, risky setup, drift from xtrom-tools.lock (checked
                                           when present). --lock writes it. Never launches a server.
+  xtrom test --policy FILE [--key KEYS | --no-verify] [--config FILE]... [--tools LABEL=FILE]... [--fetch]
+             [--format text|json] [--output FILE] [--fail-on run|hold|none] [--report [--repo R] [--commit C]]
+                                          Attack your policy before agents run: injected
+                                          destinations, secrets, steering, deletes, money. Decides
+                                          each call as the gateway would; proposes the smallest fix.
   xtrom hook                              Hook entrypoint (invoked by the coding agent)
   xtrom selftest                          Prove the hook still blocks (exit 0) or not (exit 1)
   xtrom version
@@ -140,6 +145,7 @@ export async function run(argv: string[]): Promise<number> {
         "header-env": { type: "string", multiple: true }, format: { type: "string" }, output: { type: "string" },
         "fail-on": { type: "string" }, lock: { type: "boolean" }, "allow-flagged": { type: "boolean" },
         "lock-file": { type: "string" }, report: { type: "boolean" }, repo: { type: "string" }, commit: { type: "string" },
+        policy: { type: "string" }, key: { type: "string" }, "no-verify": { type: "boolean" },
       },
     }));
   } catch (e) {
@@ -252,6 +258,8 @@ export async function run(argv: string[]): Promise<number> {
     }
     case "scan":
       return scanCommand(values);
+    case "test":
+      return testCommand(values);
     case "selftest": {
       // The bar a runtime must pass before it replaces a working one (deployRuntime): it must still BLOCK.
       const { blocksCanonicalAttack } = await import("./local/selftest.ts");
@@ -337,6 +345,51 @@ async function scanCommand(values: Record<string, unknown>): Promise<number> {
     } catch (e) { return fail(`--report: ${(e as Error).message}`); }
   }
   return code;
+}
+
+/** `xtrom test`: exit 0 when no attack gets as far as --fail-on (default: run), 1 when one does, 2 usage. */
+async function testCommand(values: Record<string, unknown>): Promise<number> {
+  const S = await import("./local/scan.ts");
+  const T = await import("./local/policytest.ts");
+  const fail = (msg: string) => { process.stderr.write(`xtrom test: ${msg}\n`); return 2; };
+  const format = String(values.format ?? "text");
+  if (!["text", "json"].includes(format)) return fail("--format is text or json");
+  const failOn = String(values["fail-on"] ?? "run");
+  if (!(T.FAIL_ON as readonly string[]).includes(failOn)) return fail("--fail-on is run, hold or none");
+  if (!values.policy) return fail("--policy FILE is required: the agent's policy (GET /v1/policies/{agent}, signed) or a bundle payload");
+  const cwd = process.cwd();
+  let loaded;
+  try {
+    const keyPem = values.key ? readFileSync(String(values.key), "utf8") : undefined;
+    loaded = T.readPolicy(readFileSync(String(values.policy), "utf8"), { keyPem, noVerify: !!values["no-verify"] });
+  } catch (e) { return fail((e as Error).message); }
+  const raw: Array<{ label: string; raw: unknown[] }> = [];
+  try {
+    await S.scan({ cwd, configs: values.config as string[] | undefined, tools: values.tools as string[] | undefined,
+      fetch: !!values.fetch, onTools: (label, list) => raw.push({ label, raw: list }) });
+  } catch (e) { return fail((e as Error).message); }
+  if (!raw.length) return fail("no tool lists: pass --tools LABEL=FILE (a tools/list response) or --fetch");
+  const r = T.runTests(T.manifestOf(raw), loaded, SDK_VERSION);
+  const out = format === "json" ? JSON.stringify(r, null, 2) + "\n" : T.textReport(r).join("\n") + "\n";
+  if (values.output) writeFileSync(String(values.output), out);
+  else process.stdout.write(out);
+  if (values.report) {
+    const cfg = readConfig(paths());
+    const url = String(process.env.XTROM_CONTROL_PLANE_URL ?? cfg.control_plane_url ?? "");
+    const token = String(process.env.XTROM_TOKEN ?? cfg.token ?? "");
+    if (!url || !token) return fail("--report needs XTROM_CONTROL_PLANE_URL and XTROM_TOKEN (or `xtrom connect`)");
+    if (!S.fetchAllowed(url)) return fail("--report sends only over https://");
+    const repo = String(values.repo ?? process.env.GITHUB_REPOSITORY ?? basenameOf(cwd));
+    const commit = String(values.commit ?? process.env.GITHUB_SHA ?? "");
+    try {
+      const res = await fetch(url.replace(/\/+$/, "") + "/v1/scan-reports", { method: "POST", redirect: "manual",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-xtrom-api-version": "1" },
+        body: JSON.stringify(T.reportPayload(r, repo, commit)), signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return fail(`--report: the console answered HTTP ${res.status}`);
+      process.stderr.write("Reported to the console: counts and the policy version only.\n");
+    } catch (e) { return fail(`--report: ${(e as Error).message}`); }
+  }
+  return T.failed(r, failOn) ? 1 : 0;
 }
 
 function basenameOf(p: string): string { return p.split(/[\\/]/).filter(Boolean).pop() ?? "repository"; }

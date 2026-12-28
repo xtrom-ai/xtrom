@@ -17,6 +17,17 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - **Output:** text, JSON or SARIF for GitHub code scanning. `--report` sends counts and hashes, never tool text,
     to the console.
   - **Safety:** it never launches a local server, and `--fetch` lists remote servers over HTTPS only.
+- **`xtrom test` attacks your policy before agents run** (same versions; `docs/reference/TEST.md`).
+  - **What it does:** builds attack calls from an agent's MCP tools (injected destinations, secrets, steering after
+    injected content, destructive calls, money over the hold) and decides each one as the gateway's MCP proxy would,
+    under the agent's signed policy. Each call would run, be held for a person, or be blocked. No model, network or
+    agent is needed.
+  - **Fixes:** for each call that would run, it suggests the smallest policy change, and checks it by deciding the
+    same call again.
+  - **Same answer as the gateway:** `xtrom-engine/policy_test_golden.json` records the gateway's verdict on every
+    generated call and edge case. Both SDKs reproduce all of them.
+  - **Trust:** a signed bundle is verified against `GET /v1/signing-keys` by `kid`, or the test refuses it.
+    `--report` sends counts and the policy version, never tool text or values.
 
 ## [0.37.0] - 2026-12-27
 
