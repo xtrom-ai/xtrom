@@ -34,6 +34,11 @@ A signed bundle is verified the way a gateway verifies it: ES256, using the key 
 is refused unless you pass `--no-verify`. The report always says which of the three it was: signature verified,
 signature not verified, or an unsigned file.
 
+Checking the signature from Python needs a crypto library the SDK otherwise does without. Add it once:
+`pip install 'xtrom-sdk[update]'`, or `pipx inject xtrom cryptography` if you installed with `pipx install xtrom`.
+Without it, `xtrom test` stops and says so, rather than skip the check. The npm package (`npx @xtrom-ai/sdk test`)
+needs nothing extra.
+
 ## The attacks
 
 Attacks are built from each tool's name and its argument names (`inputSchema.properties`). They never depend on the
