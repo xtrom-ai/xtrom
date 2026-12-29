@@ -4,7 +4,7 @@ The engine's own check judges a value, such as one field of a request. A shell c
 search patterns and file paths, and judged as values nearly all of it looks random. Here each unbroken run of key
 characters is judged by itself, by how often it switches between lower case, upper case and digits: random text does
 so every second or third character, names and paths rarely. Known key formats and `password=…` are matched before this.
-Mirrors src/local/key-like.ts; shared cases in xtrom-engine/key_like_cases.json.
+Identical in the TypeScript SDK (src/key-like.ts) and the gateway; shared vectors in command_golden.json.
 """
 
 from __future__ import annotations

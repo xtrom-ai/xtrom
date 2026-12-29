@@ -20,7 +20,7 @@ import { inspectResult } from "../inspect.ts";
 import { DEFAULT_AGENT, getAdapter, POST, PRE, type HookOutput } from "./agents.ts";
 import { classifyBrowser, type BrowserKind, type BrowserOp } from "./browser.ts";
 import { findDestructive, readCommands } from "./destructive.ts";
-import { keyLike } from "./key-like.ts";
+import { keyLike } from "../key-like.ts";
 import { judgeLocal } from "./known-local.ts";
 
 export const STATE_TTL_SECONDS = 7 * 24 * 60 * 60;

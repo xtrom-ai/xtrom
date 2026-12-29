@@ -53,7 +53,7 @@ from xtrom.core import (
     extract_choices,
     extract_links,
     is_read_only,
-    looks_like_secret,
+    looks_like_secret_arg,
     plan_matches,
 )
 
@@ -183,14 +183,14 @@ class _TaintTracker:
         self._known_secret = known_secret
         self.request = ""  # the user's request, lower-case: values in it have lineage "user"
 
-    def _is_secret(self, value, s: str) -> bool:
+    def _is_secret(self, value, s: str, action: str = "", name: str = "") -> bool:
         if isinstance(value, _CONTAINERS):
             # Judged as JSON, so each value inside is checked on its own (core.looks_like_secret reads JSON).
             s = json.dumps(value, default=_jsonable, ensure_ascii=False)
             leaves = _leaves(value) or []
             if any(self._known_secret(x) for x in leaves):
                 return True
-        return looks_like_secret(s) or self._known_secret(value)
+        return looks_like_secret_arg(action, name, s) or self._known_secret(value)
 
     def record(self, value, trust: Trust, origin: str, named: bool = False) -> None:
         s = str(value)
@@ -247,9 +247,9 @@ class _TaintTracker:
                     out.append(host)
         return tuple(out)
 
-    def label_for(self, value) -> Label:
+    def label_for(self, value, action: str = "", name: str = "") -> Label:
         s = str(value)
-        trust, secret, origin = Trust.TRUSTED, self._is_secret(value, s), "arg"
+        trust, secret, origin = Trust.TRUSTED, self._is_secret(value, s, action, name), "arg"
         # A list or object is derived from untrusted output when ANY value in it is: its str() as a whole never
         # appears in a tool's output, so ["eve@evil.example"] read from an injected message would pass as trusted.
         texts = [s]
@@ -515,7 +515,9 @@ class Session:
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 named = _named_arguments(sig, bound.arguments)
-                arg_values = {name: Value(val, self._tracker.label_for(val)) for name, val in named.items()}
+                arg_values = {
+                    name: Value(val, self._tracker.label_for(val, action, name)) for name, val in named.items()
+                }
                 # SESSION taint applies to every call, source tools included. `source=True` says where
                 # a tool's OUTPUT goes, not what the tool can DO: a dual-use tool (execute_sql, an MCP
                 # call) can read and write, and a reworded write through it must not slip past. The

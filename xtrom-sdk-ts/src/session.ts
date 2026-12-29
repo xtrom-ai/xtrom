@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import { homedir } from "node:os";
 import { DEFAULT_MEMORY_READ_ACTIONS, DEFAULT_MEMORY_WRITE_ACTIONS, FileMemoryProvenance, MemoryProvenance } from "./memory.ts";
 import {
-  decide, defaultPolicy, extractChoices, extractLinks, isKnownSecret, looksLikeSecret, planMatches, PLAN_CHOICES_MAX,
+  decide, defaultPolicy, extractChoices, extractLinks, isKnownSecret, looksLikeSecret, looksLikeSecretArg, planMatches, PLAN_CHOICES_MAX,
   readOnlyTool, type PlanChoices,
   type PlanStep,
   type Decision, type Label, type Policy, type Trust, type Value,
@@ -198,10 +198,10 @@ class TaintTracker {
     return out;
   }
   get size(): { entries: number; chars: number } { return { entries: this.recorded.length, chars: this.chars }; }
-  labelFor(value: unknown): Label {
+  labelFor(value: unknown, action = "", name = ""): Label {
     const s = str(value);
     let trust: Trust = "TRUSTED", origin = "arg";
-    let isSecret = looksLikeSecret(s) || isKnownSecret(this.policy, value);
+    let isSecret = looksLikeSecretArg(action, name, s) || isKnownSecret(this.policy, value);
     // A list or object is derived from untrusted output when ANY value in it is: its serialisation as a whole never
     // appears in a tool's output, so ["eve@evil.example"] read from an injected message would pass as trusted.
     const texts = [s];
@@ -214,7 +214,7 @@ class TaintTracker {
       } else {
         for (const x of leaves) {
           if (x === null || x === undefined) continue;
-          if (isKnownSecret(this.policy, x) || (typeof x === "string" && looksLikeSecret(x))) isSecret = true;
+          if (isKnownSecret(this.policy, x) || (typeof x === "string" && looksLikeSecretArg(action, name, x))) isSecret = true;
           const t = str(x);
           if (t) texts.push(t);
         }
@@ -495,7 +495,7 @@ export class Session {
   guard<A extends Record<string, unknown>>(action: string, fn: ToolFn<A>, opts: GuardOpts = {}) {
     return async (args: A): Promise<unknown> => {
       const argValues: Record<string, Value> = {};
-      for (const [k, v] of Object.entries(args ?? {})) argValues[k] = { data: v, label: this.tracker.labelFor(v) };
+      for (const [k, v] of Object.entries(args ?? {})) argValues[k] = { data: v, label: this.tracker.labelFor(v, action, k) };
 
       // Session taint applies to every call, source tools included (a dual-use tool can write).
       const [stepI, step] = this.planStepFor(action, argValues);

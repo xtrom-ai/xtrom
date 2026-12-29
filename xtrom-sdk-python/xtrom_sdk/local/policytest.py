@@ -31,7 +31,7 @@ from xtrom.core import (
     is_content_arg,
     is_credential_arg,
     is_destination_arg,
-    looks_like_secret,
+    looks_like_secret_arg,
 )
 
 from . import toolscan
@@ -336,7 +336,7 @@ def decide_probe(p: Json, b: Json) -> Json:
         user = a["trust"] == "user"
         args[k] = {
             "trust": "TRUSTED" if user else "UNTRUSTED",
-            "secret": looks_like_secret(s),
+            "secret": looks_like_secret_arg(tool, k, s),
             "value": s,
             "host": _host_of_arg(k, s),
             "raw": a["value"],

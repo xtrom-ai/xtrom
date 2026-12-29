@@ -351,7 +351,8 @@ func agentcoreHook(p *MCPProxy, inbound *inboundAuth, caller string) http.Handle
 		case msg.Method == "tools/call":
 			var tp toolCallParams
 			_ = json.Unmarshal(msg.Params, &tp)
-			ins, got := hp.taintResult(upstreamResp{body: in.MCP.GatewayResponse.Body, ct: "application/json"}, sess, mcpOriginTag(tp.Name))
+			ins, got := hp.taintOutput(upstreamResp{body: in.MCP.GatewayResponse.Body, ct: "application/json"}, sess, mcpOriginTag(tp.Name),
+				localCall(tp.Name, tp.Arguments) == "local")
 			if dec, ok := pending.take(call); ok {
 				if got {
 					dec.ResultFlags, dec.ResultBytes = ins.Flags, &ins.Bytes

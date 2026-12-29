@@ -26,6 +26,8 @@ type logEntry struct {
 	// guard), so values taken from them have lineage "user".
 	Named   bool   `json:"n,omitempty"`
 	Request string `json:"r,omitempty"`
+	// Local: a command that only did local work printed the texts (knownlocal.go), so they aren't outside content.
+	Local bool `json:"l,omitempty"`
 }
 
 func (e logEntry) applyTo(tr *Tracker) {
@@ -33,7 +35,7 @@ func (e logEntry) applyTo(tr *Tracker) {
 		tr.setRequest(e.Request)
 	}
 	for _, t := range e.Texts {
-		tr.recordFromNamed(t, e.Origin, e.Named)
+		tr.recordOutput(t, e.Origin, e.Named, e.Local)
 	}
 	if len(e.Flags) > 0 {
 		tr.addResultFlags(e.Flags)

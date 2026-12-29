@@ -28,6 +28,8 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
+from .key_like import key_like
+
 
 # ─────────────────────────────── labels ────────────────────────────────
 class Trust(str, Enum):
@@ -199,6 +201,41 @@ def looks_like_secret(text: str) -> bool:
             if split and len(part) >= 20 and _shannon_entropy(part) > 3.5 and _char_classes(part) >= 3:
                 return True
     return False
+
+
+# Tools that run a command or code they are given, by the words in their name (split on separators and camelCase).
+_CODE_TOOL_WORDS = frozenset(
+    "bash sh zsh shell terminal powershell pwsh cmd command exec eval repl python ipython interpreter jupyter ssh "
+    "script javascript nodejs kubectl".split(" ")
+)
+_RUN_WORDS = frozenset({"run", "execute", "evaluate"})
+_RUN_WHAT = frozenset({"code", "program", "snippet", "cell"})
+_READ_WORDS = frozenset({"count", "describe", "find", "get", "list", "lookup", "read", "search", "show", "view"})
+_CODE_ARGS = frozenset({"command", "commands", "cmd", "shell_command", "command_line", "script", "code", "source"})
+_TOOL_WORD_RX = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def is_code_tool(action: str) -> bool:
+    """Whether a tool runs a command or code it is given, judged by its name."""
+    words = [w.lower() for w in _TOOL_WORD_RX.findall(_safe_str(action).removeprefix("mcp:"))]
+    if not words or words[0] in _READ_WORDS:
+        return False
+    return any(w in _CODE_TOOL_WORDS for w in words) or (
+        any(w in _RUN_WORDS for w in words) and any(w in _RUN_WHAT for w in words)
+    )
+
+
+def looks_like_secret_arg(action: str, name: str, text: Any) -> bool:
+    """looks_like_secret for one argument of a call. A command or a script is mostly code, search patterns and paths,
+    which read as random when judged as values, so its runs of key characters are judged instead (key_like)."""
+    if _safe_str(name).lower() not in _CODE_ARGS or not is_code_tool(action):
+        return looks_like_secret(text)
+    if not isinstance(text, str):
+        text = _safe_str(text)
+    if any(p.search(text) for p in _SECRET_PATTERNS):
+        return True
+    leaves = _json_leaves(text)
+    return any(key_like(x) for x in (leaves if leaves is not None else [text]))
 
 
 # Bounds for reading a structured value's strings: deeper or larger values are judged whole, as before.
@@ -1698,7 +1735,7 @@ class Engine:
             else:
                 arg_labels[k] = Label(
                     trust=Trust.UNTRUSTED,
-                    is_secret=looks_like_secret(v) or self._known_secret(v),
+                    is_secret=looks_like_secret_arg(action, k, v) or self._known_secret(v),
                     origin=f"unlabeled:{k}",
                     derived_from=(),
                 )

@@ -13,12 +13,23 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   variables such as `PATH` set in front of a command counted as local work. In the Python SDK, a malformed web address
   also stopped a session from being marked as having read untrusted content. Every command in a line is now read the way
   a shell reads it, and all of them must be recognised.
+- **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
+  runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
+  the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read
+  anything but the output of its own local commands. Ordinary local commands (`ls`, `git status`, `npm test`) still run.
+- **MCP tools named like an interpreter count as sensitive**: `python`, `ipython`, `jupyter`, `javascript`, `nodejs`, `repl`,
+  `interpreter`, `script`, `command`, `ssh`, `kubectl`, `sql` (gateway, and `xtrom scan` in both SDKs). The rules for untrusted
+  data skipped them. A gateway that pins tools on first use asks you to approve such a tool. If one of yours only reads, set
+  `mcp:<tool>` to `LOW` in your policy's `sensitivity_overrides`.
 
 ### Changed
 - **The coding-agent hook interrupts ordinary work far less.** Quoted text, loops, `sed`, `awk`, read-only `git` and `gh`
   commands, and inline Python that only computes or edits files run without asking after untrusted input. So do web
   searches and the agent's own task lists. Code and file paths in a command are no longer mistaken for keys. A password
   of mixed symbols, or an unlabelled hex or letters-only key, inside a command is less likely to be noticed than before.
+- **Commands and scripts given to a tool are no longer mistaken for keys** in the SDKs and the gateway (`xtrom-engine` 0.6.8).
+  The `command`, `script` or `code` argument of a tool that runs code gets the coding-agent hook's key check, with the same
+  limit. Other arguments and tools are checked as before.
 
 ## [0.39.0] - 2026-12-28
 

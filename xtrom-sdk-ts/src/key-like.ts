@@ -1,5 +1,6 @@
 // Random-looking keys inside commands and code: each unbroken run of key characters is judged by itself, by how often it
-// switches between lower case, upper case and digits. Mirrors xtrom_sdk/local/key_like.py.
+// switches between lower case, upper case and digits. Mirrors xtrom/key_like.py;
+// shared vectors in xtrom-engine/command_golden.json.
 
 const RUN_RE = /[A-Za-z0-9+/_=.~-]{16,}/g;
 const PIECE_RE = /[A-Za-z0-9+/]{16,}/g;

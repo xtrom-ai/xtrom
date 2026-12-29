@@ -26,10 +26,11 @@ try:
     from xtrom.core import inspect_result as _inspect_result
 except ImportError:  # an older engine: taint still works, results just aren't inspected
     _inspect_result = None  # type: ignore[assignment]
+from xtrom.key_like import key_like
+
 from xtrom_sdk.local import agents as _agents
 from xtrom_sdk.local import browser as _browser
 from xtrom_sdk.local.destructive import _commands, find_destructive
-from xtrom_sdk.local.key_like import key_like
 from xtrom_sdk.local.known_local import judge_local
 from xtrom_sdk.local.spool import ensure_shipper, spool_event
 

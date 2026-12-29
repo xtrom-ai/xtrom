@@ -10,7 +10,7 @@
 import { createHash, createPublicKey, verify as verifySig } from "node:crypto";
 import {
   assessMoney, CREDENTIAL_ACTIONS, extractLinks, FINANCIAL_ACTIONS, isAmountArg, isContentArg, isCredentialArg,
-  isDestinationArg, isFetch, looksLikeSecret, ReasonCode, safeStr, type Policy,
+  isDestinationArg, isFetch, looksLikeSecretArg, ReasonCode, safeStr, type Policy,
 } from "../enforce.ts";
 import { analyzeTool, cmpCodePoints as cmp, sideEffects, toolWords } from "./toolscan.ts";
 
@@ -235,7 +235,7 @@ export function decideProbe(p: Probe, b: Bundle | Gw): Verdict {
   const args: Record<string, GwArg> = {};
   for (const [k, a] of Object.entries(p.args)) {
     const s = stringify(a.value);
-    args[k] = { trust: a.trust === "user" ? "TRUSTED" : "UNTRUSTED", secret: looksLikeSecret(s), value: s, host: hostOfArg(k, s),
+    args[k] = { trust: a.trust === "user" ? "TRUSTED" : "UNTRUSTED", secret: looksLikeSecretArg(p.tool, k, s), value: s, host: hostOfArg(k, s),
       raw: a.value, lineage: a.trust === "user" ? "" : (a.lineage ?? ""), links: a.links ?? [] };
   }
   const keys = Object.keys(args).sort();

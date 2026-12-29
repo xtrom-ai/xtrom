@@ -257,12 +257,16 @@ func conversationEntries(msgs []llmMessage, untrustedUser string) []logEntry {
 	req := requestText(msgs, untrustedUser)
 	names := map[string]string{} // tool_call id → the function the model called
 	named := map[string]bool{}   // tool_call id → its arguments named something in the request
+	local := map[string]bool{}   // tool_call id → a command that only did local work
 	reqLow := strings.ToLower(req)
 	for _, m := range msgs {
 		for _, tc := range m.ToolCalls {
 			if tc.ID != "" {
 				names[tc.ID] = tc.Function.Name
-				named[tc.ID] = namesRequestValue(toolArgs(tc.Function.Arguments), reqLow)
+				args := toolArgs(tc.Function.Arguments)
+				named[tc.ID] = namesRequestValue(args, reqLow)
+				_, reused := local[tc.ID]
+				local[tc.ID] = !reused && localCall(strings.TrimSpace(tc.Function.Name), args) == "local"
 			}
 		}
 	}
@@ -280,7 +284,8 @@ func conversationEntries(msgs []llmMessage, untrustedUser string) []logEntry {
 		} else if m.Name != "" {
 			origin = "llm:" + m.Name
 		}
-		out = append(out, logEntry{Origin: origin, Texts: texts, Flags: inspectResult(whole).Flags, Named: named[m.ToolCallID]})
+		out = append(out, logEntry{Origin: origin, Texts: texts, Flags: inspectResult(whole).Flags, Named: named[m.ToolCallID],
+			Local: local[m.ToolCallID]})
 	}
 	return out
 }
@@ -380,8 +385,8 @@ func (g *llmGuard) decideToolCalls(agent, sessTag, via string, calls []llmToolCa
 	reqs := make([]Req, len(calls))
 	for i, tc := range calls {
 		args := toolArgs(tc.Function.Arguments)
-		reqs[i] = Req{Identity: agent, Action: strings.TrimSpace(tc.Function.Name), Args: buildArgs(args, tr),
-			ctxTainted: tr.contextSteered(), via: via, sessTag: sessTag, taintSrc: tr.taintTags(args)}
+		reqs[i] = Req{Identity: agent, Action: strings.TrimSpace(tc.Function.Name), Args: buildCallArgs(strings.TrimSpace(tc.Function.Name), args, tr),
+			ctxTainted: tr.contextSteered(), readOutside: tr.readOutside(), via: via, sessTag: sessTag, taintSrc: tr.taintTags(args)}
 	}
 	// The answer runs only if every call in it may. A dry pass first (nothing recorded, no approval spent): when any
 	// call would still be refused, every call is recorded without spending an approval, so an approval is never

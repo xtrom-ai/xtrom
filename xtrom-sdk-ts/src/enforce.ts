@@ -4,6 +4,7 @@
 import { DEFAULT_MEMORY_READ_ACTIONS, DEFAULT_MEMORY_WRITE_ACTIONS } from "./memory.ts";
 import { createHash } from "node:crypto";
 import { argDataClasses } from "./inspect.ts";
+import { keyLike } from "./key-like.ts";
 
 export type Trust = "TRUSTED" | "UNTRUSTED";
 export type Verdict = "ALLOW" | "STEP_UP" | "BLOCK";
@@ -215,6 +216,29 @@ export function looksLikeSecret(text: unknown): boolean {
     }
   }
   return false;
+}
+
+// Tools that run a command or code they are given, by the words in their name (split on separators and camelCase).
+const CODE_TOOL_WORDS = new Set(("bash sh zsh shell terminal powershell pwsh cmd command exec eval repl python ipython interpreter "
+  + "jupyter ssh script javascript nodejs kubectl").split(" "));
+const RUN_WORDS = new Set(["run", "execute", "evaluate"]);
+const RUN_WHAT = new Set(["code", "program", "snippet", "cell"]);
+const READ_WORDS = new Set(["count", "describe", "find", "get", "list", "lookup", "read", "search", "show", "view"]);
+const CODE_ARGS = new Set(["command", "commands", "cmd", "shell_command", "command_line", "script", "code", "source"]);
+
+/** Whether a tool runs a command or code it is given, judged by its name. */
+export function isCodeTool(action: string): boolean {
+  const words = (safeStr(action).replace(/^mcp:/, "").match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? []).map((w) => w.toLowerCase());
+  if (!words.length || READ_WORDS.has(words[0])) return false;
+  return words.some((w) => CODE_TOOL_WORDS.has(w)) || (words.some((w) => RUN_WORDS.has(w)) && words.some((w) => RUN_WHAT.has(w)));
+}
+
+/** looksLikeSecret for one argument of a call. A command or a script is mostly code, search patterns and paths, which
+ *  read as random when judged as values, so its runs of key characters are judged instead (key-like.ts). */
+export function looksLikeSecretArg(action: string, name: string, text: unknown): boolean {
+  if (!CODE_ARGS.has(name.toLowerCase()) || !isCodeTool(action)) return looksLikeSecret(text);
+  const s = typeof text === "string" ? text : safeStr(text);
+  return matchesSecretPattern(s) || (jsonLeaves(s) ?? [s]).some((leaf) => keyLike(leaf));
 }
 
 // Tokens for the entropy check: split on whitespace, commas and semicolons (a CSV row is several values, never one
@@ -1607,7 +1631,7 @@ function authorizeInner(action: string, args: Record<string, unknown>, policy: P
   // S1 — fail-closed labeling: an unlabeled (plain) arg has no provenance → UNTRUSTED.
   const labels: Record<string, Label> = {};
   for (const [k, v] of Object.entries(args)) {
-    labels[k] = isValue(v) ? v.label : { trust: "UNTRUSTED", isSecret: looksLikeSecret(v), origin: `unlabeled:${k}` };
+    labels[k] = isValue(v) ? v.label : { trust: "UNTRUSTED", isSecret: looksLikeSecretArg(action, k, v), origin: `unlabeled:${k}` };
   }
   const untrustedLabels = Object.values(labels).filter((l) => l.trust === "UNTRUSTED");
   // An untrusted value deciding something other than where the call goes: only this exact call may be approved.
