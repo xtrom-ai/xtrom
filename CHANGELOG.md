@@ -6,6 +6,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The gateway is built with current dependencies** (gateway image and Helm chart): the AWS SDK for Go (core 1.51.1;
+  `config`, `iam`, `s3`, `secretsmanager` and `sts` updated to match) and the latest `golang` base image digest. No
+  change to any decision or setting.
+
 ## [0.39.0] - 2026-12-28
 
 ### Changed
