@@ -118,6 +118,9 @@ class Adapter:
         return {
             "hook_event_name": self.canonical_event(str(raw.get("hook_event_name") or ""), event_hint),
             "session_id": raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id"),
+            "cwd": next(
+                (v for k in ("cwd", "workingDirectory", "workspace_root") if isinstance(v := raw.get(k), str)), ""
+            ),
             "tool_name": name,
             "tool_input": tool_input,
             "tool_response": next(

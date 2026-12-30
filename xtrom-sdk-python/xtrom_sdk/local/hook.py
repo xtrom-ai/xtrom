@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import getpass
 import json
 import os
@@ -137,9 +138,20 @@ _SHELL_STARTUP_RE = re.compile(
 _ENV_PREFIX_RE = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
 
 
+# The call being decided: the folders its shell call names (`cd '<dir>' && `) and the folder the agent's shell is in.
+# They are judged with the command, but never become part of it: the secret checks would read a folder's name.
+_SHELL_PLACE: contextvars.ContextVar[tuple[str, str]] = contextvars.ContextVar("xtrom_shell_place", default=("", ""))
+
+
+def judge_command(command: str) -> str | None:
+    """judge_local for the call being decided, where its shell runs."""
+    prefix, start = _SHELL_PLACE.get()
+    return judge_local(prefix + command, start)
+
+
 def is_known_local(command: str) -> bool:
     """Whether every command in the line is recognised local development work (known_local.py)."""
-    return judge_local(command) == "local"
+    return judge_command(command) == "local"
 
 
 def _config(p: LocalPaths) -> dict[str, Any]:
@@ -217,6 +229,10 @@ def origin_for_event(tool_name: str, tool_input: dict[str, Any], tool_response: 
 
 
 _GH_RE = re.compile(r"(^|[;&|()\s])gh\s+\S", re.I)
+# Fetching someone else's change (`git fetch origin pull/1/head`): its files are outside content once read.
+_OTHERS_CHANGE_RE = re.compile(
+    r"\bgit\b[^;&|\n]*\b(?:fetch|pull)\b[^;&|\n]*[ \t/:+](?:pull|merge-requests|pr)/", re.I | re.A
+)
 
 
 def is_untrusted_source(tool_name: str, tool_input: dict[str, Any] | None = None) -> bool:
@@ -229,7 +245,11 @@ def is_untrusted_source(tool_name: str, tool_input: dict[str, Any] | None = None
         cmd = str((tool_input or {}).get("command") or "")
         if tool_name == "Bash" and is_known_local(cmd):
             return False  # `grep curl notes.md` names a fetch, it doesn't make one
-        return _bash_action(cmd) in {"http_fetch", "http_post"} or bool(_GH_RE.search(cmd))
+        return (
+            _bash_action(cmd) in {"http_fetch", "http_post"}
+            or bool(_GH_RE.search(cmd))
+            or bool(_OTHERS_CHANGE_RE.search(cmd))
+        )
     return False
 
 
@@ -586,7 +606,7 @@ def decide(payload: dict[str, Any], state: dict[str, Any], state_ok: bool, clien
         state.get("origins")
         and tool_name in {"Bash", "PowerShell"}
         and action == "local_shell"
-        and not (tool_name == "Bash" and judge_local(str(tool_input.get("command") or "")))
+        and not (tool_name == "Bash" and judge_command(str(tool_input.get("command") or "")))
     ):
         action = "shell_unrecognized"
     guarded = secret_guard(tool_name, tool_input, action, list(state.get("origins") or []))
@@ -850,20 +870,19 @@ SHELL_DIR_ARGS = frozenset(
 )
 
 
-def with_shell_dir(tool_name: str, tool_input: dict[str, Any], start: str = "") -> dict[str, Any]:
-    """A shell call as the line a shell would run: `cd '<start>' && cd '<dir>' && <command>`, where `start` is the
-    folder the agent's shell is in (the payload's `cwd`, kept between calls) and `<dir>` a folder the call names. The
-    command is judged where it runs: `echo x > pre-commit` in `.git/hooks` writes a git hook."""
+def with_shell_dir(tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+    """A shell call as the line a shell would run: `cd '<dir>' && <command>` for each folder it names (matched without
+    regard to case). The command is judged where it runs: `echo x > pre-commit` in `.git/hooks` writes a git hook."""
+    return {**tool_input, "command": shell_prefix(tool_name, tool_input) + str(tool_input.get("command") or "")}
+
+
+def shell_prefix(tool_name: str, tool_input: dict[str, Any]) -> str:
     if tool_name != "Bash":
-        return tool_input
+        return ""
     folders = sorted(
         {v for k, v in tool_input.items() if k.lower() in SHELL_DIR_ARGS and isinstance(v, str) and v.strip()}
     )
-    folders = ([start] if start.strip() else []) + folders
-    if not folders:
-        return tool_input
-    prefix = "".join("cd '" + folder.replace("'", "'\\''") + "' && " for folder in folders)
-    return {**tool_input, "command": prefix + str(tool_input.get("command") or "")}
+    return "".join("cd '" + folder.replace("'", "'\\''") + "' && " for folder in folders)
 
 
 def evaluate(
@@ -871,10 +890,17 @@ def evaluate(
 ) -> tuple[str | None, str]:
     """Canonical payload in, ('deny'|'ask'|None, reason) out. Records taint on PostToolUse."""
     p = p or paths()
-    if isinstance(payload.get("tool_input"), dict):
-        start = cwd if isinstance(cwd := payload.get("cwd"), str) else ""
-        tool_input = with_shell_dir(str(payload.get("tool_name") or ""), payload["tool_input"], start)
-        payload = {**payload, "tool_input": tool_input}
+    raw_input = payload.get("tool_input")
+    prefix = shell_prefix(str(payload.get("tool_name") or ""), raw_input) if isinstance(raw_input, dict) else ""
+    start = cwd if isinstance(cwd := payload.get("cwd"), str) else ""
+    token = _SHELL_PLACE.set((prefix, start))
+    try:
+        return _evaluate(payload, p, client, can_ask)
+    finally:
+        _SHELL_PLACE.reset(token)
+
+
+def _evaluate(payload: dict[str, Any], p: LocalPaths, client: str, can_ask: bool) -> tuple[str | None, str]:
     session_id = str(payload.get("session_id") or "unknown")
     state, state_ok = load_state(session_id, p)
     origins = list(state.get("origins", []))
@@ -1026,6 +1052,21 @@ _BUDGET_SECONDS = 6.0
 _TIMEOUT_REASON = "Xtrom couldn't finish checking this call in time; ask before running it"
 
 
+def _mark_unchecked(canon: dict[str, Any], origin: str) -> None:
+    """After a call whose output wasn't checked (too slow, or the check failed): count it as untrusted content."""
+    try:
+        p = paths()
+        session_id = str(canon.get("session_id") or "unknown")
+        state, _ = load_state(session_id, p)
+        origins = list(state.get("origins", []))
+        if origin not in origins:
+            origins.append(origin)
+        state["origins"] = origins[:64]
+        save_state(session_id, state, p)
+    except Exception:  # noqa: S110 — best effort; the call has already run
+        pass
+
+
 def _timed_out(payload: dict[str, Any], agent: str | None, event_hint: str | None) -> _agents.HookOutput:
     """The answer when deciding took too long. Nothing here reads the call's content, which is what was slow: before
     the call, ask (deny in strict mode); after it, count the session as having read untrusted content."""
@@ -1033,17 +1074,7 @@ def _timed_out(payload: dict[str, Any], agent: str | None, event_hint: str | Non
     canon = adapter.normalize(payload, event_hint)
     event = str(canon.get("hook_event_name") or "")
     if event == _agents.POST:
-        try:
-            p = paths()
-            session_id = str(canon.get("session_id") or "unknown")
-            state, _ = load_state(session_id, p)
-            origins = list(state.get("origins", []))
-            if "unchecked:timeout" not in origins:
-                origins.append("unchecked:timeout")
-            state["origins"] = origins[:64]
-            save_state(session_id, state, p)
-        except Exception:  # noqa: S110 — best effort; the call has already run
-            pass
+        _mark_unchecked(canon, "unchecked:timeout")
         return adapter.render(event, None, "")
     return adapter.render(event, "deny" if _strict() else "ask", _TIMEOUT_REASON)
 
@@ -1128,6 +1159,8 @@ def main(argv: list[str] | None = None) -> int:
             tool_input = _got_tool_input if isinstance(_got_tool_input := canon.get("tool_input"), dict) else {}
             is_sink = _sink_unjudged(str(canon.get("tool_name") or ""), tool_input)
             event = str(canon.get("hook_event_name") or "")
+            if event == _agents.POST:
+                _mark_unchecked(canon, "unchecked:error")
             if strict:  # an unreadable payload names no event: refuse by the hint or exit status instead
                 return _emit(adapter.render(event, "deny", _STRICT_REASON)) if event else _refuse(agent, event_hint)
             return _emit(

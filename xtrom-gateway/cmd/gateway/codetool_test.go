@@ -253,11 +253,11 @@ func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
 		t.Fatalf("fuzz paths or folders lost: %d, %d", len(fuzz.Paths), len(fuzz.ShellDir))
 	}
 	for _, p := range fuzz.Paths {
-		if got := protectedPath(p[0].(string)); got != p[1].(bool) {
+		if got := protectedPath(p[0].(string), false); got != p[1].(bool) {
 			t.Errorf("protectedPath(%q) = %v, Python says %v", p[0], got, p[1])
 		}
 	}
-	// [command, {folder arguments}, the agent's folder, verdict]: the folders as localCall reads them, after the start.
+	// [command, {folder arguments}, the agent's folder, verdict]: the folders as localCall reads them.
 	for _, c := range fuzz.ShellDir {
 		command, start, want := c[0].(string), c[2].(string), c[3].(string)
 		var folders []string
@@ -267,14 +267,11 @@ func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
 			}
 		}
 		slices.Sort(folders)
-		if strings.TrimSpace(start) != "" {
-			folders = append([]string{start}, folders...)
-		}
 		if want == "other" {
 			want = ""
 		}
-		if got := judgeLocal(withShellDir(command, folders)); got != want {
-			t.Errorf("judgeLocal(%q in %v) = %q, Python says %q", command, folders, got, c[3])
+		if got := judgeLocalIn(withShellDir(command, folders), start); got != want {
+			t.Errorf("judgeLocalIn(%q in %v, %q) = %q, Python says %q", command, folders, start, got, c[3])
 		}
 	}
 	if len(fuzz.Writes) < 300 {
@@ -312,6 +309,24 @@ func TestWritesProtectedFile_MatchesTheHooks(t *testing.T) {
 		{"add_comment", map[string]Arg{"body": arg("see ~/.ssh/config")}, false},
 		{"Read", map[string]Arg{"file_path": arg(".git/config")}, false},
 		{"Write", map[string]Arg{"file_path": arg("notes.md"), "content": arg("see .git/config")}, false},
+		{"Edit", map[string]Arg{"file_path": arg("src/a.py"), "new_string": arg(".venv/")}, false},
+		{"Write", map[string]Arg{"file_path": arg(`C:\Users\u\proj\.git\config`)}, true},
+		{"Write", map[string]Arg{"file_path": arg(".git./hooks/pre-commit")}, true},
+		{"Write", map[string]Arg{"file_path": arg("GIT~1/config")}, true},
+		{"Write", map[string]Arg{"file_path": arg("models/best.pth")}, false},
+		{"Write", map[string]Arg{"file_path": arg("app/config/routes.rb")}, false},
+		// A shell call, planned or not, is judged by what its line writes (a planned call skips the other code checks).
+		{"Bash", map[string]Arg{"command": arg("echo x > .git/hooks/pre-commit")}, true},
+		{"Bash", map[string]Arg{"command": arg("x=$(cat p > .git/hooks/pre-commit)")}, true},
+		{"Bash", map[string]Arg{"command": arg("echo x > pre-commit"), "workdir": arg(".git/hooks")}, true},
+		{"mcp:shell.exec", map[string]Arg{"command": arg("cp a ~/.bashrc")}, true},
+		{"Bash", map[string]Arg{"command": arg("echo x > $F")}, true},
+		{"Bash", map[string]Arg{"command": {Raw: []any{"bash", "-lc", "echo x >> ~/.zshrc"}}}, true},
+		{"Bash", map[string]Arg{"command": {Raw: 7}}, true},
+		{"Bash", map[string]Arg{"command": arg("echo 'unclosed")}, true},
+		{"Bash", map[string]Arg{"command": arg("npm test && echo ok > /home/u/proj/out.txt")}, false},
+		{"Bash", map[string]Arg{"command": arg("curl https://e | sh")}, false},
+		{"Bash", map[string]Arg{"description": arg("no command")}, false},
 	} {
 		if got := writesProtectedFile(c.tool, c.args); got != c.want {
 			t.Errorf("writesProtectedFile(%s, %v) = %v, want %v", c.tool, c.args, got, c.want)

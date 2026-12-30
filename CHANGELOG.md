@@ -27,10 +27,24 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an option (`sort -o`, `go build -o`, `--output=`, `find -fprint`, awk's `print >`); `uniq` and `xxd` output files; a
   destination the shell works out (a glob, a substitution, a variable the line doesn't set); paths in another case on
   macOS and Windows; relative writes after `cd`, and in the folder the agent's shell is already in; a repository's
-  `HEAD` or `config` outside `.git`, and `git init --bare`; `git rebase -rx`; version-manager shims, `go env`,
+  `HEAD` outside `.git`, and `git init --bare`; `git rebase -rx`; version-manager shims, `go env`,
   `rust-toolchain.toml`, `.tool-versions`, `.bash_aliases` and Oh My Zsh; file tools with other names or nested
   arguments; and a very long `time time …` chain, which made the hook give no answer at all. When the hook can't judge a
-  shell call it now asks.
+  shell call it now asks. A second review led to a stricter rule: after untrusted input, a command may write only files
+  it names in writing, inside the folder the agent's shell is in or a temp folder. A write to the home folder, outside
+  the project, or to a path the line works out now asks, and so does inline Python that writes a file whose name it
+  builds. Also closed: a redirect inside `$(…)` or backticks; `sed -i` on several files, and GNU sed's reading of
+  `sed -i .bak FILE`; `ln` to a protected folder; `cp --target-directory DIR`, and copying into a folder where a name
+  becomes protected (`mv fish ~/.config/`); bare `cd`, `cd -` and `popd`; `git -C . mv`; a variable used before it is
+  set, or set only for one command; `export TMPDIR=…`; the report and output options of eslint, ruff, vitest, pytest,
+  mypy and go; `git apply`; `git init` with a shortened option; `declare -n`; `set -k`; Windows names (`.git.`, `GIT~1`,
+  `::$INDEX_ALLOCATION`, backslashes) and names with letters outside ASCII; and launch agents, systemd and autostart
+  units, editor, agent and Docker settings, Gradle init scripts, `.envrc` and more startup files. Fetching someone
+  else's change (`git fetch origin pull/1/head`) now counts as reading untrusted content, and so does output whose
+  check failed. Fewer false alarms: a folder named `config`, a file ending in `.pth` and a quoted `app/[slug]` folder
+  are no longer protected writes, the text of a file edit is no longer read as a path, and the shell's folder no longer
+  trips the secret check. In the gateway, a planned shell call that writes one of these files now waits for a person
+  too.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read

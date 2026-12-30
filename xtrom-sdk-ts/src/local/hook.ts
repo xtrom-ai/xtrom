@@ -2,6 +2,7 @@
 // for every supported agent; agents.ts adapts each agent's payload and verdict protocol.
 // Shares state, config and audit format with the Python hook (~/.xtrom/local), so either runtime
 // honours taint the other recorded.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import {
   appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
@@ -75,9 +76,21 @@ const AGENT_SETTINGS_RE = new RegExp([
 /** Assignments in front of a command, for the reporting class below. */
 const ENV_PREFIX_RE = /^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
 const GH_RE = /(^|[;&|()\s])gh\s+\S/i;
+/** Fetching someone else's change (`git fetch origin pull/1/head`): its files are outside content once read. */
+const OTHERS_CHANGE_RE = /\bgit\b[^;&|\n]*\b(?:fetch|pull)\b[^;&|\n]*[ \t/:+](?:pull|merge-requests|pr)\//i;
+
+/** The call being decided: the folders its shell call names (`cd '<dir>' && `) and the folder the agent's shell is in.
+ *  They are judged with the command, but never become part of it: the secret checks would read a folder's name. */
+const SHELL_PLACE = new AsyncLocalStorage<[string, string]>();
+
+/** judgeLocal for the call being decided, where its shell runs. */
+export function judgeCommand(command: string): "local" | "read" | null {
+  const [prefix, start] = SHELL_PLACE.getStore() ?? ["", ""];
+  return judgeLocal(prefix + command, start);
+}
 
 /** Whether every command in the line is recognised local development work (known-local.ts). */
-export const isKnownLocal = (command: string): boolean => judgeLocal(command) === "local";
+export const isKnownLocal = (command: string): boolean => judgeCommand(command) === "local";
 
 /** Whether text carries or names a secret. `code`: it is a command or script, so its parts are judged one by one. */
 export function secretHint(text: string, code = false): boolean {
@@ -344,7 +357,7 @@ export function isUntrustedSource(toolName: string, input: Json = {}): boolean {
     const cmd = String(input.command ?? "");
     if (toolName === "Bash" && isKnownLocal(cmd)) return false; // `grep curl notes.md` names a fetch, it doesn't make one
     const a = bashAction(cmd);
-    return a === "http_fetch" || a === "http_post" || GH_RE.test(cmd);
+    return a === "http_fetch" || a === "http_post" || GH_RE.test(cmd) || OTHERS_CHANGE_RE.test(cmd);
   }
   return false;
 }
@@ -559,7 +572,7 @@ export function decide(payload: Json, state: State, stateOk: boolean, client = "
   const input = inputOf(payload);
   let [action, isSink] = classifyTool(toolName, input);
   if (state.origins.length && (toolName === "Bash" || toolName === "PowerShell") && action === "local_shell"
-      && !(toolName === "Bash" && judgeLocal(String(input.command ?? "")))) {
+      && !(toolName === "Bash" && judgeCommand(String(input.command ?? "")))) {
     action = "shell_unrecognized";
   }
   const secretGuarded = secretGuard(toolName, input, action, [...state.origins]);
@@ -722,26 +735,30 @@ const decisionWord = (v: Verdict): "deny" | "ask" | null => (v === "BLOCK" ? "de
 export const SHELL_DIR_ARGS = new Set(
   "cwd workdir working_dir working_directory workingdirectory directory dir path folder chdir".split(" "));
 
-/** A shell call as the line a shell would run: `cd '<start>' && cd '<dir>' && <command>`, where `start` is the folder
- *  the agent's shell is in (the payload's `cwd`, kept between calls) and `<dir>` a folder the call names (matched
- *  without regard to case). The command is judged where it runs: `echo x > pre-commit` in `.git/hooks` writes a git
- *  hook. */
-export function withShellDir(toolName: string, input: Json, start = ""): Json {
-  if (toolName !== "Bash") return input;
+/** A shell call as the line a shell would run: `cd '<dir>' && <command>` for each folder it names (matched without
+ *  regard to case). The command is judged where it runs: `echo x > pre-commit` in `.git/hooks` writes a git hook. */
+export function withShellDir(toolName: string, input: Json): Json {
+  const prefix = shellPrefix(toolName, input);
+  return prefix ? { ...input, command: prefix + String(input.command ?? "") } : input;
+}
+
+export function shellPrefix(toolName: string, input: Json): string {
+  if (toolName !== "Bash") return "";
   const folders = [...new Set(Object.entries(input).filter(([k]) => SHELL_DIR_ARGS.has(k.toLowerCase())).map(([, v]) => v)
     .filter((v): v is string => typeof v === "string" && v.trim() !== ""))].sort();
-  if (start.trim()) folders.unshift(start);
-  if (!folders.length) return input;
-  const prefix = folders.map((f) => `cd '${f.replaceAll("'", "'\\''")}' && `).join("");
-  return { ...input, command: prefix + String(input.command ?? "") };
+  return folders.map((f) => `cd '${f.replaceAll("'", "'\\''")}' && `).join("");
 }
 
 export async function evaluate(payload: Json, p: LocalPaths = paths(), client = "claude-code",
   canAsk = true): Promise<["deny" | "ask" | null, string]> {
-  if (payload.tool_input && typeof payload.tool_input === "object" && !Array.isArray(payload.tool_input)) {
-    const start = typeof payload.cwd === "string" ? payload.cwd : "";
-    payload = { ...payload, tool_input: withShellDir(String(payload.tool_name ?? ""), payload.tool_input as Json, start) };
-  }
+  const raw = payload.tool_input;
+  const prefix = raw && typeof raw === "object" && !Array.isArray(raw) ? shellPrefix(String(payload.tool_name ?? ""), raw as Json) : "";
+  const start = typeof payload.cwd === "string" ? payload.cwd : "";
+  return SHELL_PLACE.run([prefix, start], () => evaluateHere(payload, p, client, canAsk));
+}
+
+async function evaluateHere(payload: Json, p: LocalPaths, client: string,
+  canAsk: boolean): Promise<["deny" | "ask" | null, string]> {
   const sessionId = String(payload.session_id || "unknown");
   const [state, stateOk] = loadState(sessionId, p);
   const origins = [...state.origins];
@@ -856,26 +873,32 @@ function refuse(agent: string, event: string | null): number {
 /** How long the hook may spend deciding (parity: hook._BUDGET_SECONDS). Agents stop waiting for a hook after about 10
  *  seconds and then run the call, so a decision that is still working must not run out the agent's clock. */
 export const BUDGET_MS = 6000;
-/** Payloads smaller than this are decided in-process: a worker costs ~50 ms, and the checks are linear, so a small
- *  payload can't take long. The Python hook forks for every call (~1 ms). */
+/** Payloads smaller than this are decided in-process: a worker costs ~40 ms a call, and the checks are linear, so a
+ *  small payload can't take long (the slowest of the hostile shapes in known-local.test.ts takes under 50 ms, against
+ *  a budget of 6000). The Python hook forks for every call (~1 ms). */
 const WORKER_FROM_BYTES = 2048;
 const TIMEOUT_REASON = "Xtrom couldn't finish checking this call in time; ask before running it";
 
 /** The answer when deciding took too long. Nothing here reads the call's content, which is what was slow: before the
  *  call, ask (deny in strict mode); after it, count the session as having read untrusted content. */
+/** After a call whose output wasn't checked (too slow, or the check failed): count it as untrusted content. */
+function markUnchecked(canon: Json, origin: string): void {
+  try {
+    const p = paths(), sessionId = String(canon.session_id ?? "unknown");
+    const [state] = loadState(sessionId, p);
+    const origins = [...(state.origins ?? [])];
+    if (!origins.includes(origin)) origins.push(origin);
+    state.origins = origins.slice(0, 64);
+    saveState(sessionId, state, p);
+  } catch { /* best effort: the call has already run */ }
+}
+
 function timedOut(payload: Json, agent: string, event: string | null): HookOutput {
   const adapter = getAdapter(agent);
   const canon = adapter.normalize(payload, event);
   const ev = String(canon.hook_event_name ?? "");
   if (ev === POST) {
-    try {
-      const p = paths(), sessionId = String(canon.session_id ?? "unknown");
-      const [state] = loadState(sessionId, p);
-      const origins = [...(state.origins ?? [])];
-      if (!origins.includes("unchecked:timeout")) origins.push("unchecked:timeout");
-      state.origins = origins.slice(0, 64);
-      saveState(sessionId, state, p);
-    } catch { /* best effort: the call has already run */ }
+    markUnchecked(canon, "unchecked:timeout");
     return adapter.render(ev, null, "");
   }
   return adapter.render(ev, isStrict() ? "deny" : "ask", TIMEOUT_REASON);
@@ -932,6 +955,7 @@ export async function main(argv: string[] = []): Promise<number> {
       const canon = adapter.normalize(payload, event);
       const isSink = sinkUnjudged(String(canon.tool_name ?? ""), inputOf(canon));
       const ev = String(canon.hook_event_name ?? "");
+      if (ev === POST) markUnchecked(canon, "unchecked:error");
       if (strict) return ev ? emit(adapter.render(ev, "deny", STRICT_REASON)) : refuse(agent, event);
       return emit(adapter.render(ev, isSink ? "ask" : null,
         "Xtrom local hook failed safely; ask before running this sink tool"));

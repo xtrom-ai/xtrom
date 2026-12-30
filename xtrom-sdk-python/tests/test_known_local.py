@@ -125,7 +125,7 @@ def test_the_fuzz_file_is_current():
     assert [p for p, want in fuzz["paths"] if protected_path(p) != want][:10] == []
     off = []
     for command, folders, start, want in fuzz["shell_dir"]:
-        if (judge_local(with_shell_dir("Bash", {"command": command, **folders}, start)["command"]) or "other") != want:
+        if (judge_local(with_shell_dir("Bash", {"command": command, **folders})["command"], start) or "other") != want:
             off.append((command, folders, start))
     assert off[:10] == []
     assert [a for a, want in fuzz["writes"] if protected_write_in(a) != want][:10] == []

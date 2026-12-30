@@ -199,7 +199,8 @@ func commandLine(v any) (string, bool) {
 }
 
 const protectedWriteReason = "the session has read outside content; this call writes a file that decides what runs next " +
-	"(git's own files, shell startup files, ssh, a folder on PATH, a virtual environment, package manager config), so it needs approval"
+	"(git's own files, shell startup files, ssh, a folder on PATH, a virtual environment, agent or package manager config) " +
+	"or one its command works out, so it needs approval"
 
 var (
 	// Words in a tool's name that say it writes, moves or makes files (parity: the hooks' Write, Edit, MultiEdit,
@@ -213,6 +214,9 @@ var (
 // hooks' write_config): any argument, nested or JSON-encoded, or a file a patch names. After outside content it waits
 // for a person, as in the SDK hooks.
 func writesProtectedFile(tool string, args map[string]Arg) bool {
+	if line, ok := shellLine(tool, args); ok {
+		return shellWritesUnsafe(line)
+	}
 	if !anyWord(nameWords(tool), fileWriteWords) {
 		return false
 	}
@@ -226,6 +230,66 @@ func writesProtectedFile(tool string, args map[string]Arg) bool {
 		}
 	}
 	return false
+}
+
+// shellLine: a shell tool's command line as the shell runs it, in the folders its arguments name; false for any other
+// tool. A shell tool's line that can't be read is still one (its writes can't be judged: shellWritesUnsafe says so).
+func shellLine(tool string, args map[string]Arg) (string, bool) {
+	words := nameWords(tool)
+	if !isCodeTool(tool) || !anyWord(words, shellTools) || anyWord(words, otherCode) {
+		return "", false
+	}
+	command, found := "", false
+	var folders []string
+	for k, a := range args {
+		v := a.Raw
+		if v == nil {
+			v = a.Value
+		}
+		switch name := strings.ToLower(k); {
+		case shellArgs[name]:
+			line, ok := commandLine(v)
+			if !ok || found {
+				return "\x00", true
+			}
+			command, found = line, true
+		case shellDirArgs[name]:
+			dir, ok := v.(string)
+			if !ok {
+				return "\x00", true
+			}
+			if strings.TrimSpace(dir) != "" && !slices.Contains(folders, dir) {
+				folders = append(folders, dir)
+			}
+		}
+	}
+	if !found {
+		return "", false
+	}
+	slices.Sort(folders)
+	return withShellDir(command, folders), true
+}
+
+// shellWritesUnsafe: whether a planned shell call may write a file that decides what runs next, or one it doesn't name
+// in writing; true when the line can't be read. The gateway doesn't know the agent's folder, so the whole file system
+// counts as the project: a home-folder or `..` path, or a protected or computed one, waits for a person.
+func shellWritesUnsafe(line string) bool {
+	if len(line) > shellMaxLen || strings.IndexByte(line, 0) >= 0 {
+		return true
+	}
+	done := make(chan bool, 1)
+	go func() {
+		commands, ok := readShell(line, 0)
+		done <- !ok || writesProtected(line, commands, "/")
+	}()
+	timer := time.NewTimer(judgeBudget)
+	defer timer.Stop()
+	select {
+	case unsafe := <-done:
+		return unsafe
+	case <-timer.C:
+		return true
+	}
 }
 
 const outsideCodeReason = "the session has read outside content; this command or code isn't known local work, so it needs approval"

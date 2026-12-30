@@ -45,7 +45,7 @@ var (
 	shNamed = wordSet("export local declare typeset readonly read")
 	shGit   = wordSet("status diff log show add commit branch checkout switch restore stash rev-parse merge rebase blame ls-files mv " +
 		"rm init tag grep cat-file ls-tree merge-base describe shortlog rev-list for-each-ref name-rev reflog " +
-		"cherry-pick submodule apply check-ignore symbolic-ref count-objects diff-tree show-ref fetch pull ls-remote " +
+		"cherry-pick submodule check-ignore symbolic-ref count-objects diff-tree show-ref fetch pull ls-remote " +
 		"config remote worktree")
 	shGitRemoteOpts = wordSet("-q --quiet --all --prune -p --tags --no-tags --rebase --no-rebase --ff-only --unshallow " +
 		"--autostash --heads --refs --exit-code --symref -v --verbose")
@@ -110,22 +110,25 @@ var (
 	shSetsPRx       = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])[pdqQ](?:=|[ \t]+in\b|[ \t]*(?:$|[;<\n]))`)
 	shUsesPRx       = regexp.MustCompile(`\$[pdqQ]`)
 
-	shSedFlagRx    = regexp.MustCompile(`^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended|--posix|-[nEr]*i(?:\.[A-Za-z0-9]+)?|--in-place)$`)
-	shAwkOptRx     = regexp.MustCompile(`^-[Fv][^\n]`)
-	shAwkRunsRx    = regexp.MustCompile(`\||@|system|getline|inet`)
-	shDepthRx      = regexp.MustCompile(`^--depth=[0-9]+$`)
-	shRemoteRx     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
-	shRefRx        = regexp.MustCompile(`^\+?[A-Za-z0-9][A-Za-z0-9_./*:-]*$`)
-	shGitConfRx    = regexp.MustCompile(`^(?:user\.(?:name|email)|color\.[a-z]+)=[^\x00]*$`)
-	shGitGrepRx    = regexp.MustCompile(`^(?:-[A-Za-z]*O|--op)`)
-	shGhRepoOptRx  = regexp.MustCompile(`^(?:-R|--repo=)([^\x00]+)$`)
-	shGhRepoRx     = regexp.MustCompile(`^=?(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|\$[A-Za-z0-9_]+|\$\{[A-Za-z0-9_]+\})$`)
-	shGhAPIValRx   = regexp.MustCompile(`^--(?:jq|template|cache)=`)
-	shGhAPIPathRx  = regexp.MustCompile("^(?:/?[A-Za-z0-9{][^:$`]*|repos/[^:`(]*)$")
-	shPyFlagsRx    = regexp.MustCompile(`^-[IuBsEq]+$`)
-	shPyCodeRx     = regexp.MustCompile(`^-[IuBsEq]*c$`)
-	shPythonRx     = regexp.MustCompile(`^python[0-9.]*$`)
-	shSetOptRx     = regexp.MustCompile(`^(?:[-+][A-Za-z]+|pipefail|errexit|nounset|xtrace)$`)
+	shSedFlagRx   = regexp.MustCompile(`^(?:-[nErsuz]+|--quiet|--silent|--regexp-extended|--posix|-[nEr]*i(?:\.[A-Za-z0-9]+)?|--in-place)$`)
+	shAwkOptRx    = regexp.MustCompile(`^-[Fv][^\n]`)
+	shAwkRunsRx   = regexp.MustCompile(`\||@|system|getline|inet`)
+	shDepthRx     = regexp.MustCompile(`^--depth=[0-9]+$`)
+	shRemoteRx    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	shRefRx       = regexp.MustCompile(`^\+?[A-Za-z0-9][A-Za-z0-9_./*:-]*$`)
+	shGitConfRx   = regexp.MustCompile(`^(?:user\.(?:name|email)|color\.[a-z]+)=[^\x00]*$`)
+	shGitGrepRx   = regexp.MustCompile(`^(?:-[A-Za-z]*O|--op)`)
+	shGhRepoOptRx = regexp.MustCompile(`^(?:-R|--repo=)([^\x00]+)$`)
+	shGhRepoRx    = regexp.MustCompile(`^=?(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|\$[A-Za-z0-9_]+|\$\{[A-Za-z0-9_]+\})$`)
+	shGhAPIValRx  = regexp.MustCompile(`^--(?:jq|template|cache)=`)
+	shGhAPIPathRx = regexp.MustCompile("^(?:/?[A-Za-z0-9{][^:$`]*|repos/[^:`(]*)$")
+	shPyFlagsRx   = regexp.MustCompile(`^-[IuBsEq]+$`)
+	shPyCodeRx    = regexp.MustCompile(`^-[IuBsEq]*c$`)
+	shPythonRx    = regexp.MustCompile(`^python[0-9.]*$`)
+	// Only these: `set -k` makes `NAME=value` anywhere on a line an environment variable for the command.
+	shSetOptRx     = regexp.MustCompile(`^(?:[-+][eEuxvfCo]+|pipefail|errexit|nounset|xtrace|noglob|noclobber)$`)
+	shPullRefRx    = regexp.MustCompile(`(?i)(?:^|[/:+])(?:pull|merge-requests|pr)/`)
+	shNameRefRx    = regexp.MustCompile(`^[-+][A-Za-z]*n[A-Za-z]*$`)
 	shTimeRx       = regexp.MustCompile(`^[0-9.]+[smhd]?$`)
 	shXargsOptRx   = regexp.MustCompile(`^(?:-0|-r|-[nPL][0-9]*)$`)
 	shXargsAloneRx = regexp.MustCompile(`^-[nPL]$`)
@@ -414,7 +417,8 @@ func gitRemoteOk(args []string) bool {
 		if names++; names == 1 {
 			return !shRemoteRx.MatchString(a)
 		}
-		return !shRefRx.MatchString(a)
+		// someone else's change (`pull/123/head`) is outside content
+		return !shRefRx.MatchString(a) || shPullRefRx.MatchString(a)
 	})
 }
 
@@ -451,8 +455,15 @@ func gitOk(args []string) bool {
 		return len(rest) == 0 || first == "status" || first == "summary"
 	case "worktree":
 		return first == "list" || first == "add"
-	case "init": // a bare repository's hooks and config would be obeyed wherever it is
-		return !anyArg(rest, func(a string) bool { return startsAny(a, "--te", "--ba", "--se") })
+	case "init": // only these: git takes shortened options (`--b` is `--bare`, whose hooks would be obeyed)
+		for k := 0; k < len(rest); k++ {
+			if a := rest[k]; a == "-b" || a == "--initial-branch" {
+				k++
+			} else if !(a == "-q" || a == "--quiet" || strings.HasPrefix(a, "--initial-branch=") || !strings.HasPrefix(a, "-")) {
+				return false
+			}
+		}
+		return true
 	case "rebase": // `-x cmd`, also bundled: `-rx cmd`
 		return !anyArg(rest, shRebaseExecRx.MatchString)
 	case "grep":
@@ -506,17 +517,17 @@ func ghOk(args []string) bool {
 	return len(args) >= 2 && shGh[args[0]][args[1]]
 }
 
-func pythonOk(args, texts []string, verbatim bool) bool {
+func pythonOk(args, texts []string, verbatim bool, start string) bool {
 	i := 0
 	for i < len(args) && shPyFlagsRx.MatchString(args[i]) {
 		i++
 	}
 	if len(args) > i+1 && shPyCodeRx.MatchString(args[i]) {
-		return onlyEditsFiles(args[i+1], false) && !protectedIn(args[i+1])
+		return onlyEditsFiles(args[i+1], false) && !protectedIn(args[i+1], start)
 	}
 	// The script is the heredoc; piped in, it can't be seen.
 	if i >= len(args) || args[i] == "-" {
-		return len(texts) == 1 && onlyEditsFiles(texts[0], verbatim) && !protectedIn(texts[0])
+		return len(texts) == 1 && onlyEditsFiles(texts[0], verbatim) && !protectedIn(texts[0], start)
 	}
 	if len(args) == i+1 && (args[i] == "--version" || args[i] == "-V") {
 		return true
@@ -550,7 +561,7 @@ func localIf(ok bool) string {
 }
 
 // judgeShellCmd: "local", "read" (only reads, but from GitHub), or "" when the command isn't recognised.
-func judgeShellCmd(all, texts []string, verbatim bool) string {
+func judgeShellCmd(all, texts []string, verbatim bool, start string) string {
 	words, args, head := all, []string(nil), ""
 	for unwrapped := true; unwrapped; { // a loop, not recursion: `time time … time cmd` is as long as the line allows
 		i := 0
@@ -612,6 +623,10 @@ func judgeShellCmd(all, texts []string, verbatim bool) string {
 	if !toolArgsOk(head, args) || (shRunsFiles[head] && outsideArgs(args)) {
 		return ""
 	}
+	// A nameref (`declare -n G=GIT_CONFIG_GLOBAL`) sets the variable it names.
+	if (head == "declare" || head == "typeset" || head == "local") && anyArg(args, shNameRefRx.MatchString) {
+		return ""
+	}
 	// An array index in a variable's name or value is run when bash evaluates it (`declare -a 'a=([$(cmd)]=1)'`).
 	if (shNamed[head] || shArrayArgHeads[head]) && anyArg(args, func(a string) bool {
 		return strings.Contains(a, "[") && (strings.Contains(a, "$(") || strings.Contains(a, "`"))
@@ -652,7 +667,7 @@ func judgeShellCmd(all, texts []string, verbatim bool) string {
 	case head == "awk":
 		return localIf(awkOk(args))
 	case shPythonRx.MatchString(head):
-		return localIf(pythonOk(args, texts, verbatim))
+		return localIf(pythonOk(args, texts, verbatim, start))
 	case head == "node":
 		return localIf(first == "--check" || first == "--version" || (first == "--test" &&
 			!anyArg(args[1:], func(a string) bool {
@@ -680,7 +695,11 @@ func heredocsVerbatim(command string) bool {
 }
 
 // judgeLocal: "local" when every command is ordinary local work, "read" when some only read from GitHub, else "".
-func judgeLocal(command string) string {
+func judgeLocal(command string) string { return judgeLocalIn(command, "") }
+
+// judgeLocalIn: judgeLocal for a shell in the folder start, the project (a write outside it, or a temp folder, is not
+// local work).
+func judgeLocalIn(command, start string) string {
 	if len(command) > shellMaxLen || hiddenSocket(command) {
 		return ""
 	}
@@ -708,7 +727,7 @@ func judgeLocal(command string) string {
 	if strings.Contains(command, "sed") && shSetsPRx.MatchString(command) && shUsesPRx.MatchString(command) {
 		return ""
 	}
-	if expandedOption(command) || writesProtected(command, commands) {
+	if expandedOption(command) || writesProtected(command, commands, start) {
 		return ""
 	}
 	found := "local"
@@ -717,7 +736,7 @@ func judgeLocal(command string) string {
 		if unseen {
 			texts = nil
 		}
-		switch judgeShellCmd(c.words, texts, verbatim) {
+		switch judgeShellCmd(c.words, texts, verbatim, start) {
 		case "":
 			return ""
 		case "read":
@@ -744,48 +763,6 @@ var (
 	shPlainValRx   = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=-]*$`)
 	shSetOnceRx    = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$`)
 	shVarRefRx     = regexp.MustCompile(`^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})`)
-
-	// Files and folders that decide what trusted programs do: git's own (`core.fsmonitor`, hooks), shell startup
-	// files, ssh, folders on PATH, virtual environments and the config of package managers. Writing one makes the next
-	// `git status` or shell run whatever was put there, so a command that writes to one is not local.
-	// Matched without regard to case (macOS and Windows ignore it). A file named HEAD or config is a git repository's
-	// own wherever it is (`git -C r log` obeys r/config), and often another tool's config too.
-	shProtectedRx = regexp.MustCompile(`(?i)(?:^|/)\.git(?:/|$)|(?:^|/)\.gitconfig$|(?:^|/)\.config/(?:git|gh|fish)(?:/|$)|(?:^|/)\.ssh(?:/|$)` +
-		`|(?:^|/)(?:HEAD|config)$` +
-		`|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin` +
-		`|zlogout|inputrc|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\.yml|pypirc|tool-versions)$|(?:^|/)\.oh-my-zsh(?:/|$)` +
-		`|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$|(?:^|/)rust-toolchain(?:\.toml)?$` +
-		`|(?:^|/)\.?mise(?:\.local)?\.toml$|(?:^|/)go/env$` +
-		`|(?:^|/)pip\.conf$|(?:^|/)\.?venv(?:/|$)|(?:^|/)(?:site|dist)-packages(?:/|$)|\.pth$` +
-		`|(?:^|/)(?:site|user)customize\.py$|(?:^|/)node_modules/\.bin(?:/|$)|(?:^|/)shims(?:/|$)` +
-		`|(?:^|/)(?:usr/local|opt/homebrew|usr|\.local|\.cargo|go|\.npm-global|\.bun|\.deno|\.yarn|\.volta` +
-		`|\.linuxbrew|\.nvm/versions/node/[^/]+)/s?bin(?:/|$)` +
-		`|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)`)
-	// Inline code that builds a file name: the line names something on that list.
-	shLooseProtectedRx = regexp.MustCompile(`(?i)git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config|head|hook|shim|toolchain|tool-versions|mise|alias|/env\b`)
-	// Options that name a file a program writes, wherever they appear (parity: known_local._OUT_OPTIONS).
-	shOutOptions  = wordSet("--output --out --outfile --outdir --out-file --out-dir --output-file -fprint -fprint0 -fprintf -fls")
-	shOutOptionRx = regexp.MustCompile(`(?is)^--(?:output|out)[A-Za-z-]*=(.*)$`)
-	// Programs whose `-o FILE` (or `-oFILE`) is the file they write; elsewhere `-o` means something else (`grep -o`).
-	shDashOWrites = wordSet("sort go base64 tree git cargo tsc")
-	// Programs whose plain arguments include the file they write: `uniq IN OUT`, `xxd [-r] IN OUT`.
-	shWritesArgs = wordSet("uniq xxd")
-	// Variables whose value isn't the agent's to choose: a write under one is judged by the rest of its path.
-	shEnvDirs      = map[string]string{"TMPDIR": "tmp", "TMP": "tmp", "TEMP": "tmp", "RUNNER_TEMP": "tmp", "PWD": ".", "HOME": "~"}
-	shBraceListRx  = regexp.MustCompile(`\{([^{}]*,[^{}]*)\}`)
-	shBraceRangeRx = regexp.MustCompile(`\{([0-9]+)\.\.[0-9]+\}`)
-	shAbsPathRx    = regexp.MustCompile(`^(?:[/~]|\$HOME\b|\$\{HOME\})`)
-	shRebaseExecRx = regexp.MustCompile(`^(?:-[A-Za-z]*x|--ex)`)
-	shAwkPrintToRx = regexp.MustCompile(`printf?\b[^;{}]*>`)
-	shWriters      = wordSet("cp mv ln install tee touch mkdir")
-	shEnters       = wordSet("cd pushd") // matter only when the line also writes: `cd .git/hooks && cat > pre-commit`
-	shOutRx        = regexp.MustCompile(`>{1,2}[|&]?[ \t]*([^ \t\r\n;|&()<>]+)`)
-	shWritesRx     = regexp.MustCompile(`\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|\.rename|\.replace|copy|move`)
-	shHomeRx       = regexp.MustCompile(`^(?:~[^/]*|\$HOME|\$\{HOME\})/`)
-	shHomeBinRx    = regexp.MustCompile(`(?i)^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)`)
-	shDynamicRx    = regexp.MustCompile("[$`*?\\[{\x01]")
-	shSedInPlaceRx = regexp.MustCompile(`^(?:-[nErsuz]*i[\s\S]*|--in-place[\s\S]*)$`)
-	shStripQuotes  = strings.NewReplacer(`"`, "", "'", "", `\`, "")
 )
 
 const shExpands = "*?[]{},$~"
@@ -819,7 +796,7 @@ func substitutionEnd(src string, i int) int {
 	return shellClosing(src, i+2, 0) + 1
 }
 
-func maskDouble(src string, i int, out *strings.Builder, extra string) int {
+func maskDouble(src string, i int, out *strings.Builder, extra string, aligned bool) int {
 	for i < len(src) {
 		c := src[i]
 		switch {
@@ -838,7 +815,15 @@ func maskDouble(src string, i int, out *strings.Builder, extra string) int {
 			out.WriteString(strings.Repeat("_", j-i-1))
 			i = j
 		case c == '$':
-			if v := shVarRefRx.FindStringSubmatch(src[i:]); v != nil { // a plain variable keeps its name
+			if v := shVarRefRx.FindStringSubmatch(src[i:]); aligned { // every byte where it was: `$n` and `${n}` differ
+				out.WriteByte('\x01')
+				if v != nil {
+					out.WriteString(strings.Repeat("v", len(v[0])-1))
+					i += len(v[0])
+				} else {
+					i++
+				}
+			} else if v != nil { // a plain variable keeps its name
 				out.WriteByte('\x01')
 				out.WriteString(v[1] + v[2])
 				out.WriteByte('\x02')
@@ -858,7 +843,10 @@ func maskDouble(src string, i int, out *strings.Builder, extra string) int {
 // maskShell: the line as the reader sees it, with expansion marked: `$` where the shell expands and splits the result,
 // \x01 where double quotes keep it one word, and quoted `*?[]{}` made plain. Heredoc bodies are copied as they are.
 // extra: bytes also made plain inside quotes, heredoc bodies and comments (`<>`, to find real redirects).
-func maskShell(src, extra string) (string, bool) {
+func maskShell(src, extra string) (string, bool) { return maskShellMode(src, extra, false) }
+
+// maskShellMode: maskShell; aligned: every byte stays where it is in src, so a position in one is the same in the other.
+func maskShellMode(src, extra string, aligned bool) (string, bool) {
 	var out strings.Builder
 	type heredoc struct {
 		delim string
@@ -912,7 +900,7 @@ func maskShell(src, extra string) (string, bool) {
 				start = i + 2
 			}
 			out.WriteString(src[i:start])
-			j := maskDouble(src, start, &out, extra)
+			j := maskDouble(src, start, &out, extra, aligned)
 			if j < 0 {
 				return "", false
 			}
@@ -1078,9 +1066,127 @@ func expandedOption(command string) bool {
 
 // ---------------------------------------------------------------- writes that change what runs later
 
-// protectedPath: whether writing this file or folder changes what trusted programs run (see shProtectedRx).
-func protectedPath(path string) bool {
-	p := strings.TrimPrefix(shStripQuotes.Replace(path), "file://")
+var (
+	// Files and folders that decide what trusted programs do: git's own (`core.fsmonitor`, hooks), shell startup
+	// files, ssh, folders on PATH, virtual environments, agent and editor settings and the config of package managers.
+	// Writing one makes the next `git status` or shell run whatever was put there, so a command that writes to one is
+	// not local. Matched without regard to case (macOS and Windows ignore it). A file named HEAD makes a folder a git
+	// repository (`git -C r log` obeys r/config), so writing one is protected anywhere.
+	shProtectedRx = regexp.MustCompile(`(?i)(?:^|/)\.git(?:/|$)|(?:^|/)\.gitconfig$|(?:^|/)\.config/(?:git|gh|fish|systemd|autostart|nvim|uv|pnpm)(?:/|$)` +
+		`|(?:^|/)\.ssh(?:/|$)|(?:^|/)HEAD$|(?:^|/)\.(?:aws|kube)/(?:config|credentials)$|(?:^|/)\.docker/config\.json$` +
+		`|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin` +
+		`|zlogout|inputrc|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\.yml|pypirc|tool-versions|condarc|gemrc|terraformrc` +
+		`|vimrc|gvimrc|exrc|emacs)$|(?:^|/)\.(?:oh-my-zsh|vim|emacs\.d)(?:/|$)|(?:^|/)Library/Launch(?:Agents|Daemons)(?:/|$)` +
+		`|(?:^|/)\.gradle/init\.d(?:/|$)|(?:^|/)\.gradle/init\.gradle(?:\.kts)?$|(?:^|/)uv\.toml$` +
+		`|(?:^|/)\.claude/(?:settings(?:\.local)?\.json|hooks|commands|agents|skills|plugins)(?:/|$)|(?:^|/)\.mcp\.json$` +
+		`|(?:^|/)\.(?:codex|gemini|cursor|windsurf|codeium)/(?:config\.toml|settings\.json|mcp\.json|hooks(?:\.json)?)(?:/|$)` +
+		`|(?:^|/)\.vscode/(?:settings|tasks|launch|extensions)\.json$|(?:^|/)\.envrc$` +
+		`|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$|(?:^|/)rust-toolchain(?:\.toml)?$` +
+		`|(?:^|/)\.?mise(?:\.local)?\.toml$|(?:^|/)go/env$` +
+		`|(?:^|/)pip\.conf$|(?:^|/)\.?venv(?:/|$)|(?:^|/)(?:site|dist)-packages(?:/|$)` +
+		`|(?:^|/)(?:site|user)customize\.py$|(?:^|/)node_modules/\.bin(?:/|$)|(?:^|/)shims(?:/|$)` +
+		`|(?:^|/)(?:usr/local|opt/homebrew|usr|\.local|\.cargo|go|\.npm-global|\.bun|\.deno|\.yarn|\.volta` +
+		`|\.linuxbrew|\.nvm/versions/node/[^/]+)/s?bin(?:/|$)` +
+		`|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)`)
+	// Inline code that builds a file name: the code names something on that list. Matched on asciiOnly text: Go's
+	// (?i) also folds letters outside ASCII (the Kelvin sign is a k), Python's and JavaScript's don't.
+	shLooseProtectedRx = regexp.MustCompile(`(?i)git|ssh|\.[A-Za-z0-9_]*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth` +
+		`|customize|config|head|hook|shim|toolchain|tool-versions|mise|alias|/env\b|launch|systemd|autostart|vim|emacs|gradle|docker`)
+	// Names that are protected only inside a particular folder (`~/.config` + `fish`, `node_modules` + `.bin`): what
+	// copying or moving a folder's contents into that folder can create. Names protected anywhere are checked when made.
+	shChildNames = strings.Fields("git gh fish systemd autostart nvim uv pnpm .bin bin sbin shims LaunchAgents LaunchDaemons init.d init.gradle " +
+		"config config.toml credentials config.json env site-packages dist-packages hooks")
+	shWriters = wordSet("cp mv ln install tee touch mkdir")
+	shEnters  = wordSet("cd pushd popd") // where the line's later relative writes land
+	// Programs that can write a file through an option or an argument (the rest of the local programs only read):
+	// their options that name a file, a folder or a report are write targets (`--junitxml=`, `--outputFile f`).
+	shWriteCapable = wordSet("tsc eslint ruff mypy black pytest jest vitest gofmt gitleaks shellcheck actionlint go cargo npm pnpm yarn bun " +
+		"make prettier git sort tree base64 xxd uniq mktemp node tee cp mv ln install mkdir touch sed")
+	shOutNameRx  = regexp.MustCompile(`(?i)^-?-[A-Za-z0-9-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file|dir|path|prefix)[A-Za-z0-9-]*$`)
+	shFindWrites = wordSet("-fprint -fprint0 -fprintf -fls")
+	// Options with those words that take a setting, not a file (`--output-format json`, `--report-level 2`).
+	shNotAFileRx = regexp.MustCompile(`(?i)format|level|style|mode|type|kind|colou?r|encoding|limit|max|min|only|size|count|name$`)
+	// Programs whose single-dash words are long options (`go test -coverprofile=c.out`).
+	shSingleDashLong = wordSet("go gitleaks actionlint gofmt")
+	// Programs whose `-o FILE` (or `-oFILE`) is the file they write; elsewhere `-o` means something else (`grep -o`).
+	shDashOWrites = wordSet("sort go base64 tree git cargo tsc eslint ruff")
+	// Programs whose plain arguments include the file they write: `uniq IN OUT`, `xxd [-r] IN OUT`, `mktemp TEMPLATE`.
+	shWritesArgs = wordSet("uniq xxd mktemp")
+	// Variables whose value isn't the agent's to choose: a write under one is judged by the rest of its path.
+	shEnvDirs = map[string]string{"TMPDIR": "/tmp", "TMP": "/tmp", "TEMP": "/tmp", "RUNNER_TEMP": "/tmp", "PWD": ".", "HOME": "~"}
+	// Where a write is not the project's and still harmless: temp folders, and the terminal.
+	shTempRx       = regexp.MustCompile(`^/(?:private/)?(?:tmp|var/tmp|var/folders)(?:/|$)|^/dev/(?:null|stdout|stderr|tty|fd/[0-9]+)$`)
+	shBraceListRx  = regexp.MustCompile(`\{([^{}]*,[^{}]*)\}`)
+	shBraceRangeRx = regexp.MustCompile(`\{([0-9]+)\.\.[0-9]+\}`)
+	shRebaseExecRx = regexp.MustCompile(`^(?:-[A-Za-z]*x|--ex)`)
+	shAwkPrintToRx = regexp.MustCompile(`printf?\b[^;{}]*>`)
+	shOutRx        = regexp.MustCompile(`>{1,2}[|&]?[ \t]*([^ \t\r\n;|&()<>]+)`)
+	shWritesRx     = regexp.MustCompile(`\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|\.rename|\.replace|copy|move|symlink`)
+	shHomeRx       = regexp.MustCompile(`^(?:~[^/]*|\$HOME|\$\{HOME\})/`)
+	shHomeBinRx    = regexp.MustCompile(`(?i)^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)`)
+	shSedInPlaceRx = regexp.MustCompile(`^(?:-[nErsuz]*i[\s\S]*|--in-place[\s\S]*)$`)
+	shSedScriptRx  = regexp.MustCompile(`^(?:-[nErsuz]*[ef][\s\S]+|--expression=[\s\S]*|--file=[\s\S]*)$`)
+	shStripQuotes  = strings.NewReplacer(`"`, "", "'", "", `\`, "")
+	shWinTailRx    = regexp.MustCompile(`::?\$[A-Za-z_]*$|[. ]+$`)
+	shShortNameRx  = regexp.MustCompile(`(?:^|/)[^/]*~[0-9]+(?:/|$)`)
+	shDriveRx      = regexp.MustCompile(`^[A-Za-z]:\\`)
+	shUnquotedDoc  = regexp.MustCompile(`<<-?[ \t]*[^'"\\ \t<]`)
+	shGlobRx       = regexp.MustCompile(`[*?\[]`)
+	shDynamicRx    = regexp.MustCompile("[$`\x01]")
+)
+
+// asciiOnly: s with every byte outside ASCII made \x7f, which no rule matches, for the (?i) rules (see shLooseProtectedRx).
+func asciiOnly(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 0x80 {
+			b[i] = 0x7f
+		}
+	}
+	return string(b)
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func winName(part string) string {
+	for {
+		cut := shWinTailRx.ReplaceAllString(part, "")
+		if cut == part {
+			return part
+		}
+		part = cut
+	}
+}
+
+// protectedPath: whether writing this file or folder changes what trusted programs run (see shProtectedRx). fileTool:
+// the path comes from a file tool, not a shell word, so a backslash separates folders (Windows) instead of escaping.
+func protectedPath(path string, fileTool bool) bool {
+	var p string
+	if fileTool || shDriveRx.MatchString(path) {
+		p = strings.ReplaceAll(path, `\`, "/")
+	} else {
+		p = shStripQuotes.Replace(path)
+	}
+	p = strings.TrimPrefix(p, "file://")
+	// Windows reads `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`, and `GIT~1` is a short name for it. A
+	// name with other than ASCII may fold to a protected one where the file system ignores case: it counts as one.
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		if part != "." && part != ".." {
+			parts[i] = winName(part)
+		}
+	}
+	p = strings.Join(parts, "/")
+	if shShortNameRx.MatchString(p) || hasNonASCII(p) {
+		return true
+	}
 	if shHomeRx.MatchString(p) && !shHomeBinRx.MatchString(p) {
 		p = p[strings.IndexByte(p, '/')+1:]
 	}
@@ -1094,10 +1200,12 @@ var (
 	// A patch names its files in its text (Codex apply_patch, unified diffs), to the end of the line: a name can have
 	// spaces. Parity: known_local.PATCH_PATH_RE.
 	patchPathRx = regexp.MustCompile(`(?m)^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ (?:b/)?|--- (?:a/)?)[ \t]*([^\t\r\n]*[^\t\r\n ])`)
-	// Argument names that hold a file or folder; under another name, a value counts only if it looks like a path.
-	pathKeyRx  = regexp.MustCompile(`(?i)path|file|dest|target|dir|folder|uri|url|location|output|^out$|^new|^to$|^name$`)
-	pathLikeRx = regexp.MustCompile(`^(?:[./~]|file://|[^:]*/)`)
-	whiteRx    = regexp.MustCompile(`\s`)
+	// Argument names that hold a file or folder; under another name, a value counts only if it looks like a path, and
+	// never under a name for text (Edit's `new_string` may well read `.venv/`). Matched on asciiOnly names.
+	textKeyRx  = regexp.MustCompile(`(?i)string|content|text|body|message|code|data|source|description|comment|query`)
+	pathKeyRx  = regexp.MustCompile(`(?i)path|file|dest|target|dir|folder|uri|url|location|output|^out$|^new$|^new_?(?:name|location)$|^to$|^name$`)
+	pathLikeRx = regexp.MustCompile(`^(?:[./~\\]|file://|[A-Za-z]:\\|[^:]*/)`)
+	whiteRx    = regexp.MustCompile(`[ \t\r\n\f\v]`)
 )
 
 // protectedWriteIn: whether a file tool's arguments name a protected file: in any field, nested or JSON-encoded, and
@@ -1129,25 +1237,52 @@ func protectedWriteIn(value any, key string) bool {
 		}
 		if strings.Contains(text, "\n") || patchPathRx.FindStringIndex(text) != nil && patchPathRx.FindStringIndex(text)[0] == 0 {
 			for _, m := range patchPathRx.FindAllStringSubmatch(text, -1) {
-				if protectedPath(m[1]) {
+				if protectedPath(m[1], true) {
 					return true
 				}
 			}
 			return false
 		}
-		if pathKeyRx.MatchString(key) || (!whiteRx.MatchString(text) && pathLikeRx.MatchString(text)) {
-			return protectedPath(text)
+		k := asciiOnly(key)
+		if textKeyRx.MatchString(k) && !pathKeyRx.MatchString(k) {
+			return false
+		}
+		if pathKeyRx.MatchString(k) || (!whiteRx.MatchString(text) && pathLikeRx.MatchString(text)) {
+			return protectedPath(text, true)
 		}
 	}
 	return false
 }
 
-// setPaths: variables the line sets once, to one written-out word, and sets in no other way: their value is known.
-func setPaths(commands []*shellCmd) map[string]string {
+// firstVarUse: where `$NAME` or `${NAME}` (not followed by more of a name) first appears in s, or -1.
+func firstVarUse(s, name string) int {
+	best := -1
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' {
+			continue
+		}
+		end := -1
+		if strings.HasPrefix(s[i+1:], name) {
+			end = i + 1 + len(name)
+		} else if strings.HasPrefix(s[i+1:], "{"+name+"}") {
+			end = i + 3 + len(name)
+		}
+		if end >= 0 && !shellWordAt(s, end) {
+			best = i
+			break
+		}
+	}
+	return best
+}
+
+// setPaths: variables the line sets once, to one written-out word, as a command of its own (not `F=a cmd`, not inside
+// `( )`), before any use, and sets in no other way: their value is known. The rest it sets are in reset.
+func setPaths(command string, commands []*shellCmd) (map[string]string, map[string]bool) {
 	values, other := map[string]map[string]bool{}, map[string]bool{}
 	for _, c := range commands {
+		pure := !anyArg(c.words, func(w string) bool { return !shAssignRx.MatchString(w) })
 		for _, w := range c.words {
-			if m := shSetOnceRx.FindStringSubmatch(w); m != nil && shPlainValRx.MatchString(m[2]) {
+			if m := shSetOnceRx.FindStringSubmatch(w); m != nil && pure && shPlainValRx.MatchString(m[2]) {
 				if values[m[1]] == nil {
 					values[m[1]] = map[string]bool{}
 				}
@@ -1161,32 +1296,50 @@ func setPaths(commands []*shellCmd) map[string]string {
 	}
 	known := map[string]string{}
 	for name, v := range values {
-		if len(v) == 1 && !other[name] {
+		if len(v) != 1 || other[name] {
+			other[name] = true
+			continue
+		}
+		assigned := regexp.MustCompile(`(?:^|[;&|\n]|&&|\|\|)[ \t]*` + name + `=`).FindStringIndex(command)
+		used := firstVarUse(command, name)
+		if assigned != nil && (used < 0 || used > assigned[0]) {
 			for value := range v {
 				known[name] = value
 			}
+		} else {
+			other[name] = true
 		}
 	}
-	return known
+	return known, other
 }
 
-// putKnown: path with `$NAME`, `${NAME}` and \x01NAME\x02 of known variables replaced by their values.
-func putKnown(path string, known map[string]string) string {
+// putKnown: path with `$NAME`, `${NAME}` and \x01NAME\x02 of known variables (and of shEnvDirs the line doesn't set)
+// replaced by their values.
+func putKnown(path string, known map[string]string, reset map[string]bool) string {
+	value := func(name string) (string, bool) {
+		if v, ok := known[name]; ok {
+			return v, true
+		}
+		if v, ok := shEnvDirs[name]; ok && !reset[name] {
+			return v, true
+		}
+		return "", false
+	}
 	var out strings.Builder
 	for i := 0; i < len(path); {
 		switch {
 		case path[i] == '$':
 			if v := shVarRefRx.FindStringSubmatch(path[i:]); v != nil && !shellWordAt(path, i+len(v[0])) {
-				if value, ok := known[v[1]+v[2]]; ok {
-					out.WriteString(value)
+				if val, ok := value(v[1] + v[2]); ok {
+					out.WriteString(val)
 					i += len(v[0])
 					continue
 				}
 			}
 		case path[i] == '\x01':
 			if end := strings.IndexByte(path[i:], '\x02'); end > 0 {
-				if value, ok := known[path[i+1:i+end]]; ok {
-					out.WriteString(value)
+				if val, ok := value(path[i+1 : i+end]); ok {
+					out.WriteString(val)
 					i += end + 1
 					continue
 				}
@@ -1220,25 +1373,131 @@ func braces(path string) []string {
 	return append(out, todo...)
 }
 
-// dangerousTarget: a write to a protected file, or to one the shell works out (a glob, a substitution, a variable
-// the line doesn't set to a written-out word): `.g[i]t/config` and `"$(printf .g; printf it)"/hooks` are .git's.
-// Known variables (their value written out in the line) are put in first.
-func dangerousTarget(path string, known map[string]string) bool {
-	path = putKnown(path, known)
-	for _, p := range braces(path) {
-		if shDynamicRx.MatchString(p) || protectedPath(p) {
+// normPath: path with `.`, `..` and repeated slashes worked out, as the file system reads them; `/` and `~` stay roots.
+func normPath(path string) string {
+	rooted := strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~")
+	var parts []string
+	for i, part := range strings.Split(path, "/") {
+		if (part == "" || part == ".") && !(i == 0 && part == "" && strings.HasPrefix(path, "/")) {
+			continue
+		}
+		if part == ".." {
+			if len(parts) > 0 && parts[len(parts)-1] != ".." && !(len(parts) == 1 && rooted) {
+				parts = parts[:len(parts)-1]
+			} else if !rooted {
+				parts = append(parts, "..")
+			}
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if strings.HasPrefix(path, "/") {
+		if len(parts) > 0 && parts[0] == "" {
+			parts = parts[1:]
+		}
+		return "/" + strings.Join(parts, "/")
+	}
+	if len(parts) == 0 {
+		return "."
+	}
+	return strings.Join(parts, "/")
+}
+
+func resolvePath(base, path string) string {
+	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") || base == "" {
+		return normPath(path)
+	}
+	return normPath(strings.TrimRight(base, "/") + "/" + path)
+}
+
+// outsideProject: whether a resolved path is outside the project (the agent's folder, start) and the temp folders.
+func outsideProject(path, start string) bool {
+	if strings.HasPrefix(path, "~") {
+		return true
+	}
+	if strings.HasPrefix(path, "/") {
+		if shTempRx.MatchString(path) {
+			return false
+		}
+		root := ""
+		if strings.HasPrefix(start, "/") {
+			root = normPath(start)
+		}
+		return !(root != "" && (path == root || strings.HasPrefix(path, strings.TrimRight(root, "/")+"/")))
+	}
+	return path == ".." || strings.HasPrefix(path, "../")
+}
+
+// lineWrites: the files one command line could write, judged together: each must be a written-out path in the project
+// or a temp folder, and not one that decides what trusted programs run.
+type lineWrites struct {
+	known         map[string]string
+	reset         map[string]bool
+	start         string
+	globs, braced bool
+	bases         []string
+}
+
+func newLineWrites(command string, commands []*shellCmd, start string) *lineWrites {
+	w := &lineWrites{start: start, bases: []string{start}}
+	w.known, w.reset = setPaths(command, commands)
+	// The shell expands `*?[` and `{` only where they aren't quoted: `mkdir -p "app/[slug]"` names one folder.
+	masked, ok := maskShell(command, "<>")
+	w.globs = !ok || shGlobRx.MatchString(masked)
+	w.braced = !ok || strings.Contains(masked, "{")
+	return w
+}
+
+func (w *lineWrites) dynamic(path string) bool {
+	return shDynamicRx.MatchString(path) || (w.globs && shGlobRx.MatchString(path)) || (w.braced && strings.Contains(path, "{"))
+}
+
+func (w *lineWrites) unsafe(target string) bool {
+	target = putKnown(target, w.known, w.reset)
+	expanded := []string{target}
+	if w.braced {
+		expanded = braces(target)
+	}
+	for _, p := range expanded {
+		if w.dynamic(p) || protectedPath(p, false) {
+			return true
+		}
+		for _, base := range w.bases {
+			if w.dynamic(base) {
+				return true
+			}
+			if r := resolvePath(base, p); protectedPath(r, false) || outsideProject(r, w.start) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// linkSource: `ln`'s target is not written, but a link to a protected folder makes a second name for it.
+func (w *lineWrites) linkSource(source string) bool {
+	for _, p := range braces(putKnown(source, w.known, w.reset)) {
+		if w.dynamic(p) || protectedPath(p, false) {
 			return true
 		}
 	}
 	return false
 }
 
-// joinedPath: path as seen from folder; an absolute or home path stays itself.
-func joinedPath(folder, path string) string {
-	if shAbsPathRx.MatchString(path) {
-		return path
+// into: copying or moving source into the folder dest creates dest/<name>: `mv fish ~/.config/`.
+func (w *lineWrites) into(dest, source string) bool {
+	trimmed := strings.TrimRight(source, "/")
+	name := trimmed[strings.LastIndexByte(trimmed, '/')+1:]
+	folder := strings.TrimRight(dest, "/")
+	if name != "" && name != "." && name != ".." && !w.dynamic(name) {
+		return w.unsafe(folder + "/" + name)
 	}
-	return strings.TrimRight(folder, "/") + "/" + path
+	for _, n := range shChildNames { // the folder's contents: any name
+		if w.unsafe(folder+"/"+n) && !protectedPath(n, false) {
+			return true
+		}
+	}
+	return false
 }
 
 // commandHead: a command's program and arguments as judgeShellCmd reads them: past assignments, `time`, `nohup`,
@@ -1271,15 +1530,29 @@ func commandHead(words []string) (string, []string) {
 // outTargets: the files a command's options or arguments say it writes.
 func outTargets(head string, args []string) []string {
 	var out []string
+	if !shWriteCapable[head] && head != "find" && !shPythonRx.MatchString(head) {
+		return out
+	}
 	for i, a := range args {
-		if shOutOptions[strings.ToLower(a)] || (a == "-o" && shDashOWrites[head]) {
+		name, value, eq := strings.Cut(a, "=")
+		long := strings.HasPrefix(a, "--") || (shSingleDashLong[head] && strings.HasPrefix(a, "-") && len(name) > 2)
+		switch {
+		case long && shOutNameRx.MatchString(asciiOnly(name)) && !shNotAFileRx.MatchString(asciiOnly(name)):
+			if eq {
+				out = append(out, value)
+			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				out = append(out, args[i+1])
+			}
+		case shDashOWrites[head] && a == "-o":
 			if i+1 < len(args) {
 				out = append(out, args[i+1])
 			}
-		} else if m := shOutOptionRx.FindStringSubmatch(a); m != nil {
-			out = append(out, m[1])
-		} else if shDashOWrites[head] && strings.HasPrefix(a, "-o") && len(a) > 2 {
+		case shDashOWrites[head] && strings.HasPrefix(a, "-o") && !strings.HasPrefix(a, "--"):
 			out = append(out, a[2:])
+		case (head == "gitleaks" && a == "-r") || (head == "find" && shFindWrites[a]):
+			if i+1 < len(args) {
+				out = append(out, args[i+1])
+			}
 		}
 	}
 	if shWritesArgs[head] {
@@ -1292,107 +1565,365 @@ func outTargets(head string, args []string) []string {
 	return out
 }
 
-// protectedIn: whether inline code that writes files names a protected one (or builds a name).
-func protectedIn(code string) bool {
-	return shWritesRx.MatchString(code) && shLooseProtectedRx.MatchString(code)
-}
-
-func writesProtected(command string, commands []*shellCmd) bool {
-	known := setPaths(commands)
-	for name, value := range shEnvDirs {
-		if _, set := known[name]; !set {
-			known[name] = value
+// sedFiles: the files `sed -i` edits: its plain words past the script (`-e S`, `-f F` or the first plain word). BSD sed
+// reads a word after `-i` as a backup suffix (`-i ”`, `-i .bak`) and GNU sed as the script: both readings count.
+func sedFiles(args []string, bsd bool) []string {
+	var files []string
+	script := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-e" || a == "-f" || a == "--expression" || a == "--file":
+			script = true
+			i++
+		case shSedScriptRx.MatchString(a):
+			script = true
+		case bsd && a == "-i" && i+1 < len(args) && (args[i+1] == "" || strings.HasPrefix(args[i+1], ".")):
+			files = append(files, sedFiles(args, false)...)
+			i++
+		case !strings.HasPrefix(a, "-") || a == "-":
+			if script {
+				files = append(files, a)
+			} else {
+				script = true
+			}
 		}
 	}
-	// Redirects as the shell sees them: not a `>` inside quotes, a heredoc or a comment.
+	return files
+}
+
+// gitRest: git's arguments past its own options (`-C dir`, `-c name=value`, `--no-pager`).
+func gitRest(args []string) []string {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		if args[i] == "-C" || args[i] == "-c" {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	return from(args, i)
+}
+
+// substitutions: the text of every `$(…)` and `…` the shell runs (a redirect in one writes a file too): where the mask
+// marks one, and anywhere in a line with an unquoted heredoc, whose body the shell expands.
+func substitutions(command string) []string {
+	masked, ok := maskShellMode(command, "", true)
+	if !ok || len(masked) != len(command) || shUnquotedDoc.MatchString(command) {
+		return rawSubstitutions(command)
+	}
+	var out []string
+	for i, n := 0, len(masked); i < n-1; {
+		if (masked[i] == '$' || masked[i] == '\x01') && masked[i+1] == '_' {
+			j := i + 1
+			for j < n && masked[j] == '_' {
+				j++
+			}
+			piece := command[i:j]
+			if strings.HasPrefix(piece, "$(") && strings.HasSuffix(piece, ")") {
+				out = append(out, piece[2:len(piece)-1])
+			} else if len(piece) >= 2 && piece[0] == '`' && piece[len(piece)-1] == '`' {
+				out = append(out, piece[1:len(piece)-1])
+			}
+			i = j
+		} else {
+			i++
+		}
+	}
+	return out
+}
+
+func rawSubstitutions(command string) []string {
+	var out []string
+	for i, n := 0, len(command); i < n; {
+		switch {
+		case strings.HasPrefix(command[i:], "$(") && !strings.HasPrefix(command[i:], "$(("):
+			depth, j := 1, i+2
+			for j < n && depth > 0 {
+				switch command[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+				j++
+			}
+			out = append(out, command[i+2:j-1])
+			i += 2
+		case command[i] == '`':
+			j := strings.IndexByte(command[i+1:], '`')
+			if j < 0 {
+				return out
+			}
+			out = append(out, command[i+1:i+1+j])
+			i += j + 2
+		default:
+			i++
+		}
+	}
+	return out
+}
+
+func redirects(command string, depth int) []string {
 	text, ok := maskShell(command, "<>")
 	if !ok {
 		text = command
 	}
-	var targets []string
+	var found []string
 	for _, m := range shOutRx.FindAllStringSubmatch(text, -1) {
 		if t := m[1]; t != "/dev/null" && t != "-" && !allDigits(t) {
-			targets = append(targets, t)
+			found = append(found, t)
 		}
 	}
+	if depth < 4 {
+		subs := substitutions(command)
+		for _, inner := range subs[:min(len(subs), 32)] { // their text is masked away above
+			found = append(found, redirects(inner, depth+1)...)
+		}
+	}
+	return found
+}
+
+// protectedIn: whether inline code may write a file it doesn't name in writing, or names a protected one.
+func protectedIn(code, start string) bool {
+	return shWritesRx.MatchString(code) && (shLooseProtectedRx.MatchString(asciiOnly(code)) || !writtenPathsOk(code, start))
+}
+
+var (
+	// Calls that write a file, and where the file's name is: the first argument, or the object the method is on.
+	pyWriteCallRx = regexp.MustCompile(`\b(open|io\.open|os\.open|codecs\.open|os\.(?:rename|replace|renames|link|symlink|makedirs|mkdir|mkfifo|truncate)` +
+		`|shutil\.(?:copy[A-Za-z0-9_]*|move))[ \t]*\(` +
+		`|\.(write_text|write_bytes|touch|mkdir|rename|replace|symlink_to|hardlink_to|open)[ \t]*\(`)
+	pyNamedRx     = regexp.MustCompile(`^(?:(?:pathlib\.)?Path[ \t]*\()?[ \t]*[rR]?(?:'([^'\\\n]*)'|"([^"\\\n]*)")[ \t]*\)?$`)
+	pyAssignRx    = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=([^\n]*)$`)
+	pyReboundRx   = regexp.MustCompile(`\b(?:for|as|global|nonlocal)[ \t]+([A-Za-z_][A-Za-z0-9_]*)|\b([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:[-+*/%|&^]|:)=`)
+	pyReadModeRx  = regexp.MustCompile(`^(?:mode[ \t]*=[ \t]*)?[rR]?['"][rbt]*['"]$`)
+	pyReadMode2Rx = regexp.MustCompile(`^(?:mode[ \t]*=[ \t]*)?['"][rbt]*['"]$`)
+	pyReceiverRx  = regexp.MustCompile(`((?:(?:pathlib\.)?Path[ \t]*\([^()]*\))|[A-Za-z_][A-Za-z0-9_]*)[ \t]*\.$`)
+)
+
+const pySpace = " \t\n\r\f\v"
+
+// pyArgs: the top-level arguments of the call whose `(` is at code[i].
+func pyArgs(code string, i int) []string {
+	depth, start := 0, i+1
+	var args []string
+	for j := i; j < len(code); j++ {
+		switch c := code[j]; {
+		case c == '(' || c == '[' || c == '{':
+			depth++
+		case c == ')' || c == ']' || c == '}':
+			depth--
+			if depth == 0 {
+				return append(args, strings.Trim(code[start:j], pySpace))
+			}
+		case c == ',' && depth == 1:
+			args = append(args, strings.Trim(code[start:j], pySpace))
+			start = j + 1
+		case c == '\'' || c == '"':
+			if k := strings.IndexByte(code[j+1:], c); k >= 0 {
+				j += k + 1
+			} else {
+				j = len(code)
+			}
+		}
+	}
+	return args
+}
+
+// writtenPathsOk: every file the code writes is named by a string written out in it (or a name set once to one, or a
+// `Path('…')`), and is one the shell rules would let a command write: no name built at run time.
+func writtenPathsOk(code, start string) bool {
+	literal, counts := map[string]string{}, map[string]int{}
+	statements := strings.ReplaceAll(strings.ReplaceAll(code, "\r", "\n"), ";", "\n") // one statement each
+	for _, m := range pyAssignRx.FindAllStringSubmatch(statements, -1) {
+		rest := m[2]
+		if rest == "" || rest[0] == '=' { // `x == y` compares
+			continue
+		}
+		counts[m[1]]++
+		if value := strings.Trim(rest, " \t"); value != "" {
+			if v := pyNamedRx.FindStringSubmatch(value); v != nil {
+				literal[m[1]] = v[1] + v[2]
+			}
+		}
+	}
+	for _, m := range pyReboundRx.FindAllStringSubmatch(code, -1) {
+		counts[m[1]+m[2]] += 2
+	}
+	named := func(expr string) (string, bool) {
+		expr = strings.Trim(expr, pySpace)
+		if m := pyNamedRx.FindStringSubmatch(expr); m != nil {
+			return m[1] + m[2], true
+		}
+		if shNameRx.MatchString(expr) && counts[expr] == 1 {
+			v, ok := literal[expr]
+			return v, ok
+		}
+		return "", false
+	}
+	for _, m := range pyWriteCallRx.FindAllStringSubmatchIndex(code, -1) {
+		args := pyArgs(code, m[1]-1)
+		var paths []string
+		if m[2] >= 0 { // a function: the file is its first argument (both, for a copy or a move)
+			fn := code[m[2]:m[3]]
+			if fn == "open" || fn == "io.open" || fn == "codecs.open" {
+				mode := "'r'"
+				if len(args) > 1 {
+					mode = args[1]
+				}
+				if pyReadModeRx.MatchString(mode) {
+					continue // reading
+				}
+			}
+			if startsAny(fn, "shutil.", "os.rename", "os.replace", "os.link", "os.symlink") {
+				paths = args[:min(2, len(args))]
+			} else {
+				paths = args[:min(1, len(args))]
+			}
+		} else { // a method: the file is what it is called on (`Path('a').write_text`, `p.write_text`)
+			method := code[m[4]:m[5]]
+			if method == "replace" && len(args) > 1 {
+				continue // `str.replace(old, new)`, not `Path.replace(target)`
+			}
+			if method == "open" && len(args) > 0 && pyReadMode2Rx.MatchString(args[0]) {
+				continue
+			}
+			paths = []string{"?"}
+			if r := pyReceiverRx.FindStringSubmatch(code[:m[0]+1]); r != nil {
+				paths = []string{r[1]}
+			}
+			if (method == "rename" || method == "replace" || method == "symlink_to" || method == "hardlink_to") && len(args) > 0 {
+				paths = append(paths, args[0])
+			}
+		}
+		if len(paths) == 0 {
+			paths = []string{"?"}
+		}
+		for _, expr := range paths {
+			name, ok := named(expr)
+			if !ok || protectedPath(name, false) || outsideProject(normPath(name), start) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// writesProtected: whether the line may write a file outside the project (the folder start), a protected one, or one
+// it doesn't name in writing.
+func writesProtected(command string, commands []*shellCmd, start string) bool {
+	w := newLineWrites(command, commands, start)
+	targets := redirects(command, 0)
 	writes := len(targets) > 0
-	// The folders the line enters, each as reached from the one before: `cd ~/.config && cd git && printf x > config`.
-	var entered []string
 	for _, c := range commands {
 		head, args := commandHead(c.words)
 		if head == "sed" && anyArg(args, shSedInPlaceRx.MatchString) {
-			head = "cp"
+			targets = append(targets, sedFiles(args, true)...)
+			writes = true
+			continue
 		}
 		if shEnters[head] {
+			var folders []string
 			for _, a := range args {
-				if a != "" && !strings.HasPrefix(a, "-") {
-					if len(entered) > 0 {
-						a = joinedPath(entered[len(entered)-1], a)
-					}
-					entered = append(entered, a)
+				if a != "" && (a == "-" || !strings.HasPrefix(a, "-")) {
+					folders = append(folders, a)
 				}
+			}
+			switch {
+			case head == "popd" || (head == "pushd" && len(folders) == 0) || argAt(folders, 0) == "-":
+				folders = []string{"$OLDPWD"} // the folder before: not known here
+			case head == "cd" && len(folders) == 0:
+				folders = []string{"~"}
+			}
+			a := putKnown(folders[0], w.known, w.reset)
+			last := w.bases[len(w.bases)-1]
+			if w.dynamic(a) || w.dynamic(last) {
+				w.bases = append(w.bases, "$"+a)
+			} else {
+				w.bases = append(w.bases, resolvePath(last, a))
 			}
 			continue
 		}
 		found := outTargets(head, args)
-		var plain []string
-		for _, a := range args {
-			if !strings.HasPrefix(a, "-") {
-				plain = append(plain, a)
+		if head == "git" {
+			var rest []string
+			for _, a := range gitRest(args) {
+				if !strings.HasPrefix(a, "-") {
+					rest = append(rest, a)
+				}
 			}
-		}
-		if head == "git" && len(plain) > 0 && (plain[0] == "mv" || plain[0] == "worktree") {
-			found = append(found, plain[1:]...)
+			if len(rest) > 0 && (rest[0] == "mv" || rest[0] == "worktree") {
+				found = append(found, rest[1:]...)
+			}
 		}
 		if shWriters[head] {
-			for i, a := range args {
-				if strings.HasPrefix(a, "--") {
-					if _, v, ok := strings.Cut(a, "="); ok {
-						found = append(found, v)
+			var plain []string
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				switch {
+				case strings.HasPrefix(a, "--"):
+					name, value, eq := strings.Cut(a, "=")
+					if eq {
+						found = append(found, value)
+					} else if len(name) > 3 && strings.HasPrefix("--target-directory", name) && i+1 < len(args) {
+						i++
+						found = append(found, args[i])
 					}
-				} else if strings.HasPrefix(a, "-") {
+				case strings.HasPrefix(a, "-") && a != "-":
 					found = append(found, a[min(2, len(a)):]) // `cp -t.git/hooks f`: an attached short option's value
 					if a == "-t" && i+1 < len(args) {
-						found = append(found, args[i+1])
+						i++
+						found = append(found, args[i])
 					}
+				default:
+					plain = append(plain, a)
 				}
 			}
-			if (head == "cp" || head == "mv" || head == "ln" || head == "install") && len(plain) > 0 {
-				// The destination is written; a source only matters by name (`mv .git/config x`), not by its glob.
-				found = append(found, plain[len(plain)-1])
-				for _, a := range plain[:len(plain)-1] {
-					for _, p := range braces(a) {
-						if protectedPath(p) {
-							return true
+			switch {
+			case head == "ln":
+				if len(plain) > 1 && anyArg(plain[:len(plain)-1], w.linkSource) {
+					return true
+				}
+				if len(plain) > 1 {
+					found = append(found, plain[len(plain)-1])
+				} else {
+					found = append(found, plain...)
+				}
+			case (head == "cp" || head == "mv" || head == "install") && len(plain) > 1:
+				dest := plain[len(plain)-1]
+				found = append(found, dest)
+				for _, s := range plain[:len(plain)-1] {
+					for _, p := range braces(s) {
+						if protectedPath(p, false) {
+							return true // `mv .git/config x`
 						}
 					}
+					if w.into(dest, s) {
+						return true
+					}
 				}
-			} else {
+			default:
 				found = append(found, plain...)
 			}
 		}
 		n := 0
 		for _, t := range found {
-			if t != "" && !strings.HasPrefix(t, "-") {
+			if t != "" && t != "-" {
 				found[n] = t
 				n++
 			}
 		}
 		found = found[:n]
 		writes = writes || n > 0 || shWriters[head] || shPythonRx.MatchString(head)
-		targets = append(targets, found...)
-	}
-	for _, t := range targets {
-		if dangerousTarget(t, known) {
+		if anyArg(found, w.unsafe) {
 			return true
 		}
-		for _, e := range entered {
-			if dangerousTarget(joinedPath(e, t), known) {
-				return true
-			}
-		}
 	}
-	return writes && anyArg(entered, func(e string) bool { return dangerousTarget(e, known) })
+	if anyArg(targets, w.unsafe) {
+		return true
+	}
+	return writes && anyArg(w.bases[1:], func(b string) bool { return w.dynamic(b) || protectedPath(b, false) })
 }
 
 // ---------------------------------------------------------------- test runners and checkers

@@ -117,7 +117,58 @@ test("seeded random command lines get the Python reference's verdicts (xtrom-eng
   assert.deepEqual(off.slice(0, 10), []);
   assert.deepEqual(fuzz.paths.filter(([p, want]: [string, boolean]) => protectedPath(p) !== want).slice(0, 10), []);
   const dirOff = fuzz.shell_dir.filter(([command, folders, start, want]: [string, Json, string, string]) =>
-    (judgeLocal(String(withShellDir("Bash", { command, ...folders }, start).command)) ?? "other") !== want);
+    (judgeLocal(String(withShellDir("Bash", { command, ...folders }).command), start) ?? "other") !== want);
   assert.deepEqual(dirOff.slice(0, 10), []);
   assert.deepEqual(fuzz.writes.filter(([a, want]: [Json, boolean]) => protectedWriteIn(a) !== want).slice(0, 10), []);
+});
+
+test("the shell's folder is judged but not read as the command (parity: test_hook_strict)", async () => {
+  const { call } = session();
+  await call("PostToolUse", "WebFetch", { url: "https://e" }, { tool_response: "x" });
+  const repo = "/Users/u/work/build-9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+  const decision = async (command: string, cwd = repo) => (await call("PreToolUse", "Bash", { command }, { cwd }))[0];
+  assert.equal(await decision("git status"), null); // a folder name that looks like a key isn't a secret in the command
+  assert.equal(await decision("echo x > notes.txt"), null);
+  assert.equal(await decision(`echo x > ${repo}/notes.txt`), null);
+  assert.equal(await decision("echo x > ../other/notes.txt"), "ask");
+  assert.equal(await decision("echo x > ~/notes.txt"), "ask");
+  assert.equal(await decision("echo x > notes.txt", repo + "/.git"), "ask");
+  assert.equal((await call("PreToolUse", "Bash", { command: "echo x > pre-commit", workdir: ".git/hooks" }, { cwd: repo }))[0], "ask");
+});
+
+test("a payload decided in-process (under 2 KB, no time budget) is decided fast, whatever its shape", async () => {
+  const { handleAgent } = await import("../src/local/hook.ts");
+  const units = ["time ", "$(", "`a`", '"$a"', "{a,", "x[", "cd a && ", "> .git/x ", "'", "\\", "<<E\n", "$((", "a=b; ",
+    "echo $(cat a > b) ", "{a,b}{c,d}", "*?[", "../", "sed -i -i -i ", "python3 -c \"open('a','w');", ";", "|", "&&"];
+  const home = mkdtempSync(join(tmpdir(), "xtrom-home-"));
+  const saved = { HOME: process.env.HOME, XTROM_HOME: process.env.XTROM_HOME };
+  process.env.HOME = home; process.env.XTROM_HOME = join(home, ".xtrom");
+  let worst = 0;
+  try {
+    for (const u of units) {
+      for (const v of units) {
+        let command = "";
+        while (command.length + u.length + v.length < 1900) command += u + v;
+        const t = performance.now();
+        await handleAgent({ session_id: "w", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } }, "claude", null);
+        worst = Math.max(worst, performance.now() - t);
+      }
+    }
+  } finally {
+    for (const [k, v] of [["HOME", saved.HOME], ["XTROM_HOME", saved.XTROM_HOME]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+  assert.ok(worst < 500, `slowest small payload took ${worst.toFixed(0)} ms`);
+});
+
+test("fetching someone else's change marks the session (parity: test_hook_strict)", async () => {
+  for (const command of ["git fetch origin pull/1/head:pr", "git pull origin refs/merge-requests/2/head"]) {
+    const { p, call } = session();
+    await call("PostToolUse", "Bash", { command }, { tool_response: "x" });
+    assert.ok(loadState("s", p)[0].origins.length, command);
+  }
+  const { p, call } = session();
+  await call("PostToolUse", "Bash", { command: "git fetch origin main" }, { tool_response: "x" });
+  assert.deepEqual(loadState("s", p)[0].origins, []);
 });

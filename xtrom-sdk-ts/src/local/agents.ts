@@ -106,6 +106,7 @@ export abstract class Adapter {
     return {
       hook_event_name: this.canonicalEvent(String(raw.hook_event_name ?? ""), eventHint),
       session_id: raw.session_id || raw.sessionId || raw.conversation_id,
+      cwd: [raw.cwd, raw.workingDirectory, raw.workspace_root].find((v) => typeof v === "string") ?? "",
       tool_name: name,
       tool_input: input,
       tool_response: respKey ? raw[respKey] : null,

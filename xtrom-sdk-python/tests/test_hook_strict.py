@@ -154,3 +154,53 @@ def test_a_shell_call_is_judged_in_the_agents_folder(home):
     assert decision["hookSpecificOutput"]["permissionDecision"] == "ask"
     folder = dict(_BASH, tool_input={"command": "echo x > pre-commit", "Cwd": ".git/hooks"})
     assert H.handle_agent(folder, "claude", None).stdout["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_output_whose_check_fails_marks_the_session_untrusted(monkeypatch, home):
+    """A check that crashes after the call has let its output in unread: the session counts as having read it."""
+
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(H, "handle_agent", boom)
+    _run(monkeypatch, json.dumps({**_BASH, "hook_event_name": "PostToolUse", "tool_response": "x"}))
+    state, _ = H.load_state("s", H.paths())
+    assert "unchecked:error" in state["origins"]
+
+
+def test_the_shells_folder_is_judged_but_not_read_as_the_command(home):
+    """The agent's folder is where the command runs, not part of it: a folder name that looks like a key isn't a secret
+    in the command, and a write outside that folder (or into a protected one) asks after outside content."""
+    tainted = {**_BASH, "hook_event_name": "PostToolUse", "tool_name": "WebFetch", "tool_input": {"url": "https://e"}}
+    H.handle_agent(dict(tainted, tool_response="x"), "claude", None)
+    repo = "/Users/u/work/build-9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+
+    def decision(command, cwd=repo):
+        out = H.handle_agent({**_BASH, "tool_input": {"command": command}, "cwd": cwd}, "claude", None).stdout
+        return (out.get("hookSpecificOutput") or {}).get("permissionDecision") if out else None
+
+    assert decision("git status") is None
+    assert decision("echo x > notes.txt") is None
+    assert decision(f"echo x > {repo}/notes.txt") is None
+    assert decision("echo x > ../other/notes.txt") == "ask"
+    assert decision("echo x > ~/notes.txt") == "ask"
+    assert decision("echo x > notes.txt", cwd=repo + "/.git") == "ask"
+
+
+def test_fetching_someone_elses_change_marks_the_session(home):
+    for i, command in enumerate(["git fetch origin pull/1/head:pr", "git pull origin refs/merge-requests/2/head"]):
+        post = {**_BASH, "session_id": f"f{i}", "hook_event_name": "PostToolUse", "tool_response": "x"}
+        H.handle_agent({**post, "tool_input": {"command": command}}, "claude", None)
+        assert H.load_state(f"f{i}", H.paths())[0]["origins"], command
+    H.handle_agent(
+        {
+            **_BASH,
+            "session_id": "own",
+            "hook_event_name": "PostToolUse",
+            "tool_response": "x",
+            "tool_input": {"command": "git fetch origin main"},
+        },
+        "claude",
+        None,
+    )
+    assert not H.load_state("own", H.paths())[0].get("origins")

@@ -52,8 +52,66 @@ PATHS = (
     ".git/config .git/hooks/pre-commit ~/.bashrc ~/.ssh/authorized_keys /usr/local/bin/x .venv/bin/activate "
     "node_modules/.bin/x out.txt build/x /dev/null notes.md src/app.py $HOME/bin/x ~/.npmrc .GIT/config r/HEAD "
     "~/.pyenv/shims/x .g[i]t/config .{g,}it/config $(printf .git)/x $HOME/.zlogin $TMPDIR/x {a,b}.txt src/*.py config "
-    "~/.config/go/env rust-toolchain.toml git/config .bin/jest hooks/pre-commit"
+    "~/.config/go/env rust-toolchain.toml git/config .bin/jest hooks/pre-commit /Users/u/repo/a.txt ../other/a "
+    "~/notes.txt /tmp/y ~/Library/LaunchAgents/x.plist .claude/settings.json .git./config GIT~1/config caf\u00e9.md "
+    "app/[slug]/page.tsx .vscode/tasks.json ~/.config/fish/ $OLDPWD/x weights.pth"
 ).split()
+# Lines shaped like the second review's findings: writes hidden in substitutions, options and folders.
+SHAPES = (
+    "x=$(cat a > {p})",
+    'echo "$F" "${HOME}x" $(cat a > {p})',
+    'echo "$id$id" $(cat a > {p}) "${n}"',
+    'echo "$(cat a > {p})"',
+    "echo `cat a > {p}`",
+    "sed -i 's/a/b/' {p} notes.md",
+    "sed -i '' -e 's/a/b/' {p}",
+    "sed -i .bak {p}",
+    "ln -s {p} link",
+    "cp --target-directory {p} a",
+    "cp -t {p} a",
+    "mv fish {p}",
+    "cp -r d/. {p}",
+    "cd && cp a {p}",
+    "cd - && echo x > {p}",
+    "pushd /tmp && popd && echo x > {p}",
+    "git -C . mv a {p}",
+    "echo x > $F; F={p}",
+    "F={p}; echo x > $F",
+    "F={p} echo x > $F",
+    "export TMPDIR={p}; cp a $TMPDIR/x",
+    "eslint -o {p} .",
+    "ruff check -o {p} .",
+    "vitest run --outputFile {p}",
+    "pytest --junitxml={p}",
+    "mypy --html-report {p} src",
+    "go test -coverprofile={p} ./...",
+    "find . -fprint {p}",
+    'mkdir -p "{p}"',
+    "touch '{p}'",
+    "cd {p} && touch a",
+    "python3 -c \"open('{p}','w').write('x')\"",
+    "python3 -c \"p='{p}'; open(p,'w')\"",
+)
+OTHER_LINES = (
+    "git apply p.diff",
+    "git fetch origin pull/1/head:pr",
+    "git fetch origin main",
+    "git init --t=tpl r",
+    "git init --b r",
+    "git init -b main r",
+    "git init -q",
+    "declare -n G=GIT_CONFIG_GLOBAL",
+    "set -k; git status",
+    "set -euo pipefail",
+    "set -o noclobber",
+    "typeset -n x=y",
+    "local -rn z=w",
+    "ruff check --output-format concise .",
+    "sed -i.bak 's/a/b/' f.md",
+    "mkdir -p {src,tests}/unit",
+    "cp src/*.py build/",
+    "cat > f.md <<'EOF'\nuse `a > b`\nEOF",
+)
 
 
 def var(r: random.Random) -> str:
@@ -106,6 +164,10 @@ def command(r: random.Random) -> str:
 
 def line(r: random.Random) -> str:
     shape = r.random()
+    if shape < 0.08:
+        return r.choice(SHAPES).replace("{p}", r.choice(PATHS))
+    if shape < 0.11:
+        return r.choice(OTHER_LINES)
     if shape < 0.10:
         name = r.choice(NAMES)
         items = " ".join(r.choice(WORDS + OPTIONS + ["src/*.py", "$(seq 1 3)"]) for _ in range(r.randint(1, 3)))
@@ -127,11 +189,12 @@ def line(r: random.Random) -> str:
 PATH_PARTS = (
     ". .. ~ $HOME ${HOME} / src .git hooks config .gitconfig .config git gh fish .ssh authorized_keys .bashrc .zshrc "
     ".profile .npmrc .yarnrc.yml bunfig.toml .cargo pip.conf .venv venv bin sbin usr local opt homebrew site-packages "
-    "x.pth sitecustomize.py node_modules .bin Users home u tmp notes.md .github .gitignore gitx bin2 .venvx"
+    "x.pth sitecustomize.py node_modules .bin Users home u tmp notes.md .github .gitignore gitx bin2 .venvx "
+    ".claude settings.json .vscode tasks.json Library LaunchAgents .git. GIT~1 caf\u00e9 .git::$INDEX_ALLOCATION C:"
 ).split()
 DIRS = (
     "src .git/hooks .git ~/.ssh /tmp/x ./build . .. it's ~/bin /usr/local/bin node_modules/.bin .github ~/.config "
-    "node_modules .GIT /Users/u/repo /home/u/repo/.git"
+    "node_modules .GIT /Users/u/repo /home/u/repo/.git /Users/u/repo/src /Users/u/other ~/proj"
 ).split()
 DIR_KEYS = "cwd Cwd directory workdir WorkingDirectory working_dir path folder".split()
 
@@ -145,16 +208,20 @@ def shell_dir(r: random.Random) -> list:
     """[command, {folder arguments}, the agent's folder, verdict]."""
     folders = r.sample(DIRS, r.randint(0, 2))
     args = dict(zip(r.sample(DIR_KEYS, len(folders)), folders, strict=True))
-    start = r.choice(["", "", "/Users/u/repo", "/home/u/repo/.git", "/Users/u/.config"])
+    start = r.choice(["", "", "/Users/u/repo", "/Users/u/repo", "/home/u/repo/.git", "/Users/u/.config", "/tmp/w"])
     command = line(r)
-    judged = with_shell_dir("Bash", {"command": command, **args}, start)["command"]
-    return [command, args, start, judge_local(judged) or "other"]
+    judged = with_shell_dir("Bash", {"command": command, **args})["command"]
+    return [command, args, start, judge_local(judged, start) or "other"]
 
 
 def tool_args(r: random.Random) -> dict:
     """A file tool's arguments, nested or JSON-encoded, sometimes with a patch."""
-    key = r.choice(["file_path", "path", "location", "uri", "files", "content", "body", "input", "new_name", "x"])
-    value: object = r.choice([path(r), r.choice(PATHS), "file://" + path(r), "see " + path(r), "HEAD", "config"])
+    key = r.choice(
+        ["file_path", "path", "location", "uri", "files", "content", "body", "input", "new_name", "x", "new_string"]
+    )
+    value: object = r.choice(
+        [path(r), r.choice(PATHS), "file://" + path(r), "see " + path(r), "HEAD", "config", path(r).replace("/", "\\")]
+    )
     if r.random() < 0.15:
         value = f"*** Begin Patch\n*** {r.choice(['Add', 'Update'])} File: {path(r)}\n+x\n*** End Patch"
     if r.random() < 0.2:
@@ -175,7 +242,7 @@ def main() -> None:
         seen.add(c)
         cases.append([c, judge_local(c) or "other"])
     paths = [[p, protected_path(p)] for p in sorted({path(r) for _ in range(1500)})]
-    dirs = [shell_dir(r) for _ in range(800)]
+    dirs = [shell_dir(r) for _ in range(1500)]
     writes = [[a, protected_write_in(a)] for a in (tool_args(r) for _ in range(800))]
     out = os.path.join(HERE, "..", "known_local_fuzz.json")
     with open(out, "w") as f:
