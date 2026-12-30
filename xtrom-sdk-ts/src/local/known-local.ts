@@ -5,19 +5,18 @@ import { closing, readCommands, tick } from "./destructive.ts";
 import { onlyEditsFiles } from "./inline-python.ts";
 
 const set = (s: string) => new Set(s.split(" "));
-const full = (body: string) => new RegExp(`^(?:${body})$`);
 
 const ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)\+?=[^\0]*$/;
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Variables a program or the shell reads to decide what to run, what to load or where to connect, by family. */
-const RISKY_VAR_RE = full("(?:GIT|GH|SSH|XDG|GO|CGO|GOOGLE|CARGO|RUST|RUSTUP|NPM|npm|YARN|BUN|DENO|NODE|PNPM|COREPACK|PYTHON|PIP"
+const RISKY_VAR_RE = new RegExp("^(?:(?:GIT|GH|SSH|XDG|GO|CGO|GOOGLE|CARGO|RUST|RUSTUP|NPM|npm|YARN|BUN|DENO|NODE|PNPM|COREPACK|PYTHON|PIP"
   + "|UV|POETRY|CONDA|VIRTUAL|PYTEST|TOX|JEST|VITEST|ESLINT|PRETTIER|TS|PERL|RUBY|GEM|BUNDLE|JAVA|JDK|MAVEN|GRADLE|LD|DYLD"
   + "|DOCKER|KUBE|AWS|AZURE|CLOUDSDK|CURL|WGET|HTTP|HTTPS|ALL|FTP|SOCKS|LESS|MAN|GNUPG|GPG|OPENSSL|SSL|REQUESTS"
   + "|MAKE|GNUMAKE|MYPY|RUFF|BLACK|RIPGREP|JQ|BASH|ZSH|SHELL|HIST|EMACS|VIM|SUDO|DBUS)[A-Za-z0-9_]*"
   + "|[A-Za-z]+_(?:PROXY|proxy)|.*(?:PATH|FLAGS|OPTS|OPTIONS|_HOME|DIR|ASKPASS|RC|CONFIG|_FILE|SOCK|PRELOAD|INIT"
   + "|STARTUP|COMMAND|WRAPPER|EDITOR|PAGER|BROWSER|SHELL)"
   + "|IFS|NF|ENV|PROMPT_COMMAND|PS[0-4]|HOME|CC|CXX|CPP|AR|AS|NM|STRIP|RANLIB|OBJCOPY|VISUAL|TERMINFO|DISPLAY"
-  + "|XAUTHORITY|MAKEFILES|RUSTC|RUSTDOC");
+  + "|XAUTHORITY|MAKEFILES|RUSTC|RUSTDOC)$");
 /** Known not to change what runs. PYTHONPATH can only add modules the agent could write into the project anyway. */
 const HARMLESS_VARS = set("NODE_ENV PYTHONPATH PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONIOENCODING PYTHONUTF8 "
   + "PYTHONWARNINGS PYTHONFAULTHANDLER PYTHONDEVMODE NO_COLOR FORCE_COLOR CI TERM COLUMNS LINES LANG LANGUAGE TZ "
@@ -80,9 +79,9 @@ const LOADS_FILE: Record<string, string[]> = {
 /** Test runners run the files they're given: only ones in the working directory count. */
 const RUNS_FILES = set("pytest jest vitest");
 const OUTSIDE_RE = /^(?:\/|~|\$)|(?:^|\/)\.\.(?:\/|$)/;
-const NODE_TEST_RE = full("--test-(?:name|skip)-pattern(?:=.*)?|--test-only|--test-concurrency=[0-9]+|--test-timeout=[0-9]+"
+const NODE_TEST_RE = new RegExp("^(?:--test-(?:name|skip)-pattern(?:=.*)?|--test-only|--test-concurrency=[0-9]+|--test-timeout=[0-9]+"
   + "|--test-force-exit|--test-update-snapshots|--experimental-test-coverage|--test-reporter=(?:spec|tap|dot|junit|lcov)"
-  + "|--no-warnings|--enable-source-maps|--experimental-strip-types");
+  + "|--no-warnings|--enable-source-maps|--experimental-strip-types)$");
 const PY_MODULES = set("pytest unittest mypy ruff black json.tool py_compile compileall");
 const GH: Record<string, Set<string>> = {
   pr: set("view list checks status diff"), issue: set("view list status"), run: set("view list watch"),
@@ -224,7 +223,10 @@ function mask(src: string, extra = "", aligned = false): string | null {
   return out.join("");
 }
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A variable's reference (`$X`, `${X}`, or `\x01X\x02`, the reader's mark for one in double quotes), whole names only. */
+const VAR_REF_RE = /\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})|\x01([A-Za-z_][A-Za-z0-9_]*)\x02/g;
+/** Where the shell reads an assignment: at the start of a command. */
+const ASSIGNED_RE = /(?:^|[;&|\n]|&&|\|\|)[ \t]*([A-Za-z_][A-Za-z0-9_]*)=/g;
 
 /** Whether a program with judged options could be handed one the shell makes up. Unknown counts as yes. */
 function expandedOption(command: string): boolean {
@@ -248,12 +250,10 @@ function expandedOption(command: string): boolean {
     }
   }
   for (const r of reset) plain.delete(r);
-  const names = [...plain].sort().map(escapeRe).join("|");
-  const letOff = names
-    ? new RegExp(`\\$(?:${names}|\\{(?:${names})\\})(?![A-Za-z0-9_])|\\x01(?:${names})\\x02`, "g")
-    : null;
+  // Every reference, then the plain ones are let off: a whole name (`$AX` is not `$A`), the others left as they are.
+  const letOff = (w: string) => w.replace(VAR_REF_RE, (m: string, a?: string, b?: string, c?: string) => (plain.has((a ?? b ?? c)!) ? "" : m));
   for (const c of commands) {
-    const words = c.words.map((w) => (letOff ? w.replace(letOff, "") : w).replaceAll("\x02", ""));
+    const words = c.words.map((w) => (plain.size ? letOff(w) : w).replaceAll("\x02", ""));
     const heads = words.map((w) => (BIN_RE.exec(w) ?? VENV_RE.exec(w))?.[1] ?? w);
     if (!heads.some((h) => OPTION_RULED.has(h) || /^python[0-9.]*$/.test(h))) continue;
     for (const [k, w] of words.entries()) {
@@ -410,8 +410,8 @@ function setPaths(command: string, commands: { words: string[] }[]): [Map<string
   const bare = mask(command, "=", true);
   for (const [name, v] of values) {
     if (v.size !== 1 || other.has(name)) { other.add(name); continue; }
-    const assigned = bare === null ? null : new RegExp(`(?:^|[;&|\\n]|&&|\\|\\|)[ \\t]*${name}=`).exec(bare);
-    const used = new RegExp(`\\$(?:${name}|\\{${name}\\})(?![A-Za-z0-9_])`).exec(command);
+    const assigned = bare === null ? undefined : [...bare.matchAll(ASSIGNED_RE)].find((m) => m[1] === name);
+    const used = [...command.matchAll(VAR_REF_RE)].find((m) => (m[1] ?? m[2]) === name);
     if (assigned && (!used || used.index > assigned.index)) known.set(name, [...v][0]);
     else other.add(name);
   }
@@ -433,9 +433,9 @@ function braces(path: string): string[] {
 function putKnown(path: string, known: Map<string, string>, reset: Set<string> = new Set()): string {
   const values = new Map<string, string>([...ENV_DIRS.filter(([k]) => !reset.has(k)), ...known]);
   if (!values.size) return path;
-  const names = [...values.keys()].sort().map(escapeRe).join("|");
-  return path.replace(new RegExp(`\\$(?:(${names})|\\{(${names})\\})(?![A-Za-z0-9_])|\x01(${names})\x02`, "g"),
-    (_m, a?: string, b?: string, c?: string) => values.get((a ?? b ?? c)!)!);
+  // Every reference, then the ones it knows: a whole name (`$HOMEX` is not `$HOME`), unknown ones left as they are.
+  return path.replace(VAR_REF_RE,
+    (m: string, a?: string, b?: string, c?: string) => values.get((a ?? b ?? c)!) ?? m);
 }
 
 /** `path` with `.`, `..` and repeated slashes worked out, as the file system reads them; `/` and `~` stay roots. */
