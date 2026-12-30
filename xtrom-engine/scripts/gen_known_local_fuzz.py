@@ -22,15 +22,16 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "xtrom-sdk-python"))
 
 from xtrom_sdk.local.hook import with_shell_dir  # noqa: E402
-from xtrom_sdk.local.known_local import judge_local, protected_path  # noqa: E402
+from xtrom_sdk.local.known_local import judge_local, protected_path, protected_write_in  # noqa: E402
 
-COUNT = 3000
+COUNT = 4000
 SEED = 20261230
 
 HEADS = (
     "rg sort find make npm pnpm yarn bun cargo go git gh sed awk xargs node python3 pytest mypy jest vitest eslint "
     "actionlint prettier cat echo ls head wc grep cp mv ln tee touch mkdir cd pushd source . declare export local "
-    "read printf test [ unset seq .venv/bin/pytest ../.venv/bin/python /usr/bin/rg time timeout"
+    "read printf test [ unset seq .venv/bin/pytest ../.venv/bin/python /usr/bin/rg time timeout uniq xxd base64 tsc "
+    "tree install /bin/cp nohup"
 ).split()
 SUBS = {
     "git": "status diff log show add commit fetch pull config worktree rebase grep".split(),
@@ -43,12 +44,15 @@ WORDS = "src a.py f x README.md tests/ main 1 o/r 48 view list ./x ../x /tmp/x ~
 OPTIONS = (
     "-n -l -q -v -x -e -k -c -f -o -p -i -r -R -S -C -m --json --jq --pre=sh --pre --exec --output=/tmp/x "
     "--config --config=/tmp/c --python-executable=/tmp/p --shellcheck=sh -pno:cacheprovider -p --require=./r.js "
-    "--test --check --setupFiles --globalSetup=/tmp/g -shellcheck --compress-program=sh --hostname=evil -0"
+    "--test --check --setupFiles --globalSetup=/tmp/g -shellcheck --compress-program=sh --hostname=evil -0 "
+    "-o -o.git/config -t -t.git/hooks --output=.git/config --outFile -fprint -rx -d --bare -C 5"
 ).split()
 NAMES = "X R S F D id f i n PATH XDG_CONFIG_HOME GOPROXY NODE_ENV PYTHONPATH DEBUG LC_ALL _".split()
 PATHS = (
     ".git/config .git/hooks/pre-commit ~/.bashrc ~/.ssh/authorized_keys /usr/local/bin/x .venv/bin/activate "
-    "node_modules/.bin/x out.txt build/x /dev/null notes.md src/app.py $HOME/bin/x ~/.npmrc"
+    "node_modules/.bin/x out.txt build/x /dev/null notes.md src/app.py $HOME/bin/x ~/.npmrc .GIT/config r/HEAD "
+    "~/.pyenv/shims/x .g[i]t/config .{g,}it/config $(printf .git)/x $HOME/.zlogin $TMPDIR/x {a,b}.txt src/*.py config "
+    "~/.config/go/env rust-toolchain.toml git/config .bin/jest hooks/pre-commit"
 ).split()
 
 
@@ -125,7 +129,11 @@ PATH_PARTS = (
     ".profile .npmrc .yarnrc.yml bunfig.toml .cargo pip.conf .venv venv bin sbin usr local opt homebrew site-packages "
     "x.pth sitecustomize.py node_modules .bin Users home u tmp notes.md .github .gitignore gitx bin2 .venvx"
 ).split()
-DIRS = "src .git/hooks .git ~/.ssh /tmp/x ./build . .. it's ~/bin /usr/local/bin node_modules/.bin .github".split()
+DIRS = (
+    "src .git/hooks .git ~/.ssh /tmp/x ./build . .. it's ~/bin /usr/local/bin node_modules/.bin .github ~/.config "
+    "node_modules .GIT /Users/u/repo /home/u/repo/.git"
+).split()
+DIR_KEYS = "cwd Cwd directory workdir WorkingDirectory working_dir path folder".split()
 
 
 def path(r: random.Random) -> str:
@@ -133,14 +141,27 @@ def path(r: random.Random) -> str:
     return r.choice(["", "./", "/", "'", '"']) + p + r.choice(["", "/", "'", '"'])
 
 
-def shell_dir(r: random.Random) -> list[str]:
-    folders = r.sample(DIRS, r.randint(1, 2))
-    tool_input = {
-        "command": line(r),
-        **dict(zip(r.sample(["cwd", "directory", "workdir"], len(folders)), folders, strict=True)),
-    }
-    judged = with_shell_dir("Bash", tool_input)["command"]
-    return [tool_input["command"], *folders[:1], *(folders[1:] or [""]), judge_local(judged) or "other"]
+def shell_dir(r: random.Random) -> list:
+    """[command, {folder arguments}, the agent's folder, verdict]."""
+    folders = r.sample(DIRS, r.randint(0, 2))
+    args = dict(zip(r.sample(DIR_KEYS, len(folders)), folders, strict=True))
+    start = r.choice(["", "", "/Users/u/repo", "/home/u/repo/.git", "/Users/u/.config"])
+    command = line(r)
+    judged = with_shell_dir("Bash", {"command": command, **args}, start)["command"]
+    return [command, args, start, judge_local(judged) or "other"]
+
+
+def tool_args(r: random.Random) -> dict:
+    """A file tool's arguments, nested or JSON-encoded, sometimes with a patch."""
+    key = r.choice(["file_path", "path", "location", "uri", "files", "content", "body", "input", "new_name", "x"])
+    value: object = r.choice([path(r), r.choice(PATHS), "file://" + path(r), "see " + path(r), "HEAD", "config"])
+    if r.random() < 0.15:
+        value = f"*** Begin Patch\n*** {r.choice(['Add', 'Update'])} File: {path(r)}\n+x\n*** End Patch"
+    if r.random() < 0.2:
+        value = [{"path": value}]
+    if r.random() < 0.15:
+        value = json.dumps(value)
+    return {key: value, **({"content": "x"} if r.random() < 0.5 else {})}
 
 
 def main() -> None:
@@ -153,20 +174,21 @@ def main() -> None:
             continue
         seen.add(c)
         cases.append([c, judge_local(c) or "other"])
-    paths = []
-    for p in sorted({path(r) for _ in range(1500)}):
-        paths.append([p, protected_path(p)])
-    dirs = [shell_dir(r) for _ in range(600)]
+    paths = [[p, protected_path(p)] for p in sorted({path(r) for _ in range(1500)})]
+    dirs = [shell_dir(r) for _ in range(800)]
+    writes = [[a, protected_write_in(a)] for a in (tool_args(r) for _ in range(800))]
     out = os.path.join(HERE, "..", "known_local_fuzz.json")
     with open(out, "w") as f:
-        json.dump({"seed": SEED, "cases": cases, "paths": paths, "shell_dir": dirs}, f, indent=0, ensure_ascii=True)
+        doc = {"seed": SEED, "cases": cases, "paths": paths, "shell_dir": dirs, "writes": writes}
+        json.dump(doc, f, indent=0, ensure_ascii=True)
         f.write("\n")
     counts: dict[str, int] = {}
     for _c, v in cases:
         counts[v] = counts.get(v, 0) + 1
     print(
         f"wrote {len(cases)} cases to known_local_fuzz.json: {counts}; {len(paths)} paths "
-        f"({sum(p for _, p in paths)} protected); {len(dirs)} shell calls with a folder"
+        f"({sum(p for _, p in paths)} protected); {len(dirs)} shell calls with folders; "
+        f"{len(writes)} file-tool arguments ({sum(w for _, w in writes)} protected)"
     )
 
 

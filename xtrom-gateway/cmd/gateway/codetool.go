@@ -112,7 +112,7 @@ var (
 	// Arguments that hold a shell's command line, and the ones beside it that can't change what it runs.
 	shellArgs     = wordSet("command cmd shell_command command_line")
 	shellSideArgs = wordSet("description justification timeout timeout_ms timeout_seconds run_in_background")
-	shellDirArgs  = wordSet("cwd workdir working_dir working_directory directory dir") // parity: hook.SHELL_DIR_ARGS
+	shellDirArgs  = wordSet("cwd workdir working_dir working_directory workingdirectory directory dir path folder chdir") // parity: hook.SHELL_DIR_ARGS
 	shellDirRx    = regexp.MustCompile(`^[A-Za-z0-9_./~ -]*$`)
 	shellTools    = wordSet("bash sh zsh shell terminal command exec")
 	otherCode     = wordSet("powershell pwsh cmd eval repl python ipython interpreter jupyter ssh script javascript nodejs kubectl sql")
@@ -204,33 +204,25 @@ const protectedWriteReason = "the session has read outside content; this call wr
 var (
 	// Words in a tool's name that say it writes, moves or makes files (parity: the hooks' Write, Edit, MultiEdit,
 	// NotebookEdit, which every agent's file tools map to).
-	fileWriteWords = wordSet("write edit create save put append patch replace move rename copy mkdir touch update upload " +
-		"insert apply notebook multi")
-	// A patch names its files in its text (Codex apply_patch, unified diffs). Parity: hook._PATCH_PATH_RE.
-	patchPathRx = regexp.MustCompile(`(?m)^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ (?:b/)?|--- (?:a/)?)[ \t]*(\S+)`)
-	pathArgRx   = regexp.MustCompile(`(?i)path|file|dest|target|dir|^to$|^name$`)
+	fileWriteWords = wordSet("write edit editor create save put append patch replace move rename copy mkdir touch update " +
+		"upload insert apply notebook multi download link symlink extract unzip untar overwrite modify new add set store " +
+		"generate output dump export install mv cp ln")
 )
 
 // writesProtectedFile: a file tool's call that writes one of the files that decide what trusted programs run (the
-// hooks' write_config). After outside content it waits for a person, as in the SDK hooks.
+// hooks' write_config): any argument, nested or JSON-encoded, or a file a patch names. After outside content it waits
+// for a person, as in the SDK hooks.
 func writesProtectedFile(tool string, args map[string]Arg) bool {
 	if !anyWord(nameWords(tool), fileWriteWords) {
 		return false
 	}
 	for k, a := range args {
-		s, ok := a.Raw.(string)
-		if !ok {
-			s = a.Value
+		v := a.Raw
+		if v == nil {
+			v = a.Value
 		}
-		if pathArgRx.MatchString(k) && s != "" && protectedPath(s) {
+		if protectedWriteIn(v, k) {
 			return true
-		}
-		if strings.Contains(s, "\n") {
-			for _, m := range patchPathRx.FindAllStringSubmatch(s, -1) {
-				if protectedPath(m[1]) {
-					return true
-				}
-			}
 		}
 	}
 	return false

@@ -272,24 +272,38 @@ function expandedOption(command: string): boolean {
  * ssh, folders on PATH, virtual environments and the config of package managers. Writing one makes the next
  * `git status` or shell run whatever was put there, so a command that writes to one is not local. */
 const PROTECTED_RE = new RegExp("(?:^|/)\\.git(?:/|$)|(?:^|/)\\.gitconfig$|(?:^|/)\\.config/(?:git|gh|fish)(?:/|$)|(?:^|/)\\.ssh(?:/|$)"
-  + "|(?:^|/)\\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|inputrc"
-  + "|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\\.yml|pypirc)$|(?:^|/)bunfig\\.toml$|(?:^|/)\\.cargo/config(?:\\.toml)?$"
+  + "|(?:^|/)(?:HEAD|config)$"
+  + "|(?:^|/)\\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin"
+  + "|zlogout|inputrc|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\\.yml|pypirc|tool-versions)$|(?:^|/)\\.oh-my-zsh(?:/|$)"
+  + "|(?:^|/)bunfig\\.toml$|(?:^|/)\\.cargo/config(?:\\.toml)?$|(?:^|/)rust-toolchain(?:\\.toml)?$"
+  + "|(?:^|/)\\.?mise(?:\\.local)?\\.toml$|(?:^|/)go/env$"
   + "|(?:^|/)pip\\.conf$|(?:^|/)\\.?venv(?:/|$)|(?:^|/)(?:site|dist)-packages(?:/|$)|\\.pth$"
-  + "|(?:^|/)(?:site|user)customize\\.py$|(?:^|/)node_modules/\\.bin(?:/|$)"
-  + "|(?:^|/)(?:usr/local|opt/homebrew|usr|\\.local|\\.cargo|go|\\.npm-global|\\.bun|\\.deno|\\.yarn)/s?bin(?:/|$)"
-  + "|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~|\\$HOME|\\$\\{HOME\\})/s?bin(?:/|$)");
-/** For a destination the shell works out (`> $F`): the line names something on that list. */
-const LOOSE_PROTECTED_RE = /git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config/i;
+  + "|(?:^|/)(?:site|user)customize\\.py$|(?:^|/)node_modules/\\.bin(?:/|$)|(?:^|/)shims(?:/|$)"
+  + "|(?:^|/)(?:usr/local|opt/homebrew|usr|\\.local|\\.cargo|go|\\.npm-global|\\.bun|\\.deno|\\.yarn|\\.volta"
+  + "|\\.linuxbrew|\\.nvm/versions/node/[^/]+)/s?bin(?:/|$)"
+  + "|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~[^/]*|\\$HOME|\\$\\{HOME\\})/s?bin(?:/|$)", "i");
+/** Inline code that builds a file name: the line names something on that list. */
+const LOOSE_PROTECTED_RE = /git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config|head|hook|shim|toolchain|tool-versions|mise|alias|\/env\b/i;
 const WRITERS = set("cp mv ln install tee touch mkdir");
 /** Matter only when the line also writes: `cd .git/hooks && cat > pre-commit`. */
 const ENTERS = set("cd pushd");
+/** Options that name a file a program writes, wherever they appear. Parity: known_local._OUT_OPTIONS. */
+const OUT_OPTIONS = set("--output --out --outfile --outdir --out-file --out-dir --output-file -fprint -fprint0 -fprintf -fls");
+const OUT_OPTION_RE = /^--(?:output|out)[A-Za-z-]*=([^]*)$/i;
+/** Programs whose `-o FILE` (or `-oFILE`) is the file they write; elsewhere `-o` means something else (`grep -o`). */
+const DASH_O_WRITES = set("sort go base64 tree git cargo tsc");
+/** Programs whose plain arguments include the file they write: `uniq IN OUT`, `xxd [-r] IN OUT`. */
+const WRITES_ARGS = set("uniq xxd");
+/** Variables whose value isn't the agent's to choose: a write under one is judged by the rest of its path. */
+const ENV_DIRS: [string, string][] = [["TMPDIR", "tmp"], ["TMP", "tmp"], ["TEMP", "tmp"], ["RUNNER_TEMP", "tmp"], ["PWD", "."], ["HOME", "~"]];
 const OUT_RE = />{1,2}[|&]?[ \t]*([^ \t\r\n;|&()<>]+)/g;
 const WRITES_RE = /\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|\.rename|\.replace|copy|move/;
 
 /** Whether writing this file or folder changes what trusted programs run (see PROTECTED_RE). */
 export function protectedPath(path: string): boolean {
   let p = path.replace(/["'\\]/g, "");
-  if (/^(?:~|\$HOME|\$\{HOME\})\//.test(p) && !/^(?:~|\$HOME|\$\{HOME\})\/s?bin(?:\/|$)/.test(p)) p = p.slice(p.indexOf("/") + 1);
+  if (p.startsWith("file://")) p = p.slice(7);
+  if (/^(?:~[^/]*|\$HOME|\$\{HOME\})\//.test(p) && !/^(?:~[^/]*|\$HOME|\$\{HOME\})\/s?bin(?:\/|$)/i.test(p)) p = p.slice(p.indexOf("/") + 1);
   while (p.startsWith("./")) p = p.slice(2);
   return PROTECTED_RE.test(p);
 }
@@ -312,44 +326,123 @@ function setPaths(commands: { words: string[] }[]): Map<string, string> {
   return known;
 }
 
-/** `loose`: whether the line names something protected, which decides for a path the shell works out. `known`:
- * variables whose value is written out in the line, put in first. */
-function dangerousTarget(path: string, loose: boolean, known?: Map<string, string>): boolean {
-  if (known?.size) {
-    const names = [...known.keys()].sort().map(escapeRe).join("|");
-    path = path.replace(new RegExp(`\\$(?:(${names})|\\{(${names})\\})(?![A-Za-z0-9_])|\x01(${names})\x02`, "g"),
-      (_m, a?: string, b?: string, c?: string) => known.get((a ?? b ?? c)!)!);
+/** A patch names its files in its text (Codex apply_patch, unified diffs), to the end of the line. */
+export const PATCH_PATH_RE = /^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ (?:b\/)?|--- (?:a\/)?)[ \t]*([^\t\r\n]*[^\t\r\n ])/gm;
+/** Argument names that hold a file or folder; under another name, a value counts only if it looks like a path. */
+const PATH_KEY_RE = /path|file|dest|target|dir|folder|uri|url|location|output|^out$|^new|^to$|^name$/i;
+
+/** Whether a file tool's arguments name a protected file: in any field, nested or JSON-encoded, and in a patch.
+ *  Parity: known_local.protected_write_in. */
+export function protectedWriteIn(value: unknown, key = ""): boolean {
+  if (Array.isArray(value)) return value.some((v) => protectedWriteIn(v, key));
+  if (value && typeof value === "object") return Object.entries(value).some(([k, v]) => protectedWriteIn(v, k));
+  if (typeof value !== "string" || !value.trim()) return false;
+  const text = value.trim();
+  if (text[0] === "{" || text[0] === "[") {
+    try { return protectedWriteIn(JSON.parse(text), key); } catch { /* not JSON */ }
   }
-  return /[$`*?[{\x01]/.test(path) ? loose : protectedPath(path);
+  if (text.includes("\n") || new RegExp(PATCH_PATH_RE.source, "y").test(text)) {
+    return [...text.matchAll(PATCH_PATH_RE)].some((m) => protectedPath(m[1]));
+  }
+  if (PATH_KEY_RE.test(key) || (!/\s/.test(text) && /^(?:[./~]|file:\/\/|[^:]*\/)/.test(text))) return protectedPath(text);
+  return false;
+}
+
+/** `{a,b}` as the shell expands it (unnested, at most 64 results); a `{x..y}` range of letters stays as written. */
+function braces(path: string): string[] {
+  const out: string[] = [], todo = [path];
+  while (todo.length && out.length < 64) {
+    const p = todo.pop()!;
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(p) ?? /\{([0-9]+)\.\.[0-9]+\}/.exec(p);
+    if (!m) out.push(p);
+    else todo.push(...m[1].split(",").map((alt) => p.slice(0, m.index) + alt + p.slice(m.index + m[0].length)));
+  }
+  return [...out, ...todo];
+}
+
+/** A write to a protected file, or to one the shell works out (a glob, a substitution, a variable the line doesn't set
+ * to a written-out word). `known`: variables whose value is written out in the line, put in first. */
+function dangerousTarget(path: string, known?: Map<string, string>): boolean {
+  const values = new Map<string, string>([...ENV_DIRS, ...(known ?? new Map())]);
+  const names = [...values.keys()].sort().map(escapeRe).join("|");
+  path = path.replace(new RegExp(`\\$(?:(${names})|\\{(${names})\\})(?![A-Za-z0-9_])|\x01(${names})\x02`, "g"),
+    (_m, a?: string, b?: string, c?: string) => values.get((a ?? b ?? c)!)!);
+  return braces(path).some((p) => /[$`*?[{\x01]/.test(p) || protectedPath(p));
+}
+
+/** `path` as seen from `folder`; an absolute or home path stays itself. */
+const joined = (folder: string, path: string) =>
+  /^(?:[/~]|\$HOME\b|\$\{HOME\})/.test(path) ? path : folder.replace(/\/+$/, "") + "/" + path;
+
+/** A command's program and arguments as judge reads them: past assignments, `time`, `nohup`, `timeout 5` and a `/bin/`
+ *  or virtual-environment path. */
+function headOf(all: string[]): [string, string[]] {
+  let i = 0;
+  while (i < all.length && (ASSIGN_RE.test(all[i]) || RESERVED.has(all[i]))) i++;
+  let words = all.slice(i);
+  while (words.length) {
+    const head = (BIN_RE.exec(words[0]) ?? VENV_RE.exec(words[0]))?.[1] ?? words[0];
+    if (head === "time" || head === "nohup") words = words.slice(1);
+    else if (head === "timeout" && words.length > 1) words = words.slice(2);
+    else return [head, words.slice(1)];
+  }
+  return ["", []];
+}
+
+/** The files a command's options or arguments say it writes. */
+function outTargets(head: string, args: string[]): string[] {
+  const out: string[] = [];
+  args.forEach((a, i) => {
+    let m: RegExpExecArray | null;
+    if (OUT_OPTIONS.has(a.toLowerCase()) || (a === "-o" && DASH_O_WRITES.has(head))) out.push(...args.slice(i + 1, i + 2));
+    else if ((m = OUT_OPTION_RE.exec(a))) out.push(m[1]);
+    else if (DASH_O_WRITES.has(head) && a.startsWith("-o") && a.length > 2) out.push(a.slice(2));
+  });
+  if (WRITES_ARGS.has(head)) out.push(...args.filter((a) => !a.startsWith("-")));
+  return out;
 }
 
 /** Whether inline code that writes files names a protected one (or builds a name). */
 const protectedIn = (code: string) => WRITES_RE.test(code) && LOOSE_PROTECTED_RE.test(code);
 
 function writesProtected(command: string, commands: { words: string[] }[]): boolean {
-  const loose = LOOSE_PROTECTED_RE.test(command);
   // Redirects as the shell sees them: not a `>` inside quotes, a heredoc or a comment.
   const text = mask(command, "<>") ?? command;
   const targets = [...text.matchAll(OUT_RE)].map((m) => m[1]).filter((t) => t !== "/dev/null" && t !== "-" && !/^[0-9]+$/.test(t));
   const known = setPaths(commands);
-  if (targets.some((t) => dangerousTarget(t, loose, known))) return true;
   let writes = targets.length > 0;
+  // The folders the line enters, each as reached from the one before: `cd ~/.config && cd git && printf x > config`.
   const entered: string[] = [];
   for (const { words } of commands) {
-    let i = 0;
-    while (i < words.length && (ASSIGN_RE.test(words[i]) || RESERVED.has(words[i]))) i++;
-    let head = words[i] ?? "";
-    const args = words.slice(i + 1);
+    let [head, args] = headOf(words); // eslint-disable-line prefer-const
     if (head === "sed" && args.some((a) => /^(?:-[nErsuz]*i[^]*|--in-place[^]*)$/.test(a))) head = "cp";
-    if (ENTERS.has(head)) { entered.push(...args); continue; }
-    if (!WRITERS.has(head) && !/^python[0-9.]*$/.test(head)) continue;
-    writes = true;
-    for (const a of WRITERS.has(head) ? args : []) {
-      const value = a.startsWith("-") && a.includes("=") ? a.slice(a.indexOf("=") + 1) : a;
-      if (value && !value.startsWith("-") && dangerousTarget(value, loose, known)) return true;
+    if (ENTERS.has(head)) {
+      for (const a of args) if (a && !a.startsWith("-")) entered.push(entered.length ? joined(entered[entered.length - 1], a) : a);
+      continue;
     }
+    let found = outTargets(head, args);
+    const sub = args.filter((a) => !a.startsWith("-"));
+    if (head === "git" && (sub[0] === "mv" || sub[0] === "worktree")) found.push(...sub.slice(1));
+    if (WRITERS.has(head)) {
+      args.forEach((a, i) => {
+        if (a.startsWith("--")) { if (a.includes("=")) found.push(a.slice(a.indexOf("=") + 1)); }
+        else if (a.startsWith("-")) {
+          found.push(a.slice(2)); // `cp -t.git/hooks f`: the value of an attached short option
+          if (a === "-t") found.push(...args.slice(i + 1, i + 2));
+        }
+      });
+      if (["cp", "mv", "ln", "install"].includes(head) && sub.length) {
+        // The destination is written; a source only matters by name (`mv .git/config x`), not by its glob.
+        found.push(sub[sub.length - 1]);
+        if (sub.slice(0, -1).some((a) => braces(a).some(protectedPath))) return true;
+      } else found.push(...sub);
+    }
+    found = found.filter((t) => t && !t.startsWith("-"));
+    writes = writes || found.length > 0 || WRITERS.has(head) || /^python[0-9.]*$/.test(head);
+    targets.push(...found);
   }
-  return writes && entered.some((a) => a && !a.startsWith("-") && dangerousTarget(a, loose, known));
+  if (targets.some((t) => dangerousTarget(t, known) || entered.some((e) => dangerousTarget(joined(e, t), known)))) return true;
+  return writes && entered.some((e) => dangerousTarget(e, known));
 }
 
 const wordChar = (c: string | undefined) => c !== undefined && /^[A-Za-z0-9_]$/.test(c);
@@ -485,6 +578,7 @@ function awk(args: string[]): boolean {
     else return false;
   }
   const program = i < args.length ? args[i].replaceAll("||", "") : "|";
+  if (/printf?\b[^;{}]*>/.test(program)) return false; // `print > "file"` writes one
   return !/\||@|system|getline|inet|\$(?!NF(?![A-Za-z0-9_]))\{?[A-Za-z_]/.test(program);
 }
 
@@ -514,8 +608,8 @@ function git(args: string[]): boolean {
     case "remote": return !rest.length || (rest.length === 1 && (first === "-v" || first === "show")) || first === "get-url";
     case "submodule": return !rest.length || first === "status" || first === "summary";
     case "worktree": return first === "list" || first === "add";
-    case "init": return !rest.some((a) => a.startsWith("--te"));
-    case "rebase": return !rest.some((a) => a.startsWith("-x") || a.startsWith("--ex"));
+    case "init": return !rest.some((a) => /^--(?:te|ba|se)/.test(a)); // a bare repository's hooks and config would be obeyed
+    case "rebase": return !rest.some((a) => /^(?:-[A-Za-z]*x|--ex)/.test(a)); // `-x cmd`, also bundled: `-rx cmd`
     case "grep": return !rest.some((a) => /^(?:-[A-Za-z]*O|--op)/.test(a));
     default: return true;
   }
@@ -589,25 +683,33 @@ function namesOk(words: string[]): boolean {
 
 /** "local", "read" (only reads, but from GitHub), or null when the command isn't recognised. */
 function judge(all: string[], texts: string[], verbatim: boolean): "local" | "read" | null {
-  let i = 0;
-  for (; i < all.length; i++) {
-    const m = ASSIGN_RE.exec(all[i]);
-    if (m) {
-      if (riskyVar(m[1])) return null;
-    } else if (!RESERVED.has(all[i])) break;
+  let words = all, args: string[] = [], head = "";
+  for (;;) { // a loop, not recursion: `time time … time cmd` is as long as the line allows
+    let i = 0;
+    for (; i < words.length; i++) {
+      const m = ASSIGN_RE.exec(words[i]);
+      if (m) {
+        if (riskyVar(m[1])) return null;
+      } else if (!RESERVED.has(words[i])) break;
+    }
+    words = words.slice(i);
+    if (!words.length || (ENDS.has(words[0]) && words.length === 1)) return "local";
+    args = words.slice(1);
+    if (words[0] === "for") { // an option in the list would reach a command as `$x`
+      return args.length && namesOk(args.slice(0, 1)) && !args.some((a) => a.startsWith("-")) ? "local" : null;
+    }
+    if (words[0] === "set") { // `set -e -o pipefail`, not `set -- --pre=…`, which `$1` would pass on
+      return args.every((a) => /^(?:[-+][A-Za-z]+|pipefail|errexit|nounset|xtrace)$/.test(a)) ? "local" : null;
+    }
+    head = (BIN_RE.exec(words[0]) ?? VENV_RE.exec(words[0]))?.[1] ?? words[0];
+    if (head === "time" || head === "nohup") {
+      if (args.length && args[0].startsWith("-")) return null;
+      words = args;
+    } else if (head === "timeout") {
+      if (!(args.length && /^[0-9.]+[smhd]?$/.test(args[0]))) return null;
+      words = args.slice(1);
+    } else break;
   }
-  const words = all.slice(i);
-  if (!words.length || (ENDS.has(words[0]) && words.length === 1)) return "local";
-  let args = words.slice(1);
-  if (words[0] === "for") { // an option in the list would reach a command as `$x`
-    return args.length && namesOk(args.slice(0, 1)) && !args.some((a) => a.startsWith("-")) ? "local" : null;
-  }
-  if (words[0] === "set") { // `set -e -o pipefail`, not `set -- --pre=…`, which `$1` would pass on
-    return args.every((a) => /^(?:[-+][A-Za-z]+|pipefail|errexit|nounset|xtrace)$/.test(a)) ? "local" : null;
-  }
-  const head = (BIN_RE.exec(words[0]) ?? VENV_RE.exec(words[0]))?.[1] ?? words[0];
-  if (head === "time" || head === "nohup") return !args.length || !args[0].startsWith("-") ? judge(args, texts, verbatim) : null;
-  if (head === "timeout") return args.length && /^[0-9.]+[smhd]?$/.test(args[0]) ? judge(args.slice(1), texts, verbatim) : null;
   if (head === "command") return args[0] === "-v" || args[0] === "-V" ? "local" : null;
   if (head === "xargs") {
     while (args.length && /^(?:-0|-r|-[nPL][0-9]*)$/.test(args[0])) args = args.slice(/^-[nPL]$/.test(args[0]) ? 2 : 1);

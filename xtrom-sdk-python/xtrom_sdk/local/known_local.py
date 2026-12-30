@@ -9,6 +9,7 @@ Mirrors src/local/known-local.ts rule for rule; shared cases in xtrom-engine/kno
 from __future__ import annotations
 
 import functools
+import json
 import re
 
 from .destructive import _close, _commands, _tick
@@ -433,21 +434,43 @@ def _expanded_option(command: str) -> bool:
 # folders on PATH, virtual environments and the config of package managers. Writing one makes the next `git status` or
 # shell run whatever was put there, so a command that writes to one is not local. Project files are not on this list:
 # what a project's own scripts and tests do is the sandbox's to contain (GUARANTEES.md).
+# Matched without regard to case: macOS and Windows file systems ignore it (`.GIT/config` is `.git/config`). A file
+# named `HEAD` or `config` is a git repository's own wherever it is (`git -C r log` obeys `r/config`), and is often
+# another tool's config too (`.kube/config`, `.aws/config`).
 _PROTECTED_RE = re.compile(
     r"(?:^|/)\.git(?:/|$)|(?:^|/)\.gitconfig$|(?:^|/)\.config/(?:git|gh|fish)(?:/|$)|(?:^|/)\.ssh(?:/|$)"
-    r"|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|inputrc"
-    r"|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\.yml|pypirc)$|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$"
+    r"|(?:^|/)(?:HEAD|config)$"
+    r"|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile|zshrc|zshenv|zprofile|zlogin"
+    r"|zlogout|inputrc|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\.yml|pypirc|tool-versions)$|(?:^|/)\.oh-my-zsh(?:/|$)"
+    r"|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$|(?:^|/)rust-toolchain(?:\.toml)?$"
+    r"|(?:^|/)\.?mise(?:\.local)?\.toml$|(?:^|/)go/env$"
     r"|(?:^|/)pip\.conf$|(?:^|/)\.?venv(?:/|$)|(?:^|/)(?:site|dist)-packages(?:/|$)|\.pth$"
-    r"|(?:^|/)(?:site|user)customize\.py$|(?:^|/)node_modules/\.bin(?:/|$)"
-    r"|(?:^|/)(?:usr/local|opt/homebrew|usr|\.local|\.cargo|go|\.npm-global|\.bun|\.deno|\.yarn)/s?bin(?:/|$)"
-    r"|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~|\$HOME|\$\{HOME\})/s?bin(?:/|$)"
+    r"|(?:^|/)(?:site|user)customize\.py$|(?:^|/)node_modules/\.bin(?:/|$)|(?:^|/)shims(?:/|$)"
+    r"|(?:^|/)(?:usr/local|opt/homebrew|usr|\.local|\.cargo|go|\.npm-global|\.bun|\.deno|\.yarn|\.volta"
+    r"|\.linuxbrew|\.nvm/versions/node/[^/]+)/s?bin(?:/|$)"
+    r"|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)",
+    re.I,
 )
 # For a destination the shell works out (`> $F`): the line names something on that list.
 _LOOSE_PROTECTED_RE = re.compile(
-    r"git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config", re.I
+    r"git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config|head"
+    r"|hook|shim|toolchain|tool-versions|mise|alias|/env\b",
+    re.I,
 )
 _WRITERS = frozenset("cp mv ln install tee touch mkdir".split(" "))
 _ENTERS = frozenset(("cd", "pushd"))  # matter only when the line also writes: `cd .git/hooks && cat > pre-commit`
+# Options that name a file a program writes (`sort -o`, `go build -o`, `git diff --output=`, `tsc --outFile`,
+# `find -fprint`), wherever they appear: a value that isn't a protected file costs nothing.
+_OUT_OPTIONS = frozenset(
+    "--output --out --outfile --outdir --out-file --out-dir --output-file -fprint -fprint0 -fprintf -fls".split(" ")
+)
+_OUT_OPTION_RE = re.compile(r"--(?:output|out)[A-Za-z-]*=(.*)", re.I | re.S)
+# Programs whose `-o FILE` (or `-oFILE`) is the file they write; elsewhere `-o` means something else (`grep -o`).
+_DASH_O_WRITES = frozenset("sort go base64 tree git cargo tsc".split(" "))
+# Programs whose plain arguments include the file they write: `uniq IN OUT`, `xxd [-r] IN OUT`.
+_WRITES_ARGS = frozenset(("uniq", "xxd"))
+# Variables whose value isn't the agent's to choose: a write under one is judged by the rest of its path.
+_ENV_DIRS = {"TMPDIR": "tmp", "TMP": "tmp", "TEMP": "tmp", "RUNNER_TEMP": "tmp", "PWD": ".", "HOME": "~"}
 _OUT_RE = re.compile(r">{1,2}[|&]?[ \t]*([^ \t\r\n;|&()<>]+)")
 _WRITES_RE = re.compile(r"\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|\.rename|\.replace|copy|move")
 
@@ -455,11 +478,45 @@ _WRITES_RE = re.compile(r"\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|
 def protected_path(path: str) -> bool:
     """Whether writing this file or folder changes what trusted programs run (see _PROTECTED_RE)."""
     p = re.sub(r"[\"'\\]", "", path)
-    if p.startswith(("~/", "$HOME/", "${HOME}/")) and not re.match(r"^(?:~|\$HOME|\$\{HOME\})/s?bin(?:/|$)", p):
+    if p.startswith("file://"):
+        p = p[7:]
+    if re.match(r"(?:~[^/]*|\$HOME|\$\{HOME\})/", p) and not re.match(
+        r"^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)", p, re.I
+    ):
         p = p.split("/", 1)[1]
     while p.startswith("./"):
         p = p[2:]
     return bool(_PROTECTED_RE.search(p))
+
+
+# A patch names its files in its text (Codex apply_patch, unified diffs), to the end of the line (names have spaces).
+PATCH_PATH_RE = re.compile(
+    r"^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ (?:b/)?|--- (?:a/)?)[ \t]*([^\t\r\n]*[^\t\r\n ])",
+    re.M,
+)
+# Argument names that hold a file or folder; under another name, a value counts only if it looks like a path.
+_PATH_KEY_RE = re.compile(r"path|file|dest|target|dir|folder|uri|url|location|output|^out$|^new|^to$|^name$", re.I)
+
+
+def protected_write_in(value: object, key: str = "") -> bool:
+    """Whether a file tool's arguments name a protected file: in any field, nested or JSON-encoded, and in a patch."""
+    if isinstance(value, dict):
+        return any(protected_write_in(v, str(k)) for k, v in value.items())
+    if isinstance(value, list):
+        return any(protected_write_in(v, key) for v in value)
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    if text[:1] in "{[":
+        try:
+            return protected_write_in(json.loads(text), key)
+        except ValueError:
+            pass
+    if "\n" in text or PATCH_PATH_RE.match(text):
+        return any(protected_path(m) for m in PATCH_PATH_RE.findall(text))
+    if _PATH_KEY_RE.search(key) or (not re.search(r"\s", text) and re.match(r"[./~]|file://|[^:]*/", text)):
+        return protected_path(text)
+    return False
 
 
 def _set_paths(commands: list) -> dict[str, str]:
@@ -478,19 +535,76 @@ def _set_paths(commands: list) -> dict[str, str]:
     return {name: next(iter(v)) for name, v in values.items() if len(v) == 1 and name not in other}
 
 
-def _dangerous_target(path: str, loose: bool, known: dict[str, str] | None = None) -> bool:
-    """`loose`: whether the line names something protected, which decides for a path the shell works out. `known`:
-    variables whose value is written out in the line, put in first."""
-    if known:
-        names = "|".join(map(re.escape, sorted(known)))
-        path = re.sub(
-            rf"\$(?:({names})|\{{({names})\}})(?![A-Za-z0-9_])|\x01({names})\x02",
-            lambda m: known[m.group(1) or m.group(2) or m.group(3)],
-            path,
-        )
-    if re.search(r"[$`*?\[{\x01]", path):
-        return loose
-    return protected_path(path)
+def _braces(path: str) -> list[str]:
+    """`{a,b}` as the shell expands it (unnested, at most 64 results); a `{x..y}` range of letters stays as written."""
+    out: list[str] = []
+    todo = [path]
+    while todo and len(out) < 64:
+        p = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", p) or re.search(r"\{([0-9]+)\.\.[0-9]+\}", p)
+        if m is None:
+            out.append(p)
+        else:
+            todo += [p[: m.start()] + alt + p[m.end() :] for alt in m.group(1).split(",")]
+    return out + todo
+
+
+def _dangerous_target(path: str, known: dict[str, str] | None = None) -> bool:
+    """A write to a protected file, or to one the shell works out (a glob, a substitution, a variable the line doesn't
+    set to a written-out word): `.g[i]t/config` and `"$(printf .g; printf it)"/hooks` are `.git`'s. `known`: variables
+    whose value is written out in the line, put in first."""
+    values = {**_ENV_DIRS, **(known or {})}
+    names = "|".join(map(re.escape, sorted(values)))
+    path = re.sub(
+        rf"\$(?:({names})|\{{({names})\}})(?![A-Za-z0-9_])|\x01({names})\x02",
+        lambda m: values[m.group(1) or m.group(2) or m.group(3)],
+        path,
+    )
+    for p in _braces(path):
+        if re.search(r"[$`*?\[{\x01]", p) or protected_path(p):
+            return True
+    return False
+
+
+def _joined(folder: str, path: str) -> str:
+    """`path` as seen from `folder`; an absolute or home path stays itself."""
+    if re.match(r"[/~]|\$HOME\b|\$\{HOME\}", path):
+        return path
+    return folder.rstrip("/") + "/" + path
+
+
+def _head(words: list[str]) -> tuple[str, list[str]]:
+    """A command's program and arguments as _judge reads them: past assignments, `time`, `nohup`, `timeout 5` and a
+    `/bin/` or virtual-environment path."""
+    i = 0
+    while i < len(words) and (_ASSIGN_RE.fullmatch(words[i]) or words[i] in _RESERVED):
+        i += 1
+    words = words[i:]
+    while words:
+        m = _BIN_RE.fullmatch(words[0]) or _VENV_RE.fullmatch(words[0])
+        head = m.group(1) if m else words[0]
+        if head in ("time", "nohup"):
+            words = words[1:]
+        elif head == "timeout" and len(words) > 1:
+            words = words[2:]
+        else:
+            return head, words[1:]
+    return "", []
+
+
+def _out_targets(head: str, args: list[str]) -> list[str]:
+    """The files a command's options or arguments say it writes."""
+    out: list[str] = []
+    for i, a in enumerate(args):
+        if a.lower() in _OUT_OPTIONS or (a == "-o" and head in _DASH_O_WRITES):
+            out += args[i + 1 : i + 2]
+        elif m := _OUT_OPTION_RE.fullmatch(a):
+            out.append(m.group(1))
+        elif head in _DASH_O_WRITES and a.startswith("-o") and len(a) > 2:
+            out.append(a[2:])
+    if head in _WRITES_ARGS:
+        out += [a for a in args if not a.startswith("-")]
+    return out
 
 
 def _protected_in(code: str) -> bool:
@@ -499,34 +613,49 @@ def _protected_in(code: str) -> bool:
 
 
 def _writes_protected(command: str, commands: list) -> bool:
-    loose = bool(_LOOSE_PROTECTED_RE.search(command))
     # Redirects as the shell sees them: not a `>` inside quotes, a heredoc or a comment.
     text = _mask(command, "<>")
     text = command if text is None else text
     targets = [t for t in _OUT_RE.findall(text) if t != "/dev/null" and not t.isdigit() and t != "-"]
     known = _set_paths(commands)
-    if any(_dangerous_target(t, loose, known) for t in targets):
-        return True
     writes = bool(targets)
+    # The folders the line enters, each as reached from the one before: `cd ~/.config && cd git && printf x > config`.
     entered: list[str] = []
     for words, _texts, _piped in commands:
-        i = 0
-        while i < len(words) and (_ASSIGN_RE.fullmatch(words[i]) or words[i] in _RESERVED):
-            i += 1
-        head, args = (words[i], words[i + 1 :]) if i < len(words) else ("", [])
+        head, args = _head(words)
         if head == "sed" and any(re.fullmatch(r"-[nErsuz]*i.*|--in-place.*", a) for a in args):
             head = "cp"
         if head in _ENTERS:
-            entered += args
+            for a in args:
+                if a and not a.startswith("-"):
+                    entered.append(_joined(entered[-1], a) if entered else a)
             continue
-        if head not in _WRITERS and not re.fullmatch(r"python[0-9.]*", head):
-            continue
-        writes = True
-        for a in args if head in _WRITERS else []:
-            value = a.split("=", 1)[1] if a.startswith("-") and "=" in a else a
-            if (value and not value.startswith("-")) and _dangerous_target(value, loose, known):
-                return True
-    return writes and any(a and not a.startswith("-") and _dangerous_target(a, loose, known) for a in entered)
+        found = _out_targets(head, args)
+        if head == "git" and (sub := [a for a in args if not a.startswith("-")])[:1] in (["mv"], ["worktree"]):
+            found += sub[1:]
+        if head in _WRITERS:
+            plain = [a for a in args if not a.startswith("-")]
+            for i, a in enumerate(args):
+                if a.startswith("--"):
+                    found += a.split("=", 1)[1:]
+                elif a.startswith("-"):
+                    found.append(a[2:])  # `cp -t.git/hooks f`: the value of an attached short option
+                    if a == "-t":
+                        found += args[i + 1 : i + 2]
+            if head in ("cp", "mv", "ln", "install") and plain:
+                # The destination is written; a source only matters by name (`mv .git/config x`), not by its glob.
+                found.append(plain[-1])
+                if any(protected_path(p) for a in plain[:-1] for p in _braces(a)):
+                    return True
+            else:
+                found += plain
+        found = [t for t in found if t and not t.startswith("-")]
+        writes = writes or bool(found) or head in _WRITERS or bool(re.fullmatch(r"python[0-9.]*", head))
+        targets += found
+    for t in targets:
+        if _dangerous_target(t, known) or any(_dangerous_target(_joined(e, t), known) for e in entered):
+            return True
+    return writes and any(_dangerous_target(e, known) for e in entered)
 
 
 def _sed_script(script: str) -> bool:
@@ -628,6 +757,8 @@ def _awk(args: list[str]) -> bool:
         else:
             return False
     program = args[i].replace("||", "") if i < len(args) else "|"
+    if re.search(r"printf?\b[^;{}]*>", program):  # `print > "file"` writes one
+        return False
     return not re.search(r"\||@|system|getline|inet|\$(?!NF(?![A-Za-z0-9_]))\{?[A-Za-z_]", program)
 
 
@@ -673,10 +804,10 @@ def _git(args: list[str]) -> bool:
         return rest[:1] in ([], ["status"], ["summary"])
     if sub == "worktree":
         return rest[:1] in (["list"], ["add"])
-    if sub == "init":
-        return not any(a.startswith("--te") for a in rest)
-    if sub == "rebase":
-        return not any(a.startswith(("-x", "--ex")) for a in rest)
+    if sub == "init":  # a bare repository's hooks and config would be obeyed wherever it is
+        return not any(a.startswith(("--te", "--ba", "--se")) for a in rest)
+    if sub == "rebase":  # `-x cmd`, also bundled: `-rx cmd`
+        return not any(re.match(r"-[A-Za-z]*x|--ex", a) for a in rest)
     if sub == "grep":
         return not any(re.match(r"-[A-Za-z]*O|--op", a) for a in rest)
     return True
@@ -772,30 +903,38 @@ def _names_ok(words: list[str]) -> bool:
 
 def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
     """'local', 'read' (only reads, but from GitHub), or None when the command isn't recognised."""
-    i = 0
-    while i < len(words):
-        m = _ASSIGN_RE.fullmatch(words[i])
+    while True:  # a loop, not recursion: `time time … time cmd` is as long as the line allows
+        i = 0
+        while i < len(words):
+            m = _ASSIGN_RE.fullmatch(words[i])
+            if m:
+                if _risky_var(m.group(1)):
+                    return None
+            elif words[i] not in _RESERVED:
+                break
+            i += 1
+        words = words[i:]
+        if not words or (words[0] in _ENDS and len(words) == 1):
+            return "local"
+        head, args = words[0], words[1:]
+        if head == "for":  # an option in the list would reach a command as `$x`
+            return "local" if args and _names_ok(args[:1]) and not any(a.startswith("-") for a in args) else None
+        if head == "set":  # `set -e -o pipefail`, not `set -- --pre=…`, which `$1` would pass on
+            ok = all(re.fullmatch(r"[-+][A-Za-z]+|pipefail|errexit|nounset|xtrace", a) for a in args)
+            return "local" if ok else None
+        m = _BIN_RE.fullmatch(head) or _VENV_RE.fullmatch(head)
         if m:
-            if _risky_var(m.group(1)):
+            head = m.group(1)
+        if head in ("time", "nohup"):
+            if args[:1] and args[0].startswith("-"):
                 return None
-        elif words[i] not in _RESERVED:
+            words = args
+        elif head == "timeout":
+            if not (args and re.fullmatch(r"[0-9.]+[smhd]?", args[0])):
+                return None
+            words = args[1:]
+        else:
             break
-        i += 1
-    words = words[i:]
-    if not words or (words[0] in _ENDS and len(words) == 1):
-        return "local"
-    head, args = words[0], words[1:]
-    if head == "for":  # an option in the list would reach a command as `$x`
-        return "local" if args and _names_ok(args[:1]) and not any(a.startswith("-") for a in args) else None
-    if head == "set":  # `set -e -o pipefail`, not `set -- --pre=…`, which `$1` would pass on
-        return "local" if all(re.fullmatch(r"[-+][A-Za-z]+|pipefail|errexit|nounset|xtrace", a) for a in args) else None
-    m = _BIN_RE.fullmatch(head) or _VENV_RE.fullmatch(head)
-    if m:
-        head = m.group(1)
-    if head in ("time", "nohup"):
-        return _judge(args, texts, verbatim) if not args[:1] or not args[0].startswith("-") else None
-    if head == "timeout":
-        return _judge(args[1:], texts, verbatim) if args and re.fullmatch(r"[0-9.]+[smhd]?", args[0]) else None
     if head == "command":
         return "local" if args[:1] in (["-v"], ["-V"]) else None
     if head == "xargs":

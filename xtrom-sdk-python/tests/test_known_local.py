@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from xtrom_sdk.local.hook import evaluate, load_state, paths, with_shell_dir
 from xtrom_sdk.local.inline_python import _MODULES, only_edits_files
-from xtrom_sdk.local.known_local import judge_local, protected_path
+from xtrom_sdk.local.known_local import judge_local, protected_path, protected_write_in
 
 CASES = json.loads((Path(__file__).parents[2] / "xtrom-engine" / "known_local_cases.json").read_text())
 
@@ -124,8 +124,8 @@ def test_the_fuzz_file_is_current():
     assert [c for c, want in fuzz["cases"] if (judge_local(c) or "other") != want][:10] == []
     assert [p for p, want in fuzz["paths"] if protected_path(p) != want][:10] == []
     off = []
-    for command, first, second, want in fuzz["shell_dir"]:
-        tool_input = {"command": command, "cwd": first, **({"directory": second} if second else {})}
-        if (judge_local(with_shell_dir("Bash", tool_input)["command"]) or "other") != want:
-            off.append((command, first, second))
+    for command, folders, start, want in fuzz["shell_dir"]:
+        if (judge_local(with_shell_dir("Bash", {"command": command, **folders}, start)["command"]) or "other") != want:
+            off.append((command, folders, start))
     assert off[:10] == []
+    assert [a for a, want in fuzz["writes"] if protected_write_in(a) != want][:10] == []

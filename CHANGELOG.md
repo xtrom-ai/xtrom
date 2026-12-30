@@ -22,7 +22,15 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   never judged local. A shell call that names its folder (`cwd`, `directory`, `workdir`) is judged as run in that
   folder, so a write in `.git/hooks` is a protected write. The gateway has the same rules: after outside content, a file
   tool's write to one of these files (including the files a patch names) waits for a person, and its shell judge reads
-  the folder argument the same way.
+  the folder argument the same way. An independent review then found more ways around these checks, all now closed in
+  the SDKs and the gateway: a writer called by path or through `time`, `nohup` or `timeout`; programs that write through
+  an option (`sort -o`, `go build -o`, `--output=`, `find -fprint`, awk's `print >`); `uniq` and `xxd` output files; a
+  destination the shell works out (a glob, a substitution, a variable the line doesn't set); paths in another case on
+  macOS and Windows; relative writes after `cd`, and in the folder the agent's shell is already in; a repository's
+  `HEAD` or `config` outside `.git`, and `git init --bare`; `git rebase -rx`; version-manager shims, `go env`,
+  `rust-toolchain.toml`, `.tool-versions`, `.bash_aliases` and Oh My Zsh; file tools with other names or nested
+  arguments; and a very long `time time …` chain, which made the hook give no answer at all. When the hook can't judge a
+  shell call it now asks.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read

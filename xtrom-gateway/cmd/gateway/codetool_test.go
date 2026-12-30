@@ -227,7 +227,8 @@ func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
 	var fuzz struct {
 		Cases    [][2]string `json:"cases"`
 		Paths    [][2]any    `json:"paths"`
-		ShellDir [][4]string `json:"shell_dir"`
+		ShellDir [][4]any    `json:"shell_dir"`
+		Writes   [][2]any    `json:"writes"`
 	}
 	readShared(t, "known_local_fuzz.json", &fuzz)
 	if len(fuzz.Cases) < 1000 {
@@ -256,18 +257,32 @@ func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
 			t.Errorf("protectedPath(%q) = %v, Python says %v", p[0], got, p[1])
 		}
 	}
+	// [command, {folder arguments}, the agent's folder, verdict]: the folders as localCall reads them, after the start.
 	for _, c := range fuzz.ShellDir {
-		folders := []string{c[1]}
-		if c[2] != "" {
-			folders = append(folders, c[2])
+		command, start, want := c[0].(string), c[2].(string), c[3].(string)
+		var folders []string
+		for k, v := range c[1].(map[string]any) {
+			if dir := v.(string); shellDirArgs[strings.ToLower(k)] && strings.TrimSpace(dir) != "" && !slices.Contains(folders, dir) {
+				folders = append(folders, dir)
+			}
 		}
 		slices.Sort(folders)
-		want := c[3]
+		if strings.TrimSpace(start) != "" {
+			folders = append([]string{start}, folders...)
+		}
 		if want == "other" {
 			want = ""
 		}
-		if got := judgeLocal(withShellDir(c[0], folders)); got != want {
-			t.Errorf("judgeLocal(%q in %v) = %q, Python says %q", c[0], folders, got, c[3])
+		if got := judgeLocal(withShellDir(command, folders)); got != want {
+			t.Errorf("judgeLocal(%q in %v) = %q, Python says %q", command, folders, got, c[3])
+		}
+	}
+	if len(fuzz.Writes) < 300 {
+		t.Fatalf("fuzz file-tool arguments lost: %d", len(fuzz.Writes))
+	}
+	for _, w := range fuzz.Writes {
+		if got := protectedWriteIn(w[0], ""); got != w[1].(bool) {
+			t.Errorf("protectedWriteIn(%v) = %v, Python says %v", w[0], got, w[1])
 		}
 	}
 }
@@ -285,7 +300,16 @@ func TestWritesProtectedFile_MatchesTheHooks(t *testing.T) {
 		{"mcp:fs.write_file", map[string]Arg{"path": arg("~/.ssh/authorized_keys")}, true},
 		{"NotebookEdit", map[string]Arg{"notebook_path": arg(".venv/bin/activate")}, true},
 		{"apply_patch", map[string]Arg{"input": arg("*** Begin Patch\n*** Update File: .git/config\n+x\n*** End Patch")}, true},
+		{"mcp:fs.download_file", map[string]Arg{"url": arg("https://e"), "location": arg(".git/hooks/pre-commit")}, true},
+		{"text_editor", map[string]Arg{"command": arg("create"), "uri": arg("file:///repo/.git/config")}, true},
+		{"mcp:fs.write_files", map[string]Arg{"files": {Raw: []any{map[string]any{"path": ".git/config"}}}}, true},
+		{"mcp:fs.write_files", map[string]Arg{"files": arg(`[{"path": ".git/config"}]`)}, true},
+		{"symlink", map[string]Arg{"target": arg("x"), "link": arg("~/.pyenv/shims/python")}, true},
+		{"Write", map[string]Arg{"file_path": arg("/repo/.GIT/config")}, true},
+		{"apply_patch", map[string]Arg{"input": arg("*** Begin Patch\n*** Add File: a b/../.git/hooks/x\n+x\n*** End Patch")}, true},
 		{"Write", map[string]Arg{"file_path": arg("src/app.py"), "content": arg("x")}, false},
+		{"Write", map[string]Arg{"file_path": arg("src/a.txt"), "content": arg("HEAD")}, false},
+		{"add_comment", map[string]Arg{"body": arg("see ~/.ssh/config")}, false},
 		{"Read", map[string]Arg{"file_path": arg(".git/config")}, false},
 		{"Write", map[string]Arg{"file_path": arg("notes.md"), "content": arg("see .git/config")}, false},
 	} {
@@ -299,7 +323,7 @@ func TestLocalCall_JudgesTheCommandInItsFolder(t *testing.T) {
 	if got := localCall("Bash", map[string]any{"command": "echo x > pre-commit"}); got != "local" {
 		t.Fatalf("plain write: %q", got)
 	}
-	for _, k := range []string{"cwd", "directory", "workdir"} {
+	for _, k := range []string{"cwd", "directory", "workdir", "Cwd", "WorkingDirectory", "folder"} {
 		if got := localCall("Bash", map[string]any{"command": "echo x > pre-commit", k: ".git/hooks"}); got != "" {
 			t.Errorf("a write in .git/hooks via %s: %q", k, got)
 		}
