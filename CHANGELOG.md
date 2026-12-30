@@ -19,7 +19,10 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the hook longer than the agent waits for it. After untrusted input, the agent's own file edits to those files now ask
   too. The hook now has a time budget: a call it can't finish checking in 6 seconds asks (or is blocked in strict mode),
   and its output counts as untrusted, instead of running out the agent's own time limit. A command line over 64 KB is
-  never judged local.
+  never judged local. A shell call that names its folder (`cwd`, `directory`, `workdir`) is judged as run in that
+  folder, so a write in `.git/hooks` is a protected write. The gateway has the same rules: after outside content, a file
+  tool's write to one of these files (including the files a patch names) waits for a person, and its shell judge reads
+  the folder argument the same way.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read

@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { evaluate, loadState, paths, type Json } from "../src/local/hook.ts";
-import { judgeLocal } from "../src/local/known-local.ts";
+import { evaluate, loadState, paths, withShellDir, type Json } from "../src/local/hook.ts";
+import { judgeLocal, protectedPath } from "../src/local/known-local.ts";
 
 const CASES = JSON.parse(readFileSync(new URL("../../xtrom-engine/known_local_cases.json", import.meta.url), "utf8"));
 
@@ -99,4 +99,10 @@ test("seeded random command lines get the Python reference's verdicts (xtrom-eng
   assert.ok(fuzz.cases.length >= 1000);
   const off = fuzz.cases.filter(([c, want]: [string, string]) => (judgeLocal(c) ?? "other") !== want);
   assert.deepEqual(off.slice(0, 10), []);
+  assert.deepEqual(fuzz.paths.filter(([p, want]: [string, boolean]) => protectedPath(p) !== want).slice(0, 10), []);
+  const dirOff = fuzz.shell_dir.filter(([command, first, second, want]: string[]) => {
+    const input = { command, cwd: first, ...(second ? { directory: second } : {}) };
+    return (judgeLocal(String(withShellDir("Bash", input).command)) ?? "other") !== want;
+  });
+  assert.deepEqual(dirOff.slice(0, 10), []);
 });

@@ -721,8 +721,26 @@ export function tamperCheck(toolName: string, input: Json, origins: string[]): D
 const decisionWord = (v: Verdict): "deny" | "ask" | null => (v === "BLOCK" ? "deny" : v === "STEP_UP" ? "ask" : null);
 
 /** Canonical payload in, [deny|ask|null, reason] out. Records taint on PostToolUse. */
+/** Arguments some agents' shell tools take for the folder a command runs in (Gemini `directory`, Codex `workdir`,
+ *  Windsurf `cwd`; the gateway's list too). Parity: hook.SHELL_DIR_ARGS. */
+export const SHELL_DIR_ARGS = ["cwd", "workdir", "working_dir", "working_directory", "directory", "dir"];
+
+/** A shell call that names its folder, as the line a shell would run: `cd '<dir>' && <command>`. The command is judged
+ *  where it runs: `echo x > pre-commit` in `.git/hooks` writes a git hook. */
+export function withShellDir(toolName: string, input: Json): Json {
+  if (toolName !== "Bash") return input;
+  const folders = [...new Set(SHELL_DIR_ARGS.map((k) => input[k])
+    .filter((v): v is string => typeof v === "string" && v.trim() !== ""))].sort();
+  if (!folders.length) return input;
+  const prefix = folders.map((f) => `cd '${f.replaceAll("'", "'\\''")}' && `).join("");
+  return { ...input, command: prefix + String(input.command ?? "") };
+}
+
 export async function evaluate(payload: Json, p: LocalPaths = paths(), client = "claude-code",
   canAsk = true): Promise<["deny" | "ask" | null, string]> {
+  if (payload.tool_input && typeof payload.tool_input === "object" && !Array.isArray(payload.tool_input)) {
+    payload = { ...payload, tool_input: withShellDir(String(payload.tool_name ?? ""), payload.tool_input as Json) };
+  }
   const sessionId = String(payload.session_id || "unknown");
   const [state, stateOk] = loadState(sessionId, p);
   const origins = [...state.origins];

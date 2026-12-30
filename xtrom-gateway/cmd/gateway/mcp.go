@@ -660,6 +660,10 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	if pol.readOutside && sensitive && risk < 0.75 && !pol.planned && !knownRead && unknownCode(tool, args) {
 		return d("STEP_UP", "L3:context-taint", outsideCodeReason, rcContextTaintStep)
 	}
+	// A file that decides what runs next (git hooks and config, shell startup, PATH): asked about even when planned.
+	if pol.readOutside && risk < 0.75 && writesProtectedFile(tool, args) {
+		return d("STEP_UP", "L3:context-taint", protectedWriteReason, rcContextTaintStep)
+	}
 	// A tool the policy adds to the destructive set needs a person on prod (tighten-only, as on /v1/authorize).
 	if isDestructive && pol.env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)

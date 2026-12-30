@@ -21,7 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "xtrom-sdk-python"))
 
-from xtrom_sdk.local.known_local import judge_local  # noqa: E402
+from xtrom_sdk.local.hook import with_shell_dir  # noqa: E402
+from xtrom_sdk.local.known_local import judge_local, protected_path  # noqa: E402
 
 COUNT = 3000
 SEED = 20261230
@@ -119,6 +120,29 @@ def line(r: random.Random) -> str:
     return out
 
 
+PATH_PARTS = (
+    ". .. ~ $HOME ${HOME} / src .git hooks config .gitconfig .config git gh fish .ssh authorized_keys .bashrc .zshrc "
+    ".profile .npmrc .yarnrc.yml bunfig.toml .cargo pip.conf .venv venv bin sbin usr local opt homebrew site-packages "
+    "x.pth sitecustomize.py node_modules .bin Users home u tmp notes.md .github .gitignore gitx bin2 .venvx"
+).split()
+DIRS = "src .git/hooks .git ~/.ssh /tmp/x ./build . .. it's ~/bin /usr/local/bin node_modules/.bin .github".split()
+
+
+def path(r: random.Random) -> str:
+    p = "/".join(r.choice(PATH_PARTS) for _ in range(r.randint(1, 4)))
+    return r.choice(["", "./", "/", "'", '"']) + p + r.choice(["", "/", "'", '"'])
+
+
+def shell_dir(r: random.Random) -> list[str]:
+    folders = r.sample(DIRS, r.randint(1, 2))
+    tool_input = {
+        "command": line(r),
+        **dict(zip(r.sample(["cwd", "directory", "workdir"], len(folders)), folders, strict=True)),
+    }
+    judged = with_shell_dir("Bash", tool_input)["command"]
+    return [tool_input["command"], *folders[:1], *(folders[1:] or [""]), judge_local(judged) or "other"]
+
+
 def main() -> None:
     r = random.Random(SEED)
     seen: set[str] = set()
@@ -129,14 +153,21 @@ def main() -> None:
             continue
         seen.add(c)
         cases.append([c, judge_local(c) or "other"])
+    paths = []
+    for p in sorted({path(r) for _ in range(1500)}):
+        paths.append([p, protected_path(p)])
+    dirs = [shell_dir(r) for _ in range(600)]
     out = os.path.join(HERE, "..", "known_local_fuzz.json")
     with open(out, "w") as f:
-        json.dump({"seed": SEED, "cases": cases}, f, indent=0, ensure_ascii=True)
+        json.dump({"seed": SEED, "cases": cases, "paths": paths, "shell_dir": dirs}, f, indent=0, ensure_ascii=True)
         f.write("\n")
     counts: dict[str, int] = {}
     for _c, v in cases:
         counts[v] = counts.get(v, 0) + 1
-    print(f"wrote {len(cases)} cases to known_local_fuzz.json: {counts}")
+    print(
+        f"wrote {len(cases)} cases to known_local_fuzz.json: {counts}; {len(paths)} paths "
+        f"({sum(p for _, p in paths)} protected); {len(dirs)} shell calls with a folder"
+    )
 
 
 if __name__ == "__main__":

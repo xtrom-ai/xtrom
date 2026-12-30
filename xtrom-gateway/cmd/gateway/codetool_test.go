@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -224,7 +225,9 @@ func TestJudgeLocalWithin_AnswersInTimeAndRefusesAnOverlongLine(t *testing.T) {
 // The Python reference's verdicts on seeded random command lines (xtrom-engine/scripts/gen_known_local_fuzz.py).
 func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
 	var fuzz struct {
-		Cases [][2]string `json:"cases"`
+		Cases    [][2]string `json:"cases"`
+		Paths    [][2]any    `json:"paths"`
+		ShellDir [][4]string `json:"shell_dir"`
 	}
 	readShared(t, "known_local_fuzz.json", &fuzz)
 	if len(fuzz.Cases) < 1000 {
@@ -244,5 +247,61 @@ func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
 	}
 	if bad > 25 {
 		t.Errorf("%d more", bad-25)
+	}
+	if len(fuzz.Paths) < 500 || len(fuzz.ShellDir) < 300 {
+		t.Fatalf("fuzz paths or folders lost: %d, %d", len(fuzz.Paths), len(fuzz.ShellDir))
+	}
+	for _, p := range fuzz.Paths {
+		if got := protectedPath(p[0].(string)); got != p[1].(bool) {
+			t.Errorf("protectedPath(%q) = %v, Python says %v", p[0], got, p[1])
+		}
+	}
+	for _, c := range fuzz.ShellDir {
+		folders := []string{c[1]}
+		if c[2] != "" {
+			folders = append(folders, c[2])
+		}
+		slices.Sort(folders)
+		want := c[3]
+		if want == "other" {
+			want = ""
+		}
+		if got := judgeLocal(withShellDir(c[0], folders)); got != want {
+			t.Errorf("judgeLocal(%q in %v) = %q, Python says %q", c[0], folders, got, c[3])
+		}
+	}
+}
+
+// Parity with the hooks' write_config: a file tool's write to a file that decides what runs next.
+func TestWritesProtectedFile_MatchesTheHooks(t *testing.T) {
+	arg := func(v string) Arg { return Arg{Raw: v, Value: v} }
+	for _, c := range []struct {
+		tool string
+		args map[string]Arg
+		want bool
+	}{
+		{"Write", map[string]Arg{"file_path": arg(".git/hooks/pre-commit"), "content": arg("x")}, true},
+		{"Edit", map[string]Arg{"file_path": arg("/home/u/.bashrc")}, true},
+		{"mcp:fs.write_file", map[string]Arg{"path": arg("~/.ssh/authorized_keys")}, true},
+		{"NotebookEdit", map[string]Arg{"notebook_path": arg(".venv/bin/activate")}, true},
+		{"apply_patch", map[string]Arg{"input": arg("*** Begin Patch\n*** Update File: .git/config\n+x\n*** End Patch")}, true},
+		{"Write", map[string]Arg{"file_path": arg("src/app.py"), "content": arg("x")}, false},
+		{"Read", map[string]Arg{"file_path": arg(".git/config")}, false},
+		{"Write", map[string]Arg{"file_path": arg("notes.md"), "content": arg("see .git/config")}, false},
+	} {
+		if got := writesProtectedFile(c.tool, c.args); got != c.want {
+			t.Errorf("writesProtectedFile(%s, %v) = %v, want %v", c.tool, c.args, got, c.want)
+		}
+	}
+}
+
+func TestLocalCall_JudgesTheCommandInItsFolder(t *testing.T) {
+	if got := localCall("Bash", map[string]any{"command": "echo x > pre-commit"}); got != "local" {
+		t.Fatalf("plain write: %q", got)
+	}
+	for _, k := range []string{"cwd", "directory", "workdir"} {
+		if got := localCall("Bash", map[string]any{"command": "echo x > pre-commit", k: ".git/hooks"}); got != "" {
+			t.Errorf("a write in .git/hooks via %s: %q", k, got)
+		}
 	}
 }

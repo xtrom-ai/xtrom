@@ -843,11 +843,30 @@ def stop_check(tool_name: str, tool_input: dict[str, Any], origins: list[str], p
     )
 
 
+# Arguments some agents' shell tools take for the folder a command runs in (Gemini `directory`, Codex `workdir`,
+# Windsurf `cwd`; the gateway's list too).
+SHELL_DIR_ARGS = ("cwd", "workdir", "working_dir", "working_directory", "directory", "dir")
+
+
+def with_shell_dir(tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+    """A shell call that names its folder, as the line a shell would run: `cd '<dir>' && <command>`. The command is
+    judged where it runs: `echo x > pre-commit` in `.git/hooks` writes a git hook."""
+    if tool_name != "Bash":
+        return tool_input
+    folders = sorted({v for k in SHELL_DIR_ARGS if isinstance(v := tool_input.get(k), str) and v.strip()})
+    if not folders:
+        return tool_input
+    prefix = "".join("cd '" + folder.replace("'", "'\\''") + "' && " for folder in folders)
+    return {**tool_input, "command": prefix + str(tool_input.get("command") or "")}
+
+
 def evaluate(
     payload: dict[str, Any], p: LocalPaths | None = None, client: str = "claude-code", can_ask: bool = True
 ) -> tuple[str | None, str]:
     """Canonical payload in, ('deny'|'ask'|None, reason) out. Records taint on PostToolUse."""
     p = p or paths()
+    if isinstance(payload.get("tool_input"), dict):
+        payload = {**payload, "tool_input": with_shell_dir(str(payload.get("tool_name") or ""), payload["tool_input"])}
     session_id = str(payload.get("session_id") or "unknown")
     state, state_ok = load_state(session_id, p)
     origins = list(state.get("origins", []))

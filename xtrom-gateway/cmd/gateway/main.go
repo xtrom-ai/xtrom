@@ -933,6 +933,10 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 	if r.readOutside && isSink && r.Risk < 0.75 && !r.planned && !knownRead && unknownCode(r.Action, r.Args) {
 		return d("STEP_UP", "L3:context-taint", outsideCodeReason, rcContextTaintStep)
 	}
+	// A file that decides what runs next (git hooks and config, shell startup, PATH): asked about even when planned.
+	if r.readOutside && r.Risk < 0.75 && writesProtectedFile(r.Action, r.Args) {
+		return d("STEP_UP", "L3:context-taint", protectedWriteReason, rcContextTaintStep)
+	}
 	if isDestructive && env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
