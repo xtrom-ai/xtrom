@@ -211,3 +211,38 @@ func TestKnownLocal_StaysCheapOnHostileInput(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeLocalWithin_AnswersInTimeAndRefusesAnOverlongLine(t *testing.T) {
+	if got := judgeLocalWithin("ls -la", time.Hour); got != "local" {
+		t.Fatalf("judgeLocalWithin(ls) = %q", got)
+	}
+	if got := judgeLocalWithin(strings.Repeat("a", shellMaxLen+1), time.Hour); got != "" {
+		t.Fatalf("an overlong line = %q, want not local", got)
+	}
+}
+
+// The Python reference's verdicts on seeded random command lines (xtrom-engine/scripts/gen_known_local_fuzz.py).
+func TestKnownLocal_FuzzCasesMatchPython(t *testing.T) {
+	var fuzz struct {
+		Cases [][2]string `json:"cases"`
+	}
+	readShared(t, "known_local_fuzz.json", &fuzz)
+	if len(fuzz.Cases) < 1000 {
+		t.Fatalf("fuzz cases lost: %d", len(fuzz.Cases))
+	}
+	bad := 0
+	for _, c := range fuzz.Cases {
+		want := c[1]
+		if want == "other" {
+			want = ""
+		}
+		if got := judgeLocal(c[0]); got != want {
+			if bad++; bad <= 25 {
+				t.Errorf("judgeLocal(%q) = %q, Python says %q", c[0], got, c[1])
+			}
+		}
+	}
+	if bad > 25 {
+		t.Errorf("%d more", bad-25)
+	}
+}

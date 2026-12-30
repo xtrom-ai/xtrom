@@ -83,3 +83,41 @@ def test_strict_is_set_by_install_and_kept_on_reinstall(monkeypatch, home):
     assert S.strict(paths.config)
     I.install("user", home=home)  # a later plain re-install keeps it
     assert S.strict(paths.config)
+
+
+_BASH = {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+
+
+def test_a_decision_inside_the_budget_is_the_hooks_own(home):
+    assert H._decide_within_budget(dict(_BASH), "claude", None) == H.handle_agent(dict(_BASH), "claude", None)
+
+
+def test_a_decision_that_runs_out_of_time_asks_and_blocks_in_strict_mode(monkeypatch, home):
+    """Agents run the call when a hook is slow, so running out of time must not pass it."""
+    out = H._decide_within_budget(dict(_BASH), "claude", None, budget=0)
+    assert out.stdout["hookSpecificOutput"]["permissionDecision"] == "ask"
+    monkeypatch.setenv("XTROM_HOOK_STRICT", "1")
+    out = H._decide_within_budget(dict(_BASH), "claude", None, budget=0)
+    assert out.stdout["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_output_that_runs_out_of_time_marks_the_session_untrusted(home):
+    post = {**_BASH, "hook_event_name": "PostToolUse", "tool_response": "x"}
+    H._decide_within_budget(post, "claude", None, budget=0)
+    state, _ = H.load_state("s", H.paths())
+    assert "unchecked:timeout" in state["origins"]
+    assert (
+        H.handle_agent(dict(_BASH, tool_input={"command": "git push origin main"}), "claude", None).stdout[
+            "hookSpecificOutput"
+        ]["permissionDecision"]
+        == "ask"
+    )
+
+
+def test_a_decision_that_fails_falls_back_safely(monkeypatch, home):
+    def boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(H, "handle_agent", boom)  # the forked child inherits it
+    code, out = _run(monkeypatch, json.dumps(_BASH))
+    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "ask"

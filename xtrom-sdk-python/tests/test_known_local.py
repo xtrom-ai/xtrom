@@ -114,3 +114,11 @@ def test_hostile_input_stays_cheap(unit, wrap):
     started = time.monotonic()
     judge_local(command)
     assert time.monotonic() - started < 2
+
+
+def test_the_fuzz_file_is_current():
+    """known_local_fuzz.json holds this reference's verdicts; regenerate it (scripts/gen_known_local_fuzz.py) after a
+    rule change, so the TypeScript SDK and the gateway are held to the new ones."""
+    fuzz = json.loads((Path(__file__).parents[2] / "xtrom-engine" / "known_local_fuzz.json").read_text())
+    assert len(fuzz["cases"]) >= 1000
+    assert [c for c, want in fuzz["cases"] if (judge_local(c) or "other") != want][:10] == []

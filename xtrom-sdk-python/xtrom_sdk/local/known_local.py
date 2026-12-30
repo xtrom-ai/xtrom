@@ -8,6 +8,7 @@ Mirrors src/local/known-local.ts rule for rule; shared cases in xtrom-engine/kno
 
 from __future__ import annotations
 
+import functools
 import re
 
 from .destructive import _close, _commands, _tick
@@ -841,8 +842,15 @@ def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
     return "local" if ok else None
 
 
+# A longer command line isn't read: it waits for a person (the gateway's limit too).
+SHELL_MAX_LEN = 64 << 10
+
+
+@functools.lru_cache(maxsize=64)  # one tool call asks several times about the same line
 def judge_local(command: str) -> str | None:
     """'local' when every command is ordinary local work, 'read' when some only read from GitHub, else None."""
+    if len(command) > SHELL_MAX_LEN:
+        return None
     if _hidden_socket(command):
         return None
     # An array index is run when bash evaluates it (`[[ 'a[$(cmd)]' -eq 0 ]]`), even from inside quotes.

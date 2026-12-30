@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { join, resolve } from "node:path";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import {
   decide as engineDecide, defaultPolicy, looksLikeSecret, matchesSecretPattern, originTag, secret, SECRET_RX,
   type Decision, type Policy, type Value, type Verdict,
@@ -834,6 +835,66 @@ function refuse(agent: string, event: string | null): number {
   }
 }
 
+/** How long the hook may spend deciding (parity: hook._BUDGET_SECONDS). Agents stop waiting for a hook after about 10
+ *  seconds and then run the call, so a decision that is still working must not run out the agent's clock. */
+export const BUDGET_MS = 6000;
+/** Payloads smaller than this are decided in-process: a worker costs ~50 ms, and the checks are linear, so a small
+ *  payload can't take long. The Python hook forks for every call (~1 ms). */
+const WORKER_FROM_BYTES = 2048;
+const TIMEOUT_REASON = "Xtrom couldn't finish checking this call in time; ask before running it";
+
+/** The answer when deciding took too long. Nothing here reads the call's content, which is what was slow: before the
+ *  call, ask (deny in strict mode); after it, count the session as having read untrusted content. */
+function timedOut(payload: Json, agent: string, event: string | null): HookOutput {
+  const adapter = getAdapter(agent);
+  const canon = adapter.normalize(payload, event);
+  const ev = String(canon.hook_event_name ?? "");
+  if (ev === POST) {
+    try {
+      const p = paths(), sessionId = String(canon.session_id ?? "unknown");
+      const [state] = loadState(sessionId, p);
+      const origins = [...(state.origins ?? [])];
+      if (!origins.includes("unchecked:timeout")) origins.push("unchecked:timeout");
+      state.origins = origins.slice(0, 64);
+      saveState(sessionId, state, p);
+    } catch { /* best effort: the call has already run */ }
+    return adapter.render(ev, null, "");
+  }
+  return adapter.render(ev, isStrict() ? "deny" : "ask", TIMEOUT_REASON);
+}
+
+/** handleAgent, in a worker the hook stops waiting for after `budgetMs` (a busy worker can be terminated; the main
+ *  thread can't interrupt itself). */
+export async function decideWithinBudget(payload: Json, agent: string, event: string | null,
+  budgetMs = BUDGET_MS, workerFrom = WORKER_FROM_BYTES): Promise<HookOutput> {
+  if (JSON.stringify(payload).length < workerFrom) return handleAgent(payload, agent, event);
+  const worker = new Worker(new URL(import.meta.url), { workerData: { xtromHookDecision: { payload, agent, event } } });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      new Promise<HookOutput | null>((done) => {
+        worker.once("message", (m: HookOutput | null) => done(m));
+        worker.once("error", () => done(null));
+        worker.once("exit", () => done(null));
+      }),
+      new Promise<"timeout">((done) => { timer = setTimeout(() => done("timeout"), budgetMs); }),
+    ]);
+    if (answer === "timeout") return timedOut(payload, agent, event);
+    if (!answer) throw new Error("the hook's decision failed"); // main's fail-safe answers
+    return answer;
+  } finally {
+    clearTimeout(timer);
+    await worker.terminate();
+  }
+}
+
+// The worker side of decideWithinBudget: this module is its own worker, so the installed runtime needs no extra file.
+if (!isMainThread && (workerData as { xtromHookDecision?: unknown } | null)?.xtromHookDecision) {
+  const { payload, agent, event } = (workerData as { xtromHookDecision: { payload: Json; agent: string; event: string | null } })
+    .xtromHookDecision;
+  handleAgent(payload, agent, event).then((o) => parentPort!.postMessage(o), () => parentPort!.postMessage(null));
+}
+
 /** Hook entrypoint. Returns the process exit code (2 = block, for agents that deny by exit status). */
 export async function main(argv: string[] = []): Promise<number> {
   const { agent, event } = parseHookArgs(argv);
@@ -844,7 +905,7 @@ export async function main(argv: string[] = []): Promise<number> {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return isStrict() ? refuse(agent, event) : 0;
     payload = parsed;
-    return emit(await handleAgent(payload, agent, event));
+    return emit(await decideWithinBudget(payload, agent, event));
   } catch {
     let strict = false;
     try { strict = isStrict(); } catch { strict = false; }

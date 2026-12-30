@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"time"
 )
 
 func wordSet(s string) map[string]bool {
@@ -144,7 +145,25 @@ func localCall(tool string, args map[string]any) string {
 	if !found {
 		return ""
 	}
-	return judgeLocal(command)
+	return judgeLocalWithin(command, judgeBudget)
+}
+
+// judgeBudget: how long a command line may take to judge before it counts as not local (it waits for a person). The
+// checks are linear and the line is capped at shellMaxLen, so this is a backstop, the hooks' time budget's equal.
+const judgeBudget = 2 * time.Second
+
+// judgeLocalWithin: judgeLocal, or "" when it hasn't finished in d. A late judgement finishes on its own and is dropped.
+func judgeLocalWithin(command string, d time.Duration) string {
+	done := make(chan string, 1)
+	go func() { done <- judgeLocal(command) }()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case verdict := <-done:
+		return verdict
+	case <-timer.C:
+		return ""
+	}
 }
 
 // commandLine: the command line in a shell tool's argument, a string or ["bash", "-lc", "…"].

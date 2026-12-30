@@ -992,6 +992,94 @@ def _refuse(agent: str | None, event_hint: str | None) -> int:
         return 2
 
 
+# How long the hook may spend deciding. Agents stop waiting for a hook after about 10 seconds and then run the call,
+# so a decision that is still working must not be allowed to run out the agent's clock.
+_BUDGET_SECONDS = 6.0
+_TIMEOUT_REASON = "Xtrom couldn't finish checking this call in time; ask before running it"
+
+
+def _timed_out(payload: dict[str, Any], agent: str | None, event_hint: str | None) -> _agents.HookOutput:
+    """The answer when deciding took too long. Nothing here reads the call's content, which is what was slow: before
+    the call, ask (deny in strict mode); after it, count the session as having read untrusted content."""
+    adapter = _agents.get(agent)
+    canon = adapter.normalize(payload, event_hint)
+    event = str(canon.get("hook_event_name") or "")
+    if event == _agents.POST:
+        try:
+            p = paths()
+            session_id = str(canon.get("session_id") or "unknown")
+            state, _ = load_state(session_id, p)
+            origins = list(state.get("origins", []))
+            if "unchecked:timeout" not in origins:
+                origins.append("unchecked:timeout")
+            state["origins"] = origins[:64]
+            save_state(session_id, state, p)
+        except Exception:  # noqa: S110 — best effort; the call has already run
+            pass
+        return adapter.render(event, None, "")
+    return adapter.render(event, "deny" if _strict() else "ask", _TIMEOUT_REASON)
+
+
+def _decide_within_budget(
+    payload: dict[str, Any], agent: str | None, event_hint: str | None, budget: float = _BUDGET_SECONDS
+) -> _agents.HookOutput:
+    """handle_agent, in a child process the hook stops waiting for after `budget` seconds. The child does everything
+    the hook does except network calls (events are spooled to a file), so it is safe to fork. Where there is no fork
+    (Windows) the hook decides in-process, relying on its checks staying linear."""
+    if not hasattr(os, "fork"):
+        return handle_agent(payload, agent or _agents.DEFAULT_AGENT, event_hint)
+    import select
+    import signal
+    import warnings
+
+    read_end, write_end = os.pipe()
+    with warnings.catch_warnings():  # macOS: a system library's thread; the child never touches it
+        warnings.simplefilter("ignore", DeprecationWarning)
+        pid = os.fork()
+    if pid == 0:  # the child: decide, hand the answer back, leave without running the parent's exit handlers
+        code = 1
+        try:
+            os.close(read_end)
+            out = handle_agent(payload, agent or _agents.DEFAULT_AGENT, event_hint)
+            data = json.dumps({"stdout": out.stdout, "stderr": out.stderr, "exit_code": out.exit_code}).encode()
+            view = memoryview(data)
+            while view:
+                view = view[os.write(write_end, view) :]
+            code = 0
+        except BaseException:  # noqa: BLE001, S110 — the parent sees no answer and falls back
+            pass
+        finally:
+            os._exit(code)
+    os.close(write_end)
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + budget
+    finished = False
+    try:
+        while (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select([read_end], [], [], left)
+            if not ready:
+                break
+            chunk = os.read(read_end, 65536)
+            if not chunk:
+                finished = True
+                break
+            chunks.append(chunk)
+    finally:
+        os.close(read_end)
+        if not finished:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        _, status = os.waitpid(pid, 0)
+    if not finished:
+        return _timed_out(payload, agent, event_hint)
+    if not (os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0):
+        raise RuntimeError("the hook's decision failed")  # main's fail-safe answers
+    got = json.loads(b"".join(chunks))
+    return _agents.HookOutput(stdout=got["stdout"], stderr=got["stderr"], exit_code=int(got["exit_code"]))
+
+
 def main(argv: list[str] | None = None) -> int:
     agent, event_hint = _parse_argv(list(sys.argv[1:] if argv is None else argv))
     payload: dict[str, Any] = {}
@@ -1003,7 +1091,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(parsed, dict):
             return _refuse(agent, event_hint) if _strict() else 0
         payload = parsed
-        return _emit(handle_agent(payload, agent, event_hint))
+        return _emit(_decide_within_budget(payload, agent, event_hint))
     except Exception:
         strict = _strict()
         try:

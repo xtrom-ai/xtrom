@@ -639,8 +639,20 @@ function judge(all: string[], texts: string[], verbatim: boolean): "local" | "re
   return ok ? "local" : null;
 }
 
+/** A longer command line isn't read: it waits for a person (the gateway's limit too). */
+export const SHELL_MAX_LEN = 64 << 10;
+const judged = new Map<string, "local" | "read" | null>(); // one tool call asks several times about the same line
+
 /** "local" when every command is ordinary local work, "read" when some only read from GitHub, else null. */
 export function judgeLocal(command: string): "local" | "read" | null {
+  if (judged.has(command)) return judged.get(command)!;
+  const verdict = command.length > SHELL_MAX_LEN ? null : judgeUncached(command);
+  if (judged.size >= 64) judged.delete(judged.keys().next().value!);
+  judged.set(command, verdict);
+  return verdict;
+}
+
+function judgeUncached(command: string): "local" | "read" | null {
   if (hiddenSocket(command)) return null;
   // An array index is run when bash evaluates it (`[[ 'a[$(cmd)]' -eq 0 ]]`), even from inside quotes.
   if (arrayRuns(command)) return null;

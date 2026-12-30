@@ -17,7 +17,9 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or interpreter from outside the project, variables such as `XDG_CONFIG_HOME`, `SSH_ASKPASS` or `GOPROXY`, a write to
   git's own files, shell startup files, `~/.ssh`, a virtual environment or a folder on `PATH`, and a line built to take
   the hook longer than the agent waits for it. After untrusted input, the agent's own file edits to those files now ask
-  too.
+  too. The hook now has a time budget: a call it can't finish checking in 6 seconds asks (or is blocked in strict mode),
+  and its output counts as untrusted, instead of running out the agent's own time limit. A command line over 64 KB is
+  never judged local.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read

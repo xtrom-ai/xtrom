@@ -69,3 +69,34 @@ test("hostile input stays cheap (the agent runs the command when a hook is slow)
     }
   }
 });
+
+test("a decision that runs out of time asks, and marks the session after the call", async () => {
+  const { decideWithinBudget, handleAgent: _h } = await import("../src/local/hook.ts");
+  const home = mkdtempSync(join(tmpdir(), "xtrom-home-"));
+  const saved = { HOME: process.env.HOME, XTROM_HOME: process.env.XTROM_HOME, STRICT: process.env.XTROM_HOOK_STRICT };
+  process.env.HOME = home; process.env.XTROM_HOME = join(home, ".xtrom"); delete process.env.XTROM_HOOK_STRICT;
+  try {
+    const pre = { session_id: "s", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+    const late = await decideWithinBudget(pre, "claude", null, 0, 0);
+    assert.equal((late.stdout as Json).hookSpecificOutput && ((late.stdout as Json).hookSpecificOutput as Json).permissionDecision, "ask");
+    const onTime = await decideWithinBudget(pre, "claude", null, 20_000, 0); // through the worker, in time
+    assert.deepEqual(onTime, await _h(pre, "claude", null));
+    process.env.XTROM_HOOK_STRICT = "1";
+    const strict = await decideWithinBudget(pre, "claude", null, 0, 0);
+    assert.equal(((strict.stdout as Json).hookSpecificOutput as Json).permissionDecision, "deny");
+    delete process.env.XTROM_HOOK_STRICT;
+    await decideWithinBudget({ ...pre, hook_event_name: "PostToolUse", tool_response: "x" }, "claude", null, 0, 0);
+    assert.ok(loadState("s", paths())[0].origins.includes("unchecked:timeout"));
+  } finally {
+    for (const [k, v] of [["HOME", saved.HOME], ["XTROM_HOME", saved.XTROM_HOME], ["XTROM_HOOK_STRICT", saved.STRICT]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
+
+test("seeded random command lines get the Python reference's verdicts (xtrom-engine/known_local_fuzz.json)", () => {
+  const fuzz = JSON.parse(readFileSync(new URL("../../xtrom-engine/known_local_fuzz.json", import.meta.url), "utf8"));
+  assert.ok(fuzz.cases.length >= 1000);
+  const off = fuzz.cases.filter(([c, want]: [string, string]) => (judgeLocal(c) ?? "other") !== want);
+  assert.deepEqual(off.slice(0, 10), []);
+});
