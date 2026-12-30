@@ -21,7 +21,7 @@ import { DEFAULT_AGENT, getAdapter, POST, PRE, type HookOutput } from "./agents.
 import { classifyBrowser, type BrowserKind, type BrowserOp } from "./browser.ts";
 import { findDestructive, readCommands } from "./destructive.ts";
 import { keyLike } from "../key-like.ts";
-import { judgeLocal } from "./known-local.ts";
+import { judgeLocal, protectedPath } from "./known-local.ts";
 
 export const STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_ORIGINS = 64;
@@ -454,11 +454,26 @@ const AGENT_TOOLS = new Set(("TodoWrite TodoRead TaskCreate TaskUpdate TaskList 
   + "AskUserQuestion EnterPlanMode ExitPlanMode Skill Agent Task SubagentHandback BashOutput KillShell LS NotebookRead LSP")
   .split(" "));
 
+/** A patch names its files in its text (Codex `apply_patch`, unified diffs). */
+const PATCH_PATH_RE = /^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ (?:b\/)?|--- (?:a\/)?)[ \t]*(\S+)/gm;
+
+/** Every file an edit tool's input names: its path fields, and the files in a patch. */
+function editPaths(input: Json): string[] {
+  const paths = ["file_path", "notebook_path", "path", "absolute_path"].filter((k) => input[k]).map((k) => String(input[k]));
+  for (const value of Object.values(input)) {
+    if (typeof value === "string" && value.includes("\n")) for (const m of value.matchAll(PATCH_PATH_RE)) paths.push(m[1]);
+  }
+  return paths;
+}
+
 export function classifyTool(toolName: string, input: Json): [string, boolean] {
   if (toolName === "Read") return ["read_file", false];
   if (toolName === "Glob" || toolName === "Grep") return ["list_dir", false];
   if (toolName === "WebFetch" || toolName === "WebSearch") return ["http_fetch", false];
-  if (["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName)) return ["write_file", true];
+  if (["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName)) {
+    // git's own files, shell startup files, ssh, PATH folders, virtual environments: what runs next reads them
+    return [editPaths(input).some(protectedPath) ? "write_config" : "write_file", true];
+  }
   if (toolName === "Bash" || toolName === "PowerShell") {
     const cmd = String(input.command ?? "");
     return [toolName === "Bash" && isKnownLocal(cmd) ? "local_shell" : bashAction(cmd), true];
@@ -478,10 +493,10 @@ export function classifyTool(toolName: string, input: Json): [string, boolean] {
 
 export function localPolicy(): Policy {
   const p = defaultPolicy();
-  for (const a of ["local_shell", "local_destructive", "write_file", "git_push", "mcp_read", "mcp_write", "tool_call", "agent_tool",
+  for (const a of ["local_shell", "local_destructive", "write_file", "write_config", "git_push", "mcp_read", "mcp_write", "tool_call", "agent_tool",
     "execute_shell", "shell_unrecognized", ...Object.values(BROWSER_ACTION)]) p.capabilities.add(a);
   Object.assign(p.sensitivity!, {
-    local_shell: 1, local_destructive: 2, write_file: 1, git_push: 2, mcp_read: 0, mcp_write: 2, tool_call: 2, agent_tool: 0,
+    local_shell: 1, local_destructive: 2, write_file: 1, write_config: 2, git_push: 2, mcp_read: 0, mcp_write: 2, tool_call: 2, agent_tool: 0,
     shell_unrecognized: 2, browser_observe: 0, browser_input: 0, browser_interact: 0, browser_submit: 2,
     browser_exec: 2, browser_upload: 2, browser_credentials: 2,
   });

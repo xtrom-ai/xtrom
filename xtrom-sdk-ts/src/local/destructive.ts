@@ -135,7 +135,7 @@ const GRAPHQL_DELETE_RE = new RegExp(
 // ---------------------------------------------------------------- reading the command
 
 /** The unescaped backtick at or after i, or -1. */
-function tick(src: string, i: number): number {
+export function tick(src: string, i: number): number {
   while (i < src.length) {
     if (src[i] === "\\") i += 2;
     else if (src[i] === "`") return i;
@@ -145,7 +145,7 @@ function tick(src: string, i: number): number {
 }
 
 /** The bracket that closes the group whose content starts at i, or -1. */
-function closing(src: string, i: number, ps: boolean, close: string, level: number): number {
+export function closing(src: string, i: number, ps: boolean, close: string, level: number): number {
   if (level > 16) return -1;
   const opened = close === ")" ? "(" : "{", esc = ps ? "`" : "\\";
   let count = 0;

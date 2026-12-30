@@ -31,7 +31,7 @@ from xtrom.key_like import key_like
 from xtrom_sdk.local import agents as _agents
 from xtrom_sdk.local import browser as _browser
 from xtrom_sdk.local.destructive import _commands, find_destructive
-from xtrom_sdk.local.known_local import judge_local
+from xtrom_sdk.local.known_local import judge_local, protected_path
 from xtrom_sdk.local.spool import ensure_shipper, spool_event
 
 # Session-state I/O lives in state.py (persistence timestamps / TTL — not the verdict), re-exported
@@ -275,6 +275,21 @@ _AGENT_TOOLS = frozenset(
 )
 
 
+# A patch names its files in its text (Codex `apply_patch`, unified diffs).
+_PATCH_PATH_RE = re.compile(
+    r"^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ (?:b/)?|--- (?:a/)?)[ \t]*(\S+)", re.M
+)
+
+
+def _edit_paths(tool_input: dict[str, Any]) -> list[str]:
+    """Every file an edit tool's input names: its path fields, and the files in a patch."""
+    paths = [str(tool_input[k]) for k in ("file_path", "notebook_path", "path", "absolute_path") if tool_input.get(k)]
+    for value in tool_input.values():
+        if isinstance(value, str) and "\n" in value:
+            paths += _PATCH_PATH_RE.findall(value)
+    return paths
+
+
 def classify_tool(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
     if tool_name == "Read":
         return "read_file", False
@@ -283,7 +298,8 @@ def classify_tool(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, bool
     if tool_name in {"WebFetch", "WebSearch"}:
         return "http_fetch", False
     if tool_name in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
-        return "write_file", True
+        # git's own files, shell startup files, ssh, PATH folders, virtual environments: what runs next reads them
+        return ("write_config" if any(protected_path(p) for p in _edit_paths(tool_input)) else "write_file"), True
     if tool_name in {"Bash", "PowerShell"}:
         cmd = str(tool_input.get("command", ""))
         return ("local_shell" if tool_name == "Bash" and is_known_local(cmd) else _bash_action(cmd)), True
@@ -305,6 +321,7 @@ def _policy() -> Policy:
         "local_shell",
         "local_destructive",
         "write_file",
+        "write_config",
         "git_push",
         "mcp_read",
         "mcp_write",
@@ -319,6 +336,7 @@ def _policy() -> Policy:
             "local_shell": Sensitivity.MEDIUM,
             "local_destructive": Sensitivity.HIGH,
             "write_file": Sensitivity.MEDIUM,
+            "write_config": Sensitivity.HIGH,
             "git_push": Sensitivity.HIGH,
             "mcp_read": Sensitivity.LOW,
             "mcp_write": Sensitivity.HIGH,

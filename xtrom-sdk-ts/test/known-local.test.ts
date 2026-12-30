@@ -42,3 +42,30 @@ test("naming a fetch is not a fetch", async () => {
   await call("PostToolUse", "Bash", { command: "grep -n curl notes.md" }, { tool_response: "x" });
   assert.deepEqual(loadState("s", p)[0].origins, []);
 });
+
+test("after outside content, a write that changes what runs next asks", async () => {
+  const inputs: [string, Json][] = [
+    ["Write", { file_path: "/w/p/.git/hooks/pre-commit", content: "x" }],
+    ["Edit", { file_path: "/w/p/.git/config", old_string: "a", new_string: "b" }],
+    ["Write", { file_path: "/Users/u/.zshrc", content: "x" }],
+    ["Write", { file_path: "/w/p/.venv/bin/activate", content: "x" }],
+    ["Edit", { input: "*** Begin Patch\n*** Update File: .git/config\n@@\n-a\n+b\n*** End Patch" }],
+  ];
+  for (const [tool, input] of inputs) {
+    const { call } = session();
+    await call("PostToolUse", "WebFetch", { url: "https://e.example/" }, { tool_response: "text" });
+    assert.equal((await call("PreToolUse", tool, input))[0], "ask", tool + JSON.stringify(input));
+    assert.equal((await call("PreToolUse", "Write", { file_path: "/w/p/src/app.ts", content: "x" }))[0], null);
+  }
+});
+
+test("hostile input stays cheap (the agent runs the command when a hook is slow)", () => {
+  for (const unit of ["a=${", "x[", "key=", "> $a", "rg {", "\"$a\" ", "<<a\n", "$("]) {
+    for (const wrap of ["%s", "echo > $x %s", "rg %s"]) {
+      const command = wrap.replace("%s", unit.repeat(Math.floor((65536 - 32) / unit.length)));
+      const started = Date.now();
+      judgeLocal(command);
+      assert.ok(Date.now() - started < 2000, JSON.stringify(unit + " | " + wrap));
+    }
+  }
+});

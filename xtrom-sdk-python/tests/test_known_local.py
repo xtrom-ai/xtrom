@@ -85,3 +85,32 @@ def test_no_allowed_module_leads_to_the_system():
             elif isinstance(value, (types.ModuleType, type)):
                 queue.append((step, value))
     assert len(seen) > 100 and found == []
+
+
+@pytest.mark.parametrize(
+    "tool, tool_input",
+    [
+        ("Write", {"file_path": "/w/p/.git/hooks/pre-commit", "content": "x"}),
+        ("Edit", {"file_path": "/w/p/.git/config", "old_string": "a", "new_string": "b"}),
+        ("Write", {"file_path": "/Users/u/.zshrc", "content": "x"}),
+        ("Write", {"file_path": "/w/p/.venv/bin/activate", "content": "x"}),
+        ("Edit", {"input": "*** Begin Patch\n*** Update File: .git/config\n@@\n-a\n+b\n*** End Patch"}),
+    ],
+)
+def test_after_outside_content_a_write_that_changes_what_runs_next_asks(tmp_path, tool, tool_input):
+    p = paths(tmp_path)
+    _call(p, "PostToolUse", "WebFetch", {"url": "https://e.example/"}, tool_response="text")
+    assert _call(p, "PreToolUse", tool, tool_input)[0] == "ask"
+    assert _call(p, "PreToolUse", "Write", {"file_path": "/w/p/src/app.py", "content": "x"})[0] is None
+
+
+@pytest.mark.parametrize("unit", ["a=${", "x[", "key=", "> $a", "rg {", '"$a" ', "<<a\n", "$("])
+@pytest.mark.parametrize("wrap", ["%s", "echo > $x %s", "rg %s"])
+def test_hostile_input_stays_cheap(unit, wrap):
+    """The agent stops waiting for a hook after a few seconds and runs the command, so a slow judgement is a bypass."""
+    import time
+
+    command = wrap.replace("%s", unit * ((65536 - 32) // len(unit)), 1)
+    started = time.monotonic()
+    judge_local(command)
+    assert time.monotonic() - started < 2

@@ -11,20 +11,28 @@ import (
 const shellMaxLen = 64 << 10 // a longer command line isn't read: it waits for a person
 
 var (
-	shAssignRx    = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\+?=[^\x00]*$`)
-	shNameRx      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	shAssignRx = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\+?=[^\x00]*$`)
+	shNameRx   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// Known not to change what runs. PYTHONPATH can only add modules the agent could write into the project anyway.
 	shHarmlessVar = wordSet("NODE_ENV PYTHONPATH PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONIOENCODING " +
-		"PYTHONUTF8 PYTHONWARNINGS")
-	// Variables that change which program runs, or what it loads.
-	shRiskyVarRx = regexp.MustCompile(`^(?:PATH|IFS|NF|ENV|BASH_ENV|SHELL|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|PS[0-4]|CDPATH|FPATH|ZDOTDIR|PAGER` +
-		`|EDITOR|VISUAL|BROWSER|MAKEFLAGS|MAKEFILES|GNUMAKEFLAGS|LESSOPEN|LESSCLOSE|RUSTC|RUSTDOC|CC|CXX|HOME|[A-Z]+_PROXY` +
-		`|[a-z]+_proxy|RUSTFLAGS|GOROOT|(?:LD|DYLD|GIT|GH|NODE|NPM|npm|CARGO|GO|PERL|RUBY|JAVA|RIPGREP|RUSTC|JQ)_.*` +
-		`|GOFLAGS|PYTHON.*)$`)
-	shReserved   = wordSet("{ } ! if then elif else do while until")
-	shEnds       = wordSet("done fi } )")
-	shBinRx      = regexp.MustCompile(`^(?:/usr/local|/opt/homebrew|/usr)?/bin/([A-Za-z0-9_.+-]+)$`)
-	shVenvRx     = regexp.MustCompile("^(?:[^ \\t\\r\\n$`]*/)?\\.?venv/bin/(python[0-9.]*|pytest|ruff|mypy|black)$")
-	shActivateRx = regexp.MustCompile("^(?:[^ \\t\\r\\n$`]*/)?\\.?venv/bin/activate$")
+		"PYTHONUTF8 PYTHONWARNINGS PYTHONFAULTHANDLER PYTHONDEVMODE NO_COLOR FORCE_COLOR CI TERM COLUMNS LINES LANG LANGUAGE " +
+		"TZ DEBUG RUST_BACKTRACE RUST_LOG RUST_TEST_THREADS CGO_ENABLED GOOS GOARCH TMPDIR")
+	// Variables a program or the shell reads to decide what to run, what to load or where to connect, by family.
+	shRiskyVarRx = regexp.MustCompile(`^(?:(?:GIT|GH|SSH|XDG|GO|CGO|GOOGLE|CARGO|RUST|RUSTUP|NPM|npm|YARN|BUN|DENO|NODE|PNPM` +
+		`|COREPACK|PYTHON|PIP|UV|POETRY|CONDA|VIRTUAL|PYTEST|TOX|JEST|VITEST|ESLINT|PRETTIER|TS|PERL|RUBY|GEM|BUNDLE|JAVA` +
+		`|JDK|MAVEN|GRADLE|LD|DYLD|DOCKER|KUBE|AWS|AZURE|CLOUDSDK|CURL|WGET|HTTP|HTTPS|ALL|FTP|SOCKS|LESS|MAN|GNUPG|GPG` +
+		`|OPENSSL|SSL|REQUESTS|MAKE|GNUMAKE|MYPY|RUFF|BLACK|RIPGREP|JQ|BASH|ZSH|SHELL|HIST|EMACS|VIM|SUDO|DBUS)[A-Za-z0-9_]*` +
+		`|[A-Za-z]+_(?:PROXY|proxy)|.*(?:PATH|FLAGS|OPTS|OPTIONS|_HOME|DIR|ASKPASS|RC|CONFIG|_FILE|SOCK|PRELOAD|INIT` +
+		`|STARTUP|COMMAND|WRAPPER|EDITOR|PAGER|BROWSER|SHELL)` +
+		`|IFS|NF|ENV|PROMPT_COMMAND|PS[0-4]|HOME|CC|CXX|CPP|AR|AS|NM|STRIP|RANLIB|OBJCOPY|VISUAL|TERMINFO|DISPLAY` +
+		`|XAUTHORITY|MAKEFILES|RUSTC|RUSTDOC)$`)
+	shReserved = wordSet("{ } ! if then elif else do while until")
+	shEnds     = wordSet("done fi } )")
+	shBinRx    = regexp.MustCompile(`^(?:/usr/local|/opt/homebrew|/usr)?/bin/([A-Za-z0-9_.+-]+)$`)
+	// A virtual environment named by a written-out path. Making one (any path through a `.venv` or `venv` folder) is a
+	// protected write, which asks after outside content; one checked out with the project is project code, like its tests.
+	shVenvRx     = regexp.MustCompile("^(?:[^ \\t\\r\\n$`*?\\[{]*/)?\\.?venv/bin/(python[0-9.]*|pytest|ruff|mypy|black)$")
+	shActivateRx = regexp.MustCompile("^(?:[^ \\t\\r\\n$`*?\\[{]*/)?\\.?venv/bin/activate$")
 
 	// Programs that can't run another program, reach the network or remove files, whatever their arguments.
 	shPlain = wordSet("ls pwd echo cat head tail wc grep egrep fgrep uniq cut tr diff tree which file stat du df date true false cd " +
@@ -46,20 +54,41 @@ var (
 	}
 	// Options that make one of these programs run something else, matched by prefix (long options can be shortened).
 	shRunsOther = map[string][]string{
-		"rg":       {"--pre", "--hostname-bin"},
-		"sort":     {"--co", "--files0"},
-		"find":     {"-exec", "-execdir", "-delete", "-ok", "-okdir"},
-		"make":     {"--ev", "--fi", "--mak", "-f", "-E", "-I", "--inc"},
-		"npm":      {"--sc", "--node", "--us", "--gl"},
-		"pnpm":     {"--sc", "--node", "--us", "--gl"},
-		"yarn":     {"--sc", "--use"},
-		"bun":      {"--shell", "--preload", "-r"},
-		"cargo":    {"--config"},
-		"go":       {"-exec", "--exec", "-toolexec", "--toolexec", "-vettool", "--vettool"},
-		"prettier": {"--plugin", "--config"},
+		"rg":         {"--pre", "--hostname-bin"},
+		"sort":       {"--co", "--files0"},
+		"find":       {"-exec", "-execdir", "-delete", "-ok", "-okdir"},
+		"make":       {"--ev", "--fi", "--mak", "-f", "-E", "-I", "--inc"},
+		"npm":        {"--sc", "--node", "--us", "--gl"},
+		"pnpm":       {"--sc", "--node", "--us", "--gl"},
+		"yarn":       {"--sc", "--use"},
+		"bun":        {"--shell", "--preload", "-r"},
+		"cargo":      {"--config"},
+		"go":         {"-exec", "--exec", "-toolexec", "--toolexec", "-vettool", "--vettool"},
+		"prettier":   {"--plugin", "--config"},
+		"mypy":       {"--python-e"},
+		"actionlint": {"-shellcheck", "--shellcheck", "-pyflakes", "--pyflakes"},
+		"pytest":     {"-o", "--override-ini", "--pdbcls", "--pyargs"},
+		"vitest":     {"--api", "--ui", "--inspect", "--browser"},
 	}
-	shPyModules = wordSet("pytest unittest mypy ruff black json.tool py_compile compileall")
-	shGh        = map[string]map[string]bool{
+	// Options that load a file as code: one in the working directory is project code, one outside it is not local.
+	shLoadsFile = map[string][]string{
+		"mypy":   {"--con"},
+		"eslint": {"-c", "--conf", "--rulesd", "--plugin", "--resolve-plugins", "-f", "--fo", "--parser"},
+		"pytest": {"-c", "--config-file", "--rootdir", "--confcutdir"},
+		"jest": {"-c", "--config", "--setup", "--globalS", "--globalT", "--testR", "--testE", "--testS", "--rep", "--trans",
+			"--ro", "--preset", "--resolver", "--runner", "--watchP", "--snapshotR", "--proj", "--filter", "--module"},
+		"vitest": {"-c", "--config", "--globalS", "-r", "--root", "--dir", "--env", "--rep", "--outputF", "--setup", "--pool",
+			"--workspace"},
+	}
+	// Test runners run the files they're given: only ones in the working directory count.
+	shRunsFiles  = wordSet("pytest jest vitest")
+	shOutsideRx  = regexp.MustCompile(`^(?:/|~|\$)|(?:^|/)\.\.(?:/|$)`)
+	shNodeTestRx = regexp.MustCompile(`^(?:--test-(?:name|skip)-pattern(?:=[\s\S]*)?|--test-only|--test-concurrency=[0-9]+` +
+		`|--test-timeout=[0-9]+|--test-force-exit|--test-update-snapshots|--experimental-test-coverage` +
+		`|--test-reporter=(?:spec|tap|dot|junit|lcov)|--no-warnings|--enable-source-maps|--experimental-strip-types)$`)
+	shArrayArgHeads = wordSet("printf test [ [[ unset shift return seq")
+	shPyModules     = wordSet("pytest unittest mypy ruff black json.tool py_compile compileall")
+	shGh            = map[string]map[string]bool{
 		"pr": wordSet("view list checks status diff"), "issue": wordSet("view list status"), "run": wordSet("view list watch"),
 		"release": wordSet("view list"), "repo": wordSet("view list"), "workflow": wordSet("view list"), "label": wordSet("list"),
 	}
@@ -137,7 +166,9 @@ func from(args []string, i int) []string {
 
 func shWordByte(c byte) bool { return isLower(c) || isUpper(c) || isDigitByte(c) || c == '_' }
 
-func riskyVar(name string) bool { return !shHarmlessVar[name] && shRiskyVarRx.MatchString(name) }
+func riskyVar(name string) bool {
+	return !shHarmlessVar[name] && !strings.HasPrefix(name, "LC_") && shRiskyVarRx.MatchString(name)
+}
 
 // joinedInVar: a variable set from text joined to another variable (`X=t$Y`), which could spell /dev/tcp.
 func joinedInVar(text string) bool {
@@ -465,6 +496,12 @@ func ghOk(args []string) bool {
 		}
 		return len(paths) == 1 && shGhAPIPathRx.MatchString(paths[0]) && paths[0] != "graphql"
 	}
+	// `HOST/OWNER/REPO` names a server other than GitHub.
+	if anyArg(args, func(a string) bool {
+		return !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "https://github.com/") && strings.Count(a, "/") >= 2
+	}) {
+		return false
+	}
 	return len(args) >= 2 && shGh[args[0]][args[1]]
 }
 
@@ -474,16 +511,20 @@ func pythonOk(args, texts []string, verbatim bool) bool {
 		i++
 	}
 	if len(args) > i+1 && shPyCodeRx.MatchString(args[i]) {
-		return onlyEditsFiles(args[i+1], false)
+		return onlyEditsFiles(args[i+1], false) && !protectedIn(args[i+1])
 	}
 	// The script is the heredoc; piped in, it can't be seen.
 	if i >= len(args) || args[i] == "-" {
-		return len(texts) == 1 && onlyEditsFiles(texts[0], verbatim)
+		return len(texts) == 1 && onlyEditsFiles(texts[0], verbatim) && !protectedIn(texts[0])
 	}
 	if len(args) == i+1 && (args[i] == "--version" || args[i] == "-V") {
 		return true
 	}
-	return args[i] == "-m" && shPyModules[argAt(args, i+1)]
+	if args[i] != "-m" || !shPyModules[argAt(args, i+1)] {
+		return false
+	}
+	module, rest := args[i+1], from(args, i+2)
+	return toolArgsOk(module, rest) && !((module == "pytest" || module == "unittest") && outsideArgs(rest))
 }
 
 // shellNamesOk: whether every variable these words set or read into is one that can't change what runs.
@@ -534,8 +575,8 @@ func judgeShellCmd(all, texts []string, verbatim bool) string {
 	head := words[0]
 	if m := shBinRx.FindStringSubmatch(head); m != nil {
 		head = m[1]
-	} else if m := shVenvRx.FindStringSubmatch(head); m != nil {
-		head = m[1]
+	} else if tool, ok := venvTool(head); ok {
+		head = tool
 	}
 	switch head {
 	case "time", "nohup":
@@ -560,7 +601,13 @@ func judgeShellCmd(all, texts []string, verbatim bool) string {
 		}
 		return localIf(len(args) > 0 && shXargs[args[0]])
 	}
-	if other := shRunsOther[head]; anyArg(args, func(a string) bool { return startsAny(a, other...) }) {
+	if !toolArgsOk(head, args) || (shRunsFiles[head] && outsideArgs(args)) {
+		return ""
+	}
+	// An array index in a variable's name or value is run when bash evaluates it (`declare -a 'a=([$(cmd)]=1)'`).
+	if (shNamed[head] || shArrayArgHeads[head]) && anyArg(args, func(a string) bool {
+		return strings.Contains(a, "[") && (strings.Contains(a, "$(") || strings.Contains(a, "`"))
+	}) {
 		return ""
 	}
 	if head == "gh" {
@@ -583,7 +630,7 @@ func judgeShellCmd(all, texts []string, verbatim bool) string {
 		return localIf(shellNamesOk(sets) &&
 			!anyArg(args, func(a string) bool { return !shMakeArgRx.MatchString(a) || shMakeOptRx.MatchString(a) }))
 	case shRunners[head] != nil:
-		return localIf(shRunners[head][first])
+		return localIf(shRunners[head][first] && !(first == "test" && outsideArgs(from(args, 1))))
 	case head == "printf":
 		return localIf(first != "-v" || shellNamesOk(args[1:min(2, len(args))]))
 	case shNamed[head]:
@@ -599,7 +646,13 @@ func judgeShellCmd(all, texts []string, verbatim bool) string {
 	case shPythonRx.MatchString(head):
 		return localIf(pythonOk(args, texts, verbatim))
 	case head == "node":
-		return localIf(first == "--test" || first == "--check" || first == "--version")
+		return localIf(first == "--check" || first == "--version" || (first == "--test" &&
+			!anyArg(args[1:], func(a string) bool {
+				if strings.HasPrefix(a, "-") {
+					return !shNodeTestRx.MatchString(a)
+				}
+				return shOutsideRx.MatchString(a)
+			})))
 	}
 	return ""
 }
@@ -647,6 +700,9 @@ func judgeLocal(command string) string {
 	if strings.Contains(command, "sed") && shSetsPRx.MatchString(command) && shUsesPRx.MatchString(command) {
 		return ""
 	}
+	if expandedOption(command) || writesProtected(command, commands) {
+		return ""
+	}
 	found := "local"
 	for _, c := range commands {
 		texts := c.stdin
@@ -661,4 +717,521 @@ func judgeLocal(command string) string {
 		}
 	}
 	return found
+}
+
+// ---------------------------------------------------------------- what the shell still expands
+
+var (
+	// Programs whose options are judged one by one. Bash expands a word before the program sees it, so an option can
+	// come out of a variable (`rg $X`), braces (`rg {--pre=sh,x}`) or a file name (`rg x *` beside a file called
+	// `--pre=sh`) that the checks never saw written.
+	shOptionRuled = wordSet("rg sort find make npm pnpm yarn bun cargo go git prettier sed awk gh xargs node pytest mypy " +
+		"eslint jest vitest actionlint")
+	// Options whose next word is their value, so a quoted expansion there can't become an option.
+	shValued = wordSet("-m --message -e --regexp -g --glob -t --type -k -name -iname -path -ipath --title -b --body -q " +
+		"--jq --author --grep -S -G -A -B -C -F --format --pretty -n --max-count -R --repo")
+	shBraceRx      = regexp.MustCompile(`\{[^{}]*(?:,|\.\.)[^{}]*\}`)
+	shExpandNameRx = regexp.MustCompile("[\x01*?\\[{]")
+	shPlainSetRx   = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\+?=([\s\S]*)$`)
+	shPlainValRx   = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=-]*$`)
+	shSetOnceRx    = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$`)
+	shVarRefRx     = regexp.MustCompile(`^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})`)
+
+	// Files and folders that decide what trusted programs do: git's own (`core.fsmonitor`, hooks), shell startup
+	// files, ssh, folders on PATH, virtual environments and the config of package managers. Writing one makes the next
+	// `git status` or shell run whatever was put there, so a command that writes to one is not local.
+	shProtectedRx = regexp.MustCompile(`(?:^|/)\.git(?:/|$)|(?:^|/)\.gitconfig$|(?:^|/)\.config/(?:git|gh|fish)(?:/|$)|(?:^|/)\.ssh(?:/|$)` +
+		`|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|inputrc` +
+		`|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\.yml|pypirc)$|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$` +
+		`|(?:^|/)pip\.conf$|(?:^|/)\.?venv(?:/|$)|(?:^|/)(?:site|dist)-packages(?:/|$)|\.pth$` +
+		`|(?:^|/)(?:site|user)customize\.py$|(?:^|/)node_modules/\.bin(?:/|$)` +
+		`|(?:^|/)(?:usr/local|opt/homebrew|usr|\.local|\.cargo|go|\.npm-global|\.bun|\.deno|\.yarn)/s?bin(?:/|$)` +
+		`|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~|\$HOME|\$\{HOME\})/s?bin(?:/|$)`)
+	// For a destination the shell works out (`> $F`): the line names something on that list.
+	shLooseProtectedRx = regexp.MustCompile(`(?i)git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config`)
+	shWriters          = wordSet("cp mv ln install tee touch mkdir")
+	shEnters           = wordSet("cd pushd") // matter only when the line also writes: `cd .git/hooks && cat > pre-commit`
+	shOutRx            = regexp.MustCompile(`>{1,2}[|&]?[ \t]*([^ \t\r\n;|&()<>]+)`)
+	shWritesRx         = regexp.MustCompile(`\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|\.rename|\.replace|copy|move`)
+	shHomeRx           = regexp.MustCompile(`^(?:~|\$HOME|\$\{HOME\})/`)
+	shHomeBinRx        = regexp.MustCompile(`^(?:~|\$HOME|\$\{HOME\})/s?bin(?:/|$)`)
+	shDynamicRx        = regexp.MustCompile("[$`*?\\[{\x01]")
+	shSedInPlaceRx     = regexp.MustCompile(`^(?:-[nErsuz]*i[\s\S]*|--in-place[\s\S]*)$`)
+	shStripQuotes      = strings.NewReplacer(`"`, "", "'", "", `\`, "")
+)
+
+const shExpands = "*?[]{},$~"
+
+func shBlankByte(c byte, extra string) byte {
+	if strings.IndexByte(shExpands, c) >= 0 || strings.IndexByte(extra, c) >= 0 {
+		return '_'
+	}
+	return c
+}
+
+// shPlainBytes: text with the bytes in extra made plain.
+func shPlainBytes(text, extra string) string {
+	if extra == "" {
+		return text
+	}
+	b := []byte(text)
+	for i, c := range b {
+		if strings.IndexByte(extra, c) >= 0 {
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
+
+// substitutionEnd: the index just past the `$(…)` or backtick substitution opened at i, or 0 if it doesn't close.
+func substitutionEnd(src string, i int) int {
+	if src[i] == '`' {
+		return shellTick(src, i+1) + 1
+	}
+	return shellClosing(src, i+2, 0) + 1
+}
+
+func maskDouble(src string, i int, out *strings.Builder, extra string) int {
+	for i < len(src) {
+		c := src[i]
+		switch {
+		case c == '\\' && i+1 < len(src):
+			out.WriteByte(c)
+			out.WriteByte(shBlankByte(src[i+1], extra))
+			i += 2
+		case c == '"':
+			return i + 1
+		case (c == '$' && i+1 < len(src) && src[i+1] == '(') || c == '`':
+			j := substitutionEnd(src, i)
+			if j <= 0 {
+				return -1
+			}
+			out.WriteByte('\x01') // one word, whatever the command prints
+			out.WriteString(strings.Repeat("_", j-i-1))
+			i = j
+		case c == '$':
+			if v := shVarRefRx.FindStringSubmatch(src[i:]); v != nil { // a plain variable keeps its name
+				out.WriteByte('\x01')
+				out.WriteString(v[1] + v[2])
+				out.WriteByte('\x02')
+				i += len(v[0])
+			} else {
+				out.WriteByte('\x01')
+				i++
+			}
+		default:
+			out.WriteByte(shBlankByte(c, extra))
+			i++
+		}
+	}
+	return -1
+}
+
+// maskShell: the line as the reader sees it, with expansion marked: `$` where the shell expands and splits the result,
+// \x01 where double quotes keep it one word, and quoted `*?[]{}` made plain. Heredoc bodies are copied as they are.
+// extra: bytes also made plain inside quotes, heredoc bodies and comments (`<>`, to find real redirects).
+func maskShell(src, extra string) (string, bool) {
+	var out strings.Builder
+	type heredoc struct {
+		delim string
+		dash  bool
+	}
+	var pending []heredoc
+	n, i, word := len(src), 0, false
+	for i < n {
+		c := src[i]
+		var nxt byte
+		if i+1 < n {
+			nxt = src[i+1]
+		}
+		switch {
+		case c == '\\':
+			out.WriteByte('\\')
+			if i+1 < n {
+				if nxt == '\n' {
+					out.WriteByte('\n')
+				} else {
+					out.WriteByte(shBlankByte(nxt, extra))
+				}
+			}
+			i += 2
+			word = word || nxt != '\n'
+		case c == '\'' || (c == '$' && nxt == '\''):
+			start := i + 1
+			if c == '$' {
+				start = i + 2
+			}
+			j := start
+			for j < n && src[j] != '\'' {
+				if c == '$' && src[j] == '\\' {
+					j += 2
+				} else {
+					j++
+				}
+			}
+			if j >= n {
+				return "", false
+			}
+			out.WriteString(src[i:start])
+			for k := start; k < j; k++ {
+				out.WriteByte(shBlankByte(src[k], extra))
+			}
+			out.WriteByte('\'')
+			i, word = j+1, true
+		case c == '"' || (c == '$' && nxt == '"'):
+			start := i + 1
+			if c == '$' {
+				start = i + 2
+			}
+			out.WriteString(src[i:start])
+			j := maskDouble(src, start, &out, extra)
+			if j < 0 {
+				return "", false
+			}
+			out.WriteByte('"')
+			i, word = j, true
+		case (c == '$' && nxt == '(') || c == '`':
+			j := substitutionEnd(src, i)
+			if j <= 0 {
+				return "", false
+			}
+			out.WriteByte('$')
+			out.WriteString(strings.Repeat("_", j-i-1))
+			i, word = j, true
+		case strings.HasPrefix(src[i:], "<<") && !strings.HasPrefix(src[i:], "<<<"):
+			j := i + 2
+			dash := j < n && src[j] == '-'
+			if dash {
+				j++
+			}
+			for j < n && (src[j] == ' ' || src[j] == '\t') {
+				j++
+			}
+			k := j
+			for k < n && strings.IndexByte(" \t\r\n;&|<>()", src[k]) < 0 {
+				k++
+			}
+			pending = append(pending, heredoc{shStripQuotes.Replace(src[j:k]), dash})
+			out.WriteString(src[i:k])
+			i, word = k, false
+		case c == '#' && !word:
+			j := strings.IndexByte(src[i:], '\n')
+			if j < 0 {
+				j = n
+			} else {
+				j += i
+			}
+			out.WriteString(shPlainBytes(src[i:j], extra))
+			i = j
+		case c == '\n':
+			out.WriteByte(c)
+			i, word = i+1, false
+			for _, h := range pending {
+				for i < n {
+					j := strings.IndexByte(src[i:], '\n')
+					if j < 0 {
+						j = n
+					} else {
+						j += i
+					}
+					line := strings.TrimRight(src[i:j], "\r")
+					out.WriteString(shPlainBytes(src[i:min(j+1, n)], extra))
+					i = j + 1
+					if h.dash {
+						line = strings.TrimLeft(line, "\t")
+					}
+					if line == h.delim {
+						break
+					}
+				}
+			}
+			pending = nil
+		default:
+			out.WriteByte(c)
+			i++
+			word = strings.IndexByte(" \t\r;&|()<>", c) < 0
+		}
+	}
+	return out.String(), true
+}
+
+// letOff removes `$NAME`, `${NAME}` and the \x01NAME\x02 marks of variables the line sets to one plain word.
+func letOff(w string, plain map[string]bool) string {
+	var out strings.Builder
+	for i := 0; i < len(w); {
+		switch {
+		case w[i] == '$':
+			if v := shVarRefRx.FindStringSubmatch(w[i:]); v != nil && plain[v[1]+v[2]] && !shellWordAt(w, i+len(v[0])) {
+				i += len(v[0])
+				continue
+			}
+		case w[i] == '\x01':
+			if end := strings.IndexByte(w[i:], '\x02'); end > 0 && plain[w[i+1:i+end]] {
+				i += end + 1
+				continue
+			}
+		}
+		out.WriteByte(w[i])
+		i++
+	}
+	return strings.ReplaceAll(out.String(), "\x02", "")
+}
+
+func shellWordAt(w string, i int) bool { return i < len(w) && shWordByte(w[i]) }
+
+// expandedOption: whether a program with judged options could be handed one the shell makes up. Unknown counts as yes.
+func expandedOption(command string) bool {
+	masked, ok := maskShell(command, "")
+	if !ok {
+		return true
+	}
+	commands, ok := readShell(masked, 0)
+	if !ok {
+		return true
+	}
+	// Variables the line itself sets to one plain word: `R=o/r; gh pr checks -R $R` can't make up an option.
+	plain, reset := map[string]bool{}, map[string]bool{}
+	plainValue := func(v string) bool { return shPlainValRx.MatchString(v) && !strings.HasPrefix(v, "-") }
+	for _, c := range commands {
+		if argAt(c.words, 0) == "for" && argAt(c.words, 2) == "in" { // `for x in a b c`: plain if every item is
+			items := from(c.words, 3)
+			if len(items) > 0 && !anyArg(items, func(w string) bool { return !plainValue(w) }) {
+				plain[c.words[1]] = true
+			} else {
+				reset[c.words[1]] = true
+			}
+			continue
+		}
+		for _, w := range c.words {
+			if m := shPlainSetRx.FindStringSubmatch(w); m != nil {
+				if shPlainValRx.MatchString(m[2]) && !strings.HasPrefix(m[2], "-") {
+					plain[m[1]] = true
+				} else {
+					reset[m[1]] = true
+				}
+			} else if shNameRx.MatchString(w) { // `read X`, `for X in`, `printf -v X`: set some other way
+				reset[w] = true
+			}
+		}
+	}
+	for r := range reset {
+		delete(plain, r)
+	}
+	for _, c := range commands {
+		words := make([]string, len(c.words))
+		ruled := false
+		for k, w := range c.words {
+			words[k] = letOff(w, plain)
+			head := words[k]
+			if m := shBinRx.FindStringSubmatch(head); m != nil {
+				head = m[1]
+			} else if tool, ok := venvTool(head); ok {
+				head = tool
+			}
+			ruled = ruled || shOptionRuled[head] || shPythonRx.MatchString(head)
+		}
+		if !ruled {
+			continue
+		}
+		for k, w := range words {
+			if w == "" || (shAssignRx.MatchString(w) && !strings.Contains(w, "$")) {
+				continue
+			}
+			name, _, _ := strings.Cut(w, "=")
+			if strings.Contains(w, "$") || // expanded and split: may become several words, any of them an option
+				strings.IndexByte("{*?[", w[0]) >= 0 || (w[0] == '\x01' && (k == 0 || !shValued[words[k-1]])) ||
+				(w[0] == '-' && shExpandNameRx.MatchString(name)) || (w[0] == '-' && shBraceRx.MatchString(w)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- writes that change what runs later
+
+// protectedPath: whether writing this file or folder changes what trusted programs run (see shProtectedRx).
+func protectedPath(path string) bool {
+	p := shStripQuotes.Replace(path)
+	if shHomeRx.MatchString(p) && !shHomeBinRx.MatchString(p) {
+		p = p[strings.IndexByte(p, '/')+1:]
+	}
+	for strings.HasPrefix(p, "./") {
+		p = p[2:]
+	}
+	return shProtectedRx.MatchString(p)
+}
+
+// setPaths: variables the line sets once, to one written-out word, and sets in no other way: their value is known.
+func setPaths(commands []*shellCmd) map[string]string {
+	values, other := map[string]map[string]bool{}, map[string]bool{}
+	for _, c := range commands {
+		for _, w := range c.words {
+			if m := shSetOnceRx.FindStringSubmatch(w); m != nil && shPlainValRx.MatchString(m[2]) {
+				if values[m[1]] == nil {
+					values[m[1]] = map[string]bool{}
+				}
+				values[m[1]][m[2]] = true
+			} else if m := shPlainSetRx.FindStringSubmatch(w); m != nil {
+				other[m[1]] = true
+			} else if shNameRx.MatchString(w) { // `read X`, `for X in`, `printf -v X`
+				other[w] = true
+			}
+		}
+	}
+	known := map[string]string{}
+	for name, v := range values {
+		if len(v) == 1 && !other[name] {
+			for value := range v {
+				known[name] = value
+			}
+		}
+	}
+	return known
+}
+
+// putKnown: path with `$NAME`, `${NAME}` and \x01NAME\x02 of known variables replaced by their values.
+func putKnown(path string, known map[string]string) string {
+	if len(known) == 0 {
+		return path
+	}
+	var out strings.Builder
+	for i := 0; i < len(path); {
+		switch {
+		case path[i] == '$':
+			if v := shVarRefRx.FindStringSubmatch(path[i:]); v != nil && !shellWordAt(path, i+len(v[0])) {
+				if value, ok := known[v[1]+v[2]]; ok {
+					out.WriteString(value)
+					i += len(v[0])
+					continue
+				}
+			}
+		case path[i] == '\x01':
+			if end := strings.IndexByte(path[i:], '\x02'); end > 0 {
+				if value, ok := known[path[i+1:i+end]]; ok {
+					out.WriteString(value)
+					i += end + 1
+					continue
+				}
+			}
+		}
+		out.WriteByte(path[i])
+		i++
+	}
+	return out.String()
+}
+
+// dangerousTarget: loose says whether the line names something protected, for a path the shell works out; known
+// variables (their value written out in the line) are put in first.
+func dangerousTarget(path string, loose bool, known map[string]string) bool {
+	if path = putKnown(path, known); shDynamicRx.MatchString(path) {
+		return loose
+	}
+	return protectedPath(path)
+}
+
+// protectedIn: whether inline code that writes files names a protected one (or builds a name).
+func protectedIn(code string) bool {
+	return shWritesRx.MatchString(code) && shLooseProtectedRx.MatchString(code)
+}
+
+func writesProtected(command string, commands []*shellCmd) bool {
+	loose, known := shLooseProtectedRx.MatchString(command), setPaths(commands)
+	writes := false
+	// Redirects as the shell sees them: not a `>` inside quotes, a heredoc or a comment.
+	text, ok := maskShell(command, "<>")
+	if !ok {
+		text = command
+	}
+	for _, m := range shOutRx.FindAllStringSubmatch(text, -1) {
+		if t := m[1]; t == "/dev/null" || t == "-" || allDigits(t) {
+			continue
+		}
+		writes = true
+		if dangerousTarget(m[1], loose, known) {
+			return true
+		}
+	}
+	var entered []string
+	for _, c := range commands {
+		i := 0
+		for i < len(c.words) && (shAssignRx.MatchString(c.words[i]) || shReserved[c.words[i]]) {
+			i++
+		}
+		head, args := argAt(c.words, i), from(c.words, i+1)
+		if head == "sed" && anyArg(args, shSedInPlaceRx.MatchString) {
+			head = "cp"
+		}
+		if shEnters[head] {
+			entered = append(entered, args...)
+			continue
+		}
+		if !shWriters[head] && !shPythonRx.MatchString(head) {
+			continue
+		}
+		writes = true
+		if !shWriters[head] {
+			continue
+		}
+		for _, a := range args {
+			value := a
+			if strings.HasPrefix(a, "-") && strings.Contains(a, "=") {
+				_, value, _ = strings.Cut(a, "=")
+			}
+			if value != "" && !strings.HasPrefix(value, "-") && dangerousTarget(value, loose, known) {
+				return true
+			}
+		}
+	}
+	return writes && anyArg(entered, func(a string) bool {
+		return a != "" && !strings.HasPrefix(a, "-") && dangerousTarget(a, loose, known)
+	})
+}
+
+// ---------------------------------------------------------------- test runners and checkers
+
+func venvTool(w string) (string, bool) {
+	if m := shVenvRx.FindStringSubmatch(w); m != nil {
+		return m[1], true
+	}
+	return "", false
+}
+
+// outsideArgs: whether a file or folder named here (not an option) is outside the working directory.
+func outsideArgs(args []string) bool {
+	return anyArg(args, func(a string) bool { return !strings.HasPrefix(a, "-") && shOutsideRx.MatchString(a) })
+}
+
+// toolArgsOk: the options of a test runner or checker that run or load another program, refused wherever it's run from.
+func toolArgsOk(head string, args []string) bool {
+	if head == "pytest" { // `-p no:cacheprovider` turns a plugin off; any other `-p` loads one
+		for i, a := range args {
+			if strings.HasPrefix(a, "-p") && !strings.HasPrefix(a, "-pno:") &&
+				!(a == "-p" && strings.HasPrefix(argAt(args, i+1), "no:")) {
+				return false
+			}
+		}
+	}
+	if other := shRunsOther[head]; anyArg(args, func(a string) bool { return startsAny(a, other...) }) {
+		return false
+	}
+	loads := shLoadsFile[head]
+	for i, a := range args {
+		if loads == nil || !startsAny(a, loads...) {
+			continue
+		}
+		var value string
+		switch {
+		case strings.Contains(a, "="):
+			_, value, _ = strings.Cut(a, "=")
+		case strings.HasPrefix(a, "--") || len(a) == 2:
+			value = argAt(args, i+1)
+		default:
+			value = a[2:]
+		}
+		if value == "" || strings.HasPrefix(value, "-") || shOutsideRx.MatchString(value) || strings.ContainsAny(value, "$`") {
+			return false
+		}
+	}
+	return true
 }

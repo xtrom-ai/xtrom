@@ -10,23 +10,47 @@ from __future__ import annotations
 
 import re
 
-from .destructive import _commands
+from .destructive import _close, _commands, _tick
 from .inline_python import only_edits_files
 
 _ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\+?=[^\0]*")
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# Variables that change which program runs, or what it loads.
+# Variables a program or the shell reads to decide what to run, what to load or where to connect. Whole families are
+# refused (git's, ssh's, go's, npm's, the proxies, anything naming a path, flags or a config file) rather than each
+# name, because a list of names always misses one (`XDG_CONFIG_HOME` gives git a new config, `SSH_ASKPASS` runs a
+# program). A variable an application defines for itself (`LOG_LEVEL`, `DATABASE_URL`) is not in any family.
 _RISKY_VAR_RE = re.compile(
-    r"PATH|IFS|NF|ENV|BASH_ENV|SHELL|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|PS[0-4]|CDPATH|FPATH|ZDOTDIR|PAGER|EDITOR|VISUAL"
-    r"|BROWSER|MAKEFLAGS|MAKEFILES|GNUMAKEFLAGS|LESSOPEN|LESSCLOSE|RUSTC|RUSTDOC|CC|CXX|HOME|[A-Z]+_PROXY|[a-z]+_proxy"
-    r"|RUSTFLAGS|GOROOT|(LD|DYLD|GIT|GH|NODE(?!_ENV$)|NPM|npm|CARGO|GO|PERL|RUBY|JAVA|RIPGREP|RUSTC|JQ)_.*"
-    r"|GOFLAGS|PYTHON(?!PATH$|UNBUFFERED$|DONTWRITEBYTECODE$|HASHSEED$|IOENCODING$|UTF8$|WARNINGS$).*"
+    r"(?:GIT|GH|SSH|XDG|GO|CGO|GOOGLE|CARGO|RUST|RUSTUP|NPM|npm|YARN|BUN|DENO|NODE|PNPM|COREPACK|PYTHON|PIP|UV|POETRY"
+    r"|CONDA|VIRTUAL|PYTEST|TOX|JEST|VITEST|ESLINT|PRETTIER|TS|PERL|RUBY|GEM|BUNDLE|JAVA|JDK|MAVEN|GRADLE|LD|DYLD"
+    r"|DOCKER|KUBE|AWS|AZURE|CLOUDSDK|CURL|WGET|HTTP|HTTPS|ALL|FTP|SOCKS|LESS|MAN|GNUPG|GPG|OPENSSL|SSL|REQUESTS"
+    r"|MAKE|GNUMAKE|MYPY|RUFF|BLACK|RIPGREP|JQ|BASH|ZSH|SHELL|HIST|EMACS|VIM|SUDO|DBUS)[A-Za-z0-9_]*"
+    r"|[A-Za-z]+_(?:PROXY|proxy)|.*(?:PATH|FLAGS|OPTS|OPTIONS|_HOME|DIR|ASKPASS|RC|CONFIG|_FILE|SOCK|PRELOAD|INIT"
+    r"|STARTUP|COMMAND|WRAPPER|EDITOR|PAGER|BROWSER|SHELL)"
+    r"|IFS|NF|ENV|PROMPT_COMMAND|PS[0-4]|HOME|CC|CXX|CPP|AR|AS|NM|STRIP|RANLIB|OBJCOPY|VISUAL|TERMINFO|DISPLAY"
+    r"|XAUTHORITY|MAKEFILES|RUSTC|RUSTDOC"
 )
+# Known not to change what runs. PYTHONPATH can only add modules the agent could write into the project anyway.
+_HARMLESS_VARS = frozenset(
+    (
+        "NODE_ENV PYTHONPATH PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONIOENCODING PYTHONUTF8 "
+        "PYTHONWARNINGS PYTHONFAULTHANDLER PYTHONDEVMODE NO_COLOR FORCE_COLOR CI TERM COLUMNS LINES LANG LANGUAGE TZ "
+        "DEBUG RUST_BACKTRACE RUST_LOG RUST_TEST_THREADS CGO_ENABLED GOOS GOARCH TMPDIR"
+    ).split(" ")
+)
+
+
+def _risky_var(name: str) -> bool:
+    return name not in _HARMLESS_VARS and not name.startswith("LC_") and bool(_RISKY_VAR_RE.fullmatch(name))
+
+
 _RESERVED = frozenset("{ } ! if then elif else do while until".split(" "))
 _ENDS = frozenset("done fi } )".split(" "))
 _BIN_RE = re.compile(r"(?:/usr/local|/opt/homebrew|/usr)?/bin/([A-Za-z0-9_.+-]+)")
-_VENV_RE = re.compile(r"(?:[^ \t\r\n$`]*/)?\.?venv/bin/(python[0-9.]*|pytest|ruff|mypy|black)")
-_ACTIVATE_RE = re.compile(r"(?:[^ \t\r\n$`]*/)?\.?venv/bin/activate")
+# A virtual environment named by a written-out path. Making one (any path through a `.venv` or `venv` folder) is a
+# protected write, which asks after outside content; one checked out with the project is project code, like its tests.
+_VENV_DIR = r"(?:[^ \t\r\n$`*?\[{]*/)?"
+_VENV_RE = re.compile(_VENV_DIR + r"\.?venv/bin/(python[0-9.]*|pytest|ruff|mypy|black)")
+_ACTIVATE_RE = re.compile(_VENV_DIR + r"\.?venv/bin/activate")
 
 # Programs that can't run another program, reach the network or remove files, whatever their arguments.
 _PLAIN = frozenset(
@@ -73,7 +97,62 @@ _RUNS_OTHER = {
     "cargo": ("--config",),
     "go": ("-exec", "--exec", "-toolexec", "--toolexec", "-vettool", "--vettool"),
     "prettier": ("--plugin", "--config"),
+    "mypy": ("--python-e",),  # runs the interpreter it names
+    "actionlint": ("-shellcheck", "--shellcheck", "-pyflakes", "--pyflakes"),
+    "pytest": ("-o", "--override-ini", "--pdbcls", "--pyargs"),
+    "vitest": ("--api", "--ui", "--inspect", "--browser"),  # starts a server or a browser
 }
+# Options that load a file as code (a config, plugin, setup file or reporter). One in the working directory is
+# project code, like a test file; one named outside it, or worked out by the shell, is not local.
+_LOADS_FILE = {
+    "mypy": ("--con",),
+    "eslint": ("-c", "--conf", "--rulesd", "--plugin", "--resolve-plugins", "-f", "--fo", "--parser"),
+    "pytest": ("-c", "--config-file", "--rootdir", "--confcutdir"),
+    "jest": (
+        "-c",
+        "--config",
+        "--setup",
+        "--globalS",
+        "--globalT",
+        "--testR",
+        "--testE",
+        "--testS",
+        "--rep",
+        "--trans",
+        "--ro",
+        "--preset",
+        "--resolver",
+        "--runner",
+        "--watchP",
+        "--snapshotR",
+        "--proj",
+        "--filter",
+        "--module",
+    ),
+    "vitest": (
+        "-c",
+        "--config",
+        "--globalS",
+        "-r",
+        "--root",
+        "--dir",
+        "--env",
+        "--rep",
+        "--outputF",
+        "--setup",
+        "--pool",
+        "--workspace",
+    ),
+}
+# Test runners run the files they're given: only ones in the working directory count.
+_RUNS_FILES = frozenset("pytest jest vitest".split(" "))
+_OUTSIDE_RE = re.compile(r"^(?:/|~|\$)|(?:^|/)\.\.(?:/|$)")
+# `node --test` options that only choose tests or how they're reported.
+_NODE_TEST_RE = re.compile(
+    r"--test-(?:name|skip)-pattern(?:=.*)?|--test-only|--test-concurrency=[0-9]+|--test-timeout=[0-9]+"
+    r"|--test-force-exit|--test-update-snapshots|--experimental-test-coverage|--test-reporter=(?:spec|tap|dot|junit|lcov)"
+    r"|--no-warnings|--enable-source-maps|--experimental-strip-types"
+)
 _PY_MODULES = frozenset("pytest unittest mypy ruff black json.tool py_compile compileall".split(" "))
 _GH = {
     "pr": frozenset("view list checks status diff".split(" ")),
@@ -95,9 +174,63 @@ _TAKES_VAR_RE = re.compile(
 _SED_LAST_RE = re.compile(r"\$[pdqQ=](?![A-Za-z0-9_])")
 _TARGET_RE = re.compile(r"[<>]&?[ \t]*([^ \t\r\n;|&()<>]+)")
 _ONE_VAR_RE = re.compile(r"\$(?:\{[A-Za-z0-9_]+\}|[A-Za-z0-9_]+)(?:/[^$`]*)?")
-_JOINED_RE = re.compile(
-    r"[A-Za-z_][A-Za-z0-9_]*=(?![^ \t\r\n;|&]*\$\()[^ \t\r\n;|&]*(?:[A-Za-z0-9]\$|\$\{[^} \t\r\n]*\}[A-Za-z0-9$])"
-)
+
+
+def _word_char(c: str) -> bool:
+    return c.isascii() and (c.isalnum() or c == "_")
+
+
+def _joined_in_var(text: str) -> bool:
+    """A variable set from text joined to another variable (`X=t$Y`), which could spell /dev/tcp. One pass: a pattern
+    for this backtracks on a long line, and a hook that runs past the agent's time limit is skipped."""
+    n, i, end, stop = len(text), 1, 0, 0  # where this word ends, and where a `${…` in it does: each looked for once
+    while i < n:
+        if text[i] != "=":
+            i += 1
+            continue
+        named, k = False, i - 1
+        while k >= 0 and _word_char(text[k]) and not named:
+            named = not text[k].isdigit()
+            k -= 1
+        if not named:
+            i += 1
+            continue
+        end = max(end, i + 1)
+        while end < n and text[end] not in " \t\r\n;|&":
+            end += 1
+        at = text.rfind("$(", i + 1, end)
+        if at >= 0:
+            i = at + 2  # only an assignment after it can count
+            continue
+        for k in range(i + 1, min(end, n - 1)):
+            if text[k] != "$":
+                if _word_char(text[k]) and text[k] != "_" and text[k + 1] == "$":
+                    return True
+                continue
+            if text[k + 1] != "{":
+                continue
+            stop = max(stop, k + 2)
+            while stop < n and text[stop] not in "} \t\r\n":
+                stop += 1
+            after = text[stop + 1] if stop + 1 < n else ""
+            if text[stop : stop + 1] == "}" and (after == "$" or (_word_char(after) and after != "_")):
+                return True
+        i = end + 1  # the rest of this word has been read
+    return False
+
+
+def _array_runs(command: str) -> bool:
+    """Whether an array index holds a command (`a[$(cmd)]`): bash runs it when it evaluates the index, even from inside
+    quotes. One pass, for the same reason as _joined_in_var."""
+    opened = False
+    for k, c in enumerate(command):
+        if c in "]\n":
+            opened = False
+        elif c == "[" and k and _word_char(command[k - 1]):
+            opened = True
+        elif opened and (c == "`" or (c == "$" and command[k + 1 : k + 2] == "(")):
+            return True
+    return False
 
 
 def _hidden_socket(command: str) -> bool:
@@ -115,7 +248,284 @@ def _hidden_socket(command: str) -> bool:
             if not _ONE_VAR_RE.fullmatch(target):
                 return True
             variable = True
-    return variable and bool(re.search(r"\b(?:tcp|udp)\b", text, re.A) or _JOINED_RE.search(text))
+    return variable and bool(re.search(r"\b(?:tcp|udp)\b", text, re.A) or _joined_in_var(text))
+
+
+# ---------------------------------------------------------------- what the shell still expands
+
+# Programs whose options this file judges one by one. Bash expands a word before the program sees it, so an option can
+# come out of a variable (`rg $X`), braces (`rg {--pre=sh,x}`) or a file name (`rg x *` beside a file called `--pre=sh`)
+# that the checks never saw written.
+_OPTION_RULED = frozenset(
+    (
+        "rg sort find make npm pnpm yarn bun cargo go git prettier sed awk gh xargs node pytest mypy eslint jest "
+        "vitest actionlint"
+    ).split(" ")
+)
+_EXPANDS = "*?[]{},$~"
+# Options whose next word is their value, so a quoted expansion there can't become an option.
+_VALUED = frozenset(
+    (
+        "-m --message -e --regexp -g --glob -t --type -k -name -iname -path -ipath --title -b --body -q --jq --author "
+        "--grep -S -G -A -B -C -F --format --pretty -n --max-count -R --repo"
+    ).split(" ")
+)
+_BRACE_RE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_PLAIN_VALUE = r"[A-Za-z0-9_./:@%+,=-]*"  # one word, whatever IFS is by default
+
+
+def _blank(text: str, extra: str = "") -> str:
+    """Quoted text with the characters the shell would otherwise expand (and `extra`) made plain."""
+    return "".join("_" if ch in _EXPANDS or ch in extra else ch for ch in text)
+
+
+def _mask_double(src: str, i: int, extra: str = "") -> tuple[int, str]:
+    out: list[str] = []
+    while i < len(src):
+        c, nxt = src[i], src[i + 1 : i + 2]
+        if c == "\\" and nxt:
+            out.append(c + ("_" if nxt in _EXPANDS or nxt in extra else nxt))
+            i += 2
+        elif c == '"':
+            return i + 1, "".join(out)
+        elif (c == "$" and nxt == "(") or c == "`":
+            j = _tick(src, i + 1) + 1 if c == "`" else _close(src, i + 2, False, ")", 0) + 1
+            if j <= 0:
+                return -1, ""
+            out.append("\x01" + "_" * (j - i - 1))  # one word, whatever the command prints
+            i = j
+        elif c == "$":
+            var = re.match(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})", src[i:])
+            if var:  # a plain variable keeps its name, so one set in the line to a plain value can be let off
+                out.append("\x01" + (var.group(1) or var.group(2)) + "\x02")
+                i += var.end()
+            else:
+                out.append("\x01")
+                i += 1
+        else:
+            out.append("_" if c in _EXPANDS or c in extra else c)
+            i += 1
+    return -1, ""
+
+
+def _mask(src: str, extra: str = "") -> str | None:
+    """The line as the reader sees it, with expansion marked: `$` where the shell expands and splits the result, \x01
+    where double quotes keep it one word, and quoted `*?[]{}` made plain. Heredoc bodies are copied as they are.
+    `extra`: characters also made plain inside quotes, heredoc bodies and comments (`<>`, to find real redirects)."""
+    plain = str.maketrans({ch: "_" for ch in extra})
+    out: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    i, n, word = 0, len(src), False
+    while i < n:
+        c, nxt = src[i], src[i + 1 : i + 2]
+        if c == "\\":
+            out.append("\\\n" if nxt == "\n" else "\\" + ("_" if nxt in _EXPANDS else nxt))
+            i, word = i + 2, word or nxt != "\n"
+        elif c == "'" or (c == "$" and nxt == "'"):
+            start = i + (1 if c == "'" else 2)
+            j = start
+            while j < n and src[j] != "'":
+                j += 2 if c == "$" and src[j] == "\\" else 1
+            if j >= n:
+                return None
+            out.append(src[i:start] + _blank(src[start:j], extra) + "'")
+            i, word = j + 1, True
+        elif c == '"' or (c == "$" and nxt == '"'):
+            start = i + (1 if c == '"' else 2)
+            j, body = _mask_double(src, start, extra)
+            if j < 0:
+                return None
+            out.append(src[i:start] + body + '"')
+            i, word = j, True
+        elif (c == "$" and nxt == "(") or c == "`":
+            j = _tick(src, i + 1) + 1 if c == "`" else _close(src, i + 2, False, ")", 0) + 1
+            if j <= 0:
+                return None
+            out.append("$" + "_" * (j - i - 1))
+            i, word = j, True
+        elif src.startswith("<<", i) and not src.startswith("<<<", i):
+            j = i + 2
+            dash = src[j : j + 1] == "-"
+            j += dash
+            while j < n and src[j] in " \t":
+                j += 1
+            k = j
+            while k < n and src[k] not in " \t\r\n;&|<>()":
+                k += 1
+            pending.append((src[j:k].replace("'", "").replace('"', "").replace("\\", ""), dash))
+            out.append(src[i:k])
+            i, word = k, False
+        elif c == "#" and not word:
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            out.append(src[i:j].translate(plain))
+            i = j
+        elif c == "\n":
+            out.append(c)
+            i, word = i + 1, False
+            for delim, dash in pending:
+                while i < n:
+                    j = src.find("\n", i)
+                    j = n if j < 0 else j
+                    line = src[i:j].rstrip("\r")
+                    out.append(src[i : j + 1].translate(plain))
+                    i = j + 1
+                    if (line.lstrip("\t") if dash else line) == delim:
+                        break
+            pending = []
+        else:
+            out.append(c)
+            i, word = i + 1, c not in " \t\r;&|()<>"
+    return "".join(out)
+
+
+def _expanded_option(command: str) -> bool:
+    """Whether a program with judged options could be handed one the shell makes up. Unknown counts as yes."""
+    masked = _mask(command)
+    commands = _commands(masked, False, 0) if masked is not None else None
+    if commands is None:
+        return True
+    # Variables the line itself sets to one plain word: `R=o/r; gh pr checks -R $R` can't make up an option.
+    plain: set[str] = set()
+    reset: set[str] = set()
+    for words, _texts, _piped in commands:
+        if words[:1] == ["for"] and words[2:3] == ["in"]:  # `for x in a b c`: plain if every item is
+            items = words[3:]
+            plain_items = items and all(re.fullmatch(_PLAIN_VALUE, w) and not w.startswith("-") for w in items)
+            (plain if plain_items else reset).add(words[1])
+            continue
+        for w in words:
+            m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)", w, re.S)
+            if m and re.fullmatch(_PLAIN_VALUE, m.group(2)) and not m.group(2).startswith("-"):
+                plain.add(m.group(1))
+            elif m:
+                reset.add(m.group(1))
+            elif _NAME_RE.fullmatch(w):  # `read X`, `for X in`, `printf -v X`: set some other way
+                reset.add(w)
+    plain -= reset
+    for words, _texts, _piped in commands:
+        if plain:
+            names = "|".join(sorted(plain))
+            let_off = re.compile(rf"\$(?:{names}|\{{(?:{names})\}})(?![A-Za-z0-9_])|\x01(?:{names})\x02")
+            words = [let_off.sub("", w) for w in words]
+        words = [w.replace("\x02", "") for w in words]
+        heads = {m.group(1) if (m := _BIN_RE.fullmatch(w) or _VENV_RE.fullmatch(w)) else w for w in words}
+        if not heads & _OPTION_RULED and not any(re.fullmatch(r"python[0-9.]*", h) for h in heads):
+            continue
+        for k, w in enumerate(words):
+            if not w or (_ASSIGN_RE.fullmatch(w) and "$" not in w):
+                continue
+            name = w.split("=", 1)[0]
+            if (
+                "$" in w  # expanded and split: may become several words, any of them an option
+                or (w[0] in "{*?[" or (w[0] == "\x01" and (k == 0 or words[k - 1] not in _VALUED)))
+                or (w[0] == "-" and re.search(r"[\x01*?\[{]", name))
+                or (w[0] == "-" and _BRACE_RE.search(w))
+            ):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- writes that change what runs later
+
+# Files and folders that decide what trusted programs do: git's own (`core.fsmonitor`, hooks), shell startup files, ssh,
+# folders on PATH, virtual environments and the config of package managers. Writing one makes the next `git status` or
+# shell run whatever was put there, so a command that writes to one is not local. Project files are not on this list:
+# what a project's own scripts and tests do is the sandbox's to contain (GUARANTEES.md).
+_PROTECTED_RE = re.compile(
+    r"(?:^|/)\.git(?:/|$)|(?:^|/)\.gitconfig$|(?:^|/)\.config/(?:git|gh|fish)(?:/|$)|(?:^|/)\.ssh(?:/|$)"
+    r"|(?:^|/)\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|inputrc"
+    r"|netrc|curlrc|wgetrc|npmrc|yarnrc|yarnrc\.yml|pypirc)$|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$"
+    r"|(?:^|/)pip\.conf$|(?:^|/)\.?venv(?:/|$)|(?:^|/)(?:site|dist)-packages(?:/|$)|\.pth$"
+    r"|(?:^|/)(?:site|user)customize\.py$|(?:^|/)node_modules/\.bin(?:/|$)"
+    r"|(?:^|/)(?:usr/local|opt/homebrew|usr|\.local|\.cargo|go|\.npm-global|\.bun|\.deno|\.yarn)/s?bin(?:/|$)"
+    r"|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~|\$HOME|\$\{HOME\})/s?bin(?:/|$)"
+)
+# For a destination the shell works out (`> $F`): the line names something on that list.
+_LOOSE_PROTECTED_RE = re.compile(
+    r"git|ssh|\.\w*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config", re.I
+)
+_WRITERS = frozenset("cp mv ln install tee touch mkdir".split(" "))
+_ENTERS = frozenset(("cd", "pushd"))  # matter only when the line also writes: `cd .git/hooks && cat > pre-commit`
+_OUT_RE = re.compile(r">{1,2}[|&]?[ \t]*([^ \t\r\n;|&()<>]+)")
+_WRITES_RE = re.compile(r"\bopen[ \t]*\(|write_text|write_bytes|\.touch|\.mkdir|\.rename|\.replace|copy|move")
+
+
+def protected_path(path: str) -> bool:
+    """Whether writing this file or folder changes what trusted programs run (see _PROTECTED_RE)."""
+    p = re.sub(r"[\"'\\]", "", path)
+    if p.startswith(("~/", "$HOME/", "${HOME}/")) and not re.match(r"^(?:~|\$HOME|\$\{HOME\})/s?bin(?:/|$)", p):
+        p = p.split("/", 1)[1]
+    while p.startswith("./"):
+        p = p[2:]
+    return bool(_PROTECTED_RE.search(p))
+
+
+def _set_paths(commands: list) -> dict[str, str]:
+    """Variables the line sets once, to one written-out word, and sets in no other way: their value is known."""
+    values: dict[str, set[str]] = {}
+    other: set[str] = set()
+    for words, _texts, _piped in commands:
+        for w in words:
+            m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", w, re.S)
+            if m and re.fullmatch(_PLAIN_VALUE, m.group(2)):
+                values.setdefault(m.group(1), set()).add(m.group(2))
+            elif m or re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\+=.*", w, re.S):
+                other.add(w.split("=", 1)[0].rstrip("+"))
+            elif _NAME_RE.fullmatch(w):  # `read X`, `for X in`, `printf -v X`
+                other.add(w)
+    return {name: next(iter(v)) for name, v in values.items() if len(v) == 1 and name not in other}
+
+
+def _dangerous_target(path: str, loose: bool, known: dict[str, str] | None = None) -> bool:
+    """`loose`: whether the line names something protected, which decides for a path the shell works out. `known`:
+    variables whose value is written out in the line, put in first."""
+    if known:
+        names = "|".join(map(re.escape, sorted(known)))
+        path = re.sub(
+            rf"\$(?:({names})|\{{({names})\}})(?![A-Za-z0-9_])|\x01({names})\x02",
+            lambda m: known[m.group(1) or m.group(2) or m.group(3)],
+            path,
+        )
+    if re.search(r"[$`*?\[{\x01]", path):
+        return loose
+    return protected_path(path)
+
+
+def _protected_in(code: str) -> bool:
+    """Whether inline code that writes files names a protected one (or builds a name)."""
+    return bool(_WRITES_RE.search(code)) and bool(_LOOSE_PROTECTED_RE.search(code))
+
+
+def _writes_protected(command: str, commands: list) -> bool:
+    loose = bool(_LOOSE_PROTECTED_RE.search(command))
+    # Redirects as the shell sees them: not a `>` inside quotes, a heredoc or a comment.
+    text = _mask(command, "<>")
+    text = command if text is None else text
+    targets = [t for t in _OUT_RE.findall(text) if t != "/dev/null" and not t.isdigit() and t != "-"]
+    known = _set_paths(commands)
+    if any(_dangerous_target(t, loose, known) for t in targets):
+        return True
+    writes = bool(targets)
+    entered: list[str] = []
+    for words, _texts, _piped in commands:
+        i = 0
+        while i < len(words) and (_ASSIGN_RE.fullmatch(words[i]) or words[i] in _RESERVED):
+            i += 1
+        head, args = (words[i], words[i + 1 :]) if i < len(words) else ("", [])
+        if head == "sed" and any(re.fullmatch(r"-[nErsuz]*i.*|--in-place.*", a) for a in args):
+            head = "cp"
+        if head in _ENTERS:
+            entered += args
+            continue
+        if head not in _WRITERS and not re.fullmatch(r"python[0-9.]*", head):
+            continue
+        writes = True
+        for a in args if head in _WRITERS else []:
+            value = a.split("=", 1)[1] if a.startswith("-") and "=" in a else a
+            if (value and not value.startswith("-")) and _dangerous_target(value, loose, known):
+                return True
+    return writes and any(a and not a.startswith("-") and _dangerous_target(a, loose, known) for a in entered)
 
 
 def _sed_script(script: str) -> bool:
@@ -298,6 +708,9 @@ def _gh(args: list[str]) -> bool:
             and bool(re.fullmatch(r"/?[A-Za-z0-9{][^:$`]*|repos/[^:`(]*", paths[0]))
             and paths[0] != "graphql"
         )
+    # `HOST/OWNER/REPO` names a server other than GitHub.
+    if any(not a.startswith(("-", "https://github.com/")) and a.count("/") >= 2 for a in args):
+        return False
     return len(args) >= 2 and args[0] in _GH and args[1] in _GH[args[0]]
 
 
@@ -306,12 +719,44 @@ def _python(args: list[str], texts: list[str], verbatim: bool) -> bool:
     while i < len(args) and re.fullmatch(r"-[IuBsEq]+", args[i]):
         i += 1
     if len(args) > i + 1 and re.fullmatch(r"-[IuBsEq]*c", args[i]):
-        return only_edits_files(args[i + 1], False)
+        return only_edits_files(args[i + 1], False) and not _protected_in(args[i + 1])
     if args[i : i + 1] in ([], ["-"]):  # the script is the heredoc; piped in, it can't be seen
-        return len(texts) == 1 and only_edits_files(texts[0], verbatim)
+        return len(texts) == 1 and only_edits_files(texts[0], verbatim) and not _protected_in(texts[0])
     if args[i:] in (["--version"], ["-V"]):
         return True
-    return args[i : i + 1] == ["-m"] and args[i + 1 : i + 2] != [] and args[i + 1] in _PY_MODULES
+    if args[i : i + 1] != ["-m"] or args[i + 1 : i + 2] == [] or args[i + 1] not in _PY_MODULES:
+        return False
+    module, rest = args[i + 1], args[i + 2 :]
+    return _tool_args(module, rest) and not (module in ("pytest", "unittest") and _outside(rest))
+
+
+def _outside(args: list[str]) -> bool:
+    """Whether a file or folder named here (not an option) is outside the working directory."""
+    return any(not a.startswith("-") and _OUTSIDE_RE.search(a) for a in args)
+
+
+def _tool_args(head: str, args: list[str]) -> bool:
+    """Options of a test runner or checker that run or load another program, refused wherever the tool is run from."""
+    if head == "pytest":  # `-p no:cacheprovider` turns a plugin off; any other `-p` loads one
+        for i, a in enumerate(args):
+            turns_off = a.startswith("-pno:") or (
+                a == "-p" and args[i + 1 : i + 2] != [] and args[i + 1].startswith("no:")
+            )
+            if a.startswith("-p") and not turns_off:
+                return False
+    if head in _RUNS_OTHER and any(a.startswith(_RUNS_OTHER[head]) for a in args):
+        return False
+    for i, a in enumerate(args):
+        if head in _LOADS_FILE and a.startswith(_LOADS_FILE[head]):
+            if "=" in a:
+                value = a.split("=", 1)[1]
+            elif a.startswith("--") or len(a) == 2:
+                value = args[i + 1] if i + 1 < len(args) else ""
+            else:
+                value = a[2:]
+            if not value or value.startswith("-") or _OUTSIDE_RE.search(value) or re.search(r"[$`]", value):
+                return False
+    return True
 
 
 def _names_ok(words: list[str]) -> bool:
@@ -319,7 +764,7 @@ def _names_ok(words: list[str]) -> bool:
     for w in words:
         m = _ASSIGN_RE.fullmatch(w)
         name = m.group(1) if m else w
-        if not w.startswith("-") and (not _NAME_RE.fullmatch(name) or _RISKY_VAR_RE.fullmatch(name)):
+        if not w.startswith("-") and (not _NAME_RE.fullmatch(name) or _risky_var(name)):
             return False
     return True
 
@@ -330,7 +775,7 @@ def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
     while i < len(words):
         m = _ASSIGN_RE.fullmatch(words[i])
         if m:
-            if _RISKY_VAR_RE.fullmatch(m.group(1)):
+            if _risky_var(m.group(1)):
                 return None
         elif words[i] not in _RESERVED:
             break
@@ -356,8 +801,12 @@ def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
         while args and re.fullmatch(r"-0|-r|-[nPL][0-9]*", args[0]):
             args = args[2:] if re.fullmatch(r"-[nPL]", args[0]) else args[1:]
         return "local" if args and args[0] in _XARGS else None
-    if head in _RUNS_OTHER and any(a.startswith(_RUNS_OTHER[head]) for a in args):
+    if not _tool_args(head, args) or (head in _RUNS_FILES and _outside(args)):
         return None
+    # An array index in a variable's name or value is run when bash evaluates it (`declare -a 'a=([$(cmd)]=1)'`).
+    if head in _NAMED or head in ("printf", "test", "[", "[[", "unset", "shift", "return", "seq"):
+        if any("[" in a and ("$(" in a or "`" in a) for a in args):
+            return None
     if head == "gh":
         return "read" if _gh(args) else None
     if head in _PLAIN or head in ("rg", "sort", "find", "prettier"):
@@ -367,7 +816,7 @@ def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
             re.fullmatch(r"[A-Za-z0-9_.=/-]*", a) and not re.match(r"-[A-Za-z]*[fIE]", a) for a in args
         )
     elif head in _RUNNERS:
-        ok = bool(args) and args[0] in _RUNNERS[head]
+        ok = bool(args) and args[0] in _RUNNERS[head] and not (args[0] == "test" and _outside(args[1:]))
     elif head == "printf":
         ok = args[:1] != ["-v"] or _names_ok(args[1:2])
     elif head in _NAMED:
@@ -383,7 +832,10 @@ def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
     elif re.fullmatch(r"python[0-9.]*", head):
         ok = _python(args, texts, verbatim)
     elif head == "node":
-        ok = args[:1] in (["--test"], ["--check"], ["--version"])
+        ok = args[:1] in (["--check"], ["--version"]) or (
+            args[:1] == ["--test"]
+            and all(_NODE_TEST_RE.fullmatch(a) if a.startswith("-") else not _OUTSIDE_RE.search(a) for a in args[1:])
+        )
     else:
         ok = False
     return "local" if ok else None
@@ -394,7 +846,7 @@ def judge_local(command: str) -> str | None:
     if _hidden_socket(command):
         return None
     # An array index is run when bash evaluates it (`[[ 'a[$(cmd)]' -eq 0 ]]`), even from inside quotes.
-    if re.search(r"[A-Za-z0-9_]\[[^\]\n]*(?:\$\(|`)", command):
+    if _array_runs(command):
         return None
     # An option kept in a variable (`X=--pre=…; rg $X`, or `X="a --pre=…"`, which the shell splits) can't be judged.
     if _OPTION_IN_VAR_RE.search(command) or (_SPLIT_OPTION_RE.search(command) and _TAKES_VAR_RE.search(command)):
@@ -413,6 +865,8 @@ def judge_local(command: str) -> str | None:
         and re.search(r"(?:^|[^A-Za-z0-9_-])[pdqQ](?:=|[ \t]+in\b|[ \t]*(?:$|[;<\n]))", command)
         and re.search(r"\$[pdqQ]", command)
     ):
+        return None
+    if _expanded_option(command) or _writes_protected(command, commands):
         return None
     found = "local"
     for words, texts, _piped in commands:

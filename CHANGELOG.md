@@ -12,7 +12,12 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a listed tool run another program (`git rebase -x`, `rg --pre`, `sort --compress-program`, `make SHELL=`), and
   variables such as `PATH` set in front of a command counted as local work. In the Python SDK, a malformed web address
   also stopped a session from being marked as having read untrusted content. Every command in a line is now read the way
-  a shell reads it, and all of them must be recognised.
+  a shell reads it, and all of them must be recognised. Also counted as local before: an option or file name the shell
+  works out (`rg $X`, braces, `*`), an array index holding a command, a test runner or checker loading a config, plugin
+  or interpreter from outside the project, variables such as `XDG_CONFIG_HOME`, `SSH_ASKPASS` or `GOPROXY`, a write to
+  git's own files, shell startup files, `~/.ssh`, a virtual environment or a folder on `PATH`, and a line built to take
+  the hook longer than the agent waits for it. After untrusted input, the agent's own file edits to those files now ask
+  too.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read
