@@ -57,6 +57,14 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The `command`, `script` or `code` argument of a tool that runs code gets the coding-agent hook's key check, with the same
   limit. Other arguments and tools are checked as before.
 
+## [0.40.0] - 2026-12-29
+
+### Changed
+
+- **The gateway is built with current dependencies** (gateway image and Helm chart): the AWS SDK for Go (core 1.51.1;
+  `config`, `iam`, `s3`, `secretsmanager` and `sts` updated to match) and the latest `golang` base image digest. No
+  change to any decision or setting.
+
 ## [0.39.0] - 2026-12-28
 
 ### Changed

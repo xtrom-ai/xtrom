@@ -1,5 +1,5 @@
 {
   "about": "The ML detector sidecar image the Helm chart pins. It is built and signed in Xtrom's private repository (identity xtrom-ai/xtrom-platform publish.yml). The Release workflow pins the newest signed release (scripts/detector_pin.py); publish.yml verifies the signature of this digest again before stamping it into the chart.",
-  "version": "0.37.0",
-  "digest": "sha256:9a0d1dcb605b090d407934c6c1df13d8057084ab58c1fbb6111e0502e5b2c9c9"
+  "version": "0.38.0",
+  "digest": "sha256:fb93a2122ada4d4752508bd71b9ded9e5c4f9eabe3bb81e2b49bff4febfd4ae8"
 }
