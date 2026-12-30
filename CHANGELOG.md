@@ -8,56 +8,44 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 - **After untrusted input, the coding-agent hook could run a command it should have asked about.** `xtrom-sdk` and
-  `xtrom` 0.11.3, `@xtrom-ai/sdk` 0.13.4. A redirect to `/dev/tcp` spelled with quotes or a variable, options that make
-  a listed tool run another program (`git rebase -x`, `rg --pre`, `sort --compress-program`, `make SHELL=`), and
-  variables such as `PATH` set in front of a command counted as local work. In the Python SDK, a malformed web address
-  also stopped a session from being marked as having read untrusted content. Every command in a line is now read the way
-  a shell reads it, and all of them must be recognised. Also counted as local before: an option or file name the shell
-  works out (`rg $X`, braces, `*`), an array index holding a command, a test runner or checker loading a config, plugin
-  or interpreter from outside the project, variables such as `XDG_CONFIG_HOME`, `SSH_ASKPASS` or `GOPROXY`, a write to
-  git's own files, shell startup files, `~/.ssh`, a virtual environment or a folder on `PATH`, and a line built to take
-  the hook longer than the agent waits for it. After untrusted input, the agent's own file edits to those files now ask
-  too. The hook now has a time budget: a call it can't finish checking in 6 seconds asks (or is blocked in strict mode),
-  and its output counts as untrusted, instead of running out the agent's own time limit. A command line over 64 KB is
-  never judged local. A shell call that names its folder (`cwd`, `directory`, `workdir`) is judged as run in that
-  folder, so a write in `.git/hooks` is a protected write. The gateway has the same rules: after outside content, a file
-  tool's write to one of these files (including the files a patch names) waits for a person, and its shell judge reads
-  the folder argument the same way. An independent review then found more ways around these checks, all now closed in
-  the SDKs and the gateway: a writer called by path or through `time`, `nohup` or `timeout`; programs that write through
-  an option (`sort -o`, `go build -o`, `--output=`, `find -fprint`, awk's `print >`); `uniq` and `xxd` output files; a
-  destination the shell works out (a glob, a substitution, a variable the line doesn't set); paths in another case on
-  macOS and Windows; relative writes after `cd`, and in the folder the agent's shell is already in; a repository's
-  `HEAD` outside `.git`, and `git init --bare`; `git rebase -rx`; version-manager shims, `go env`,
-  `rust-toolchain.toml`, `.tool-versions`, `.bash_aliases` and Oh My Zsh; file tools with other names or nested
-  arguments; and a very long `time time …` chain, which made the hook give no answer at all. When the hook can't judge a
-  shell call it now asks. A second review led to a stricter rule: after untrusted input, a command may write only files
-  it names in writing, inside the folder the agent's shell is in or a temp folder. A write to the home folder, outside
-  the project, or to a path the line works out now asks, and so does inline Python that writes a file whose name it
-  builds. Also closed: a redirect inside `$(…)` or backticks; `sed -i` on several files, and GNU sed's reading of
-  `sed -i .bak FILE`; `ln` to a protected folder; `cp --target-directory DIR`, and copying into a folder where a name
-  becomes protected (`mv fish ~/.config/`); bare `cd`, `cd -` and `popd`; `git -C . mv`; a variable used before it is
-  set, or set only for one command; `export TMPDIR=…`; the report and output options of eslint, ruff, vitest, pytest,
-  mypy and go; `git apply`; `git init` with a shortened option; `declare -n`; `set -k`; Windows names (`.git.`, `GIT~1`,
-  `::$INDEX_ALLOCATION`, backslashes) and names with letters outside ASCII; and launch agents, systemd and autostart
-  units, editor, agent and Docker settings, Gradle init scripts, `.envrc` and more startup files. Fetching someone
-  else's change (`git fetch origin pull/1/head`) now counts as reading untrusted content, and so does output whose
-  check failed. Fewer false alarms: a folder named `config`, a file ending in `.pth` and a quoted `app/[slug]` folder
-  are no longer protected writes, the text of a file edit is no longer read as a path, and the shell's folder no longer
-  trips the secret check. In the gateway, a planned shell call that writes one of these files now waits for a person
-  too. A third review closed the rest: a link to a folder that holds protected files (`ln -s ~/.config cfg`), a move
-  or copy whose contents create one (`mv d .claude`, `cp -R tmpl/ node_modules`), redirects past many or deeply
-  nested substitutions, writes after `cd ..` from inline Python, `git -C DIR worktree add`, typed report paths
-  (`--cov-report=xml:PATH`, `--outputFile.junit=`), an assignment hidden in quotes, and Bitbucket and Gerrit change
-  refs. The project's folder no longer moves when the agent's shell does: it is `CLAUDE_PROJECT_DIR`, or the first
-  folder the session was seen in. A crafted line that took the judge minutes now takes a millisecond, and past a
-  budget a line is not judged local.
+  `xtrom` 0.11.3, `@xtrom-ai/sdk` 0.13.4. Commands that run something else counted as local work: a redirect to
+  `/dev/tcp` spelled with quotes or a variable, options that make a listed tool run another program (`git rebase -x`,
+  `rg --pre`, `sort --compress-program`, `make SHELL=`), options or file names the shell works out (`rg $X`, braces,
+  globs), an array index holding a command, and variables such as `PATH`, `XDG_CONFIG_HOME`, `SSH_ASKPASS` or `GOPROXY`
+  set in front of a command. So did writes to the files that decide what trusted tools run next: git's own files and
+  hooks (including `.husky`, `.githooks`, lefthook and pre-commit configs), shell startup files, `~/.ssh`, virtual
+  environments, folders on `PATH`, version-manager shims, and agent, editor and Docker settings (including
+  `~/.claude.json`). Now every command in a line is read the way a shell reads it, and all of them must be recognised.
+  After untrusted input:
+  - a command may write only files it names in writing, inside the project or a temp folder. A write to the home folder,
+    outside the project, to a path the line works out, or through a link, move or copy that creates a protected file
+    asks. So does inline Python that writes a file whose name it builds, or through a writer it renames
+    (`o = open`, `io.FileIO`);
+  - `git rm -f` and `git rm -r` ask (they throw away work), and so do `git pull`, and a `git fetch` or `git ls-remote`
+    that names more than the remote (its arguments reach the server). `git rm --cached` and `git fetch origin` still
+    run;
+  - the agent's own file edits to protected files ask too;
+  - fetching someone else's change (`git fetch origin pull/1/head`, and Bitbucket and Gerrit refs) counts as reading
+    untrusted content, and so does output whose check failed.
+
+  The project is `CLAUDE_PROJECT_DIR`, or the first folder the session was seen in: it doesn't move when the agent's
+  shell does. A session that has read nothing untrusted runs writes outside the project as before. Names are compared
+  the way macOS and Windows compare them (case, `.git.`, `GIT~1`, characters they ignore or fold to ASCII), and a
+  project in a folder with accents (`/Users/José`) works normally. The hook has a time budget: a call it can't finish
+  checking in 6 seconds asks (or is blocked in strict mode), and its output counts as untrusted. A command line over
+  64 KB is never judged local. A shell call that names its folder (`cwd`, `directory`, `workdir`) is judged as run there.
+  Fewer false alarms: a folder named `config`, a `.pth` file or a quoted `app/[slug]` folder is no longer a protected
+  write, the text of a file edit is no longer read as a path, and the shell's folder no longer trips the secret check.
+  The gateway has the same rules: after outside content, a file tool's or a planned shell call's write to one of these
+  files waits for a person.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read
   anything but the output of its own local commands. Ordinary local commands (`ls`, `git status`, `npm test`) still run.
 - **MCP tools named like an interpreter count as sensitive**: `python`, `ipython`, `jupyter`, `javascript`, `nodejs`, `repl`,
   `interpreter`, `script`, `command`, `ssh`, `kubectl`, `sql` (gateway, and `xtrom scan` in both SDKs). The rules for untrusted
-  data skipped them. A gateway that pins tools on first use asks you to approve such a tool. If one of yours only reads, set
+  data skipped them. After untrusted input, the coding-agent hook asks before an MCP tool named for a shell or an
+  interpreter (`bash`, `zsh`, `sh`, `pwsh`, `evaluate_code`) runs, and the gateway holds one, unless your policy rates it. A gateway that pins tools on first use asks you to approve such a tool. If one of yours only reads, set
   `mcp:<tool>` to `LOW` in your policy's `sensitivity_overrides`.
 
 ### Changed

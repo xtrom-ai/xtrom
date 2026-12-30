@@ -422,6 +422,30 @@ func gitRemoteOk(args []string) bool {
 	})
 }
 
+var shGitRmKeepRx = regexp.MustCompile(`^(?:-[rfnq]+|--force|--recursive)$`)
+
+// gitReachesOut: a pull, or a fetch or ls-remote that names more than the remote (`git fetch -q origin` sends nothing
+// chosen).
+func gitReachesOut(args []string) bool {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		if args[i] == "-C" || args[i] == "-c" {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	sub, names := argAt(args, i), 0
+	if i < len(args) {
+		for _, a := range args[i+1:] {
+			if !strings.HasPrefix(a, "-") {
+				names++
+			}
+		}
+	}
+	return sub == "pull" || ((sub == "fetch" || sub == "ls-remote") && names > 1)
+}
+
 func gitOk(args []string) bool {
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
@@ -460,6 +484,18 @@ func gitOk(args []string) bool {
 			if a := rest[k]; a == "-b" || a == "--initial-branch" {
 				k++
 			} else if !(a == "-q" || a == "--quiet" || strings.HasPrefix(a, "--initial-branch=") || !strings.HasPrefix(a, "-")) {
+				return false
+			}
+		}
+		return true
+	case "rm": // `-f` throws away uncommitted changes, `-r` whole folders: asked about, as `rm -rf` is
+		keep := anyArg(rest, func(a string) bool { return a == "--cached" }) // only the index changes
+		for _, a := range rest {
+			switch {
+			case !strings.HasPrefix(a, "-"), a == "--cached", a == "-n", a == "--dry-run", a == "-q", a == "--quiet",
+				a == "--ignore-unmatch", a == "--":
+			case keep && shGitRmKeepRx.MatchString(a):
+			default:
 				return false
 			}
 		}
@@ -661,7 +697,18 @@ func judgeShellCmd(all, texts []string, verbatim bool, start string) string {
 	case head == "source" || head == ".":
 		return localIf(len(args) == 1 && shActivateRx.MatchString(first))
 	case head == "git":
-		return localIf(gitOk(args))
+		if !gitOk(args) {
+			return ""
+		}
+		if gitReachesOut(args) {
+			// Its arguments reach the server (a pull also changes the files): where the session has read outside
+			// content, a person sees it first (the secret checks see it everywhere).
+			if start == shAnywhere {
+				return "read"
+			}
+			return ""
+		}
+		return "local"
 	case head == "sed":
 		return localIf(sedOk(args))
 	case head == "awk":
@@ -1079,6 +1126,8 @@ var (
 		`|vimrc|gvimrc|exrc|emacs)$|(?:^|/)\.(?:oh-my-zsh|vim|emacs\.d)(?:/|$)|(?:^|/)Library/Launch(?:Agents|Daemons)(?:/|$)` +
 		`|(?:^|/)\.gradle/init\.d(?:/|$)|(?:^|/)\.gradle/init\.gradle(?:\.kts)?$|(?:^|/)uv\.toml$` +
 		`|(?:^|/)\.claude/(?:settings(?:\.local)?\.json|hooks|commands|agents|skills|plugins)(?:/|$)|(?:^|/)\.mcp\.json$` +
+		`|(?:^|/)\.claude\.json$|(?:^|/)\.(?:husky|githooks)(?:/|$)|(?:^|/)\.?lefthook(?:-local)?\.ya?ml$` +
+		`|(?:^|/)\.pre-commit-config\.ya?ml$` +
 		`|(?:^|/)\.(?:codex|gemini|cursor|windsurf|codeium)/(?:config\.toml|settings\.json|mcp\.json|hooks(?:\.json)?)(?:/|$)` +
 		`|(?:^|/)\.vscode/(?:settings|tasks|launch|extensions)\.json$|(?:^|/)\.envrc$` +
 		`|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$|(?:^|/)rust-toolchain(?:\.toml)?$` +
@@ -1091,7 +1140,8 @@ var (
 	// Inline code that builds a file name: the code names something on that list. Matched on asciiOnly text: Go's
 	// (?i) also folds letters outside ASCII (the Kelvin sign is a k), Python's and JavaScript's don't.
 	shLooseProtectedRx = regexp.MustCompile(`(?i)git|ssh|\.[A-Za-z0-9_]*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth` +
-		`|customize|config|head|hook|shim|toolchain|tool-versions|mise|alias|/env\b|launch|systemd|autostart|vim|emacs|gradle|docker`)
+		`|customize|config|head|hook|husky|claude|pre-commit|shim|toolchain|tool-versions|mise|alias|/env\b|launch|systemd` +
+		`|autostart|vim|emacs|gradle|docker`)
 	// Names that are protected only inside a particular folder (`~/.config` + `fish`, `node_modules` + `.bin`): what
 	// copying or moving a folder's contents into that folder can create. Names protected anywhere are checked when made.
 	shChildNames = strings.Fields("git gh fish systemd autostart nvim uv pnpm .bin bin sbin shims LaunchAgents LaunchDaemons init.d init.gradle " +
@@ -1152,15 +1202,6 @@ func asciiOnly(s string) string {
 	return string(b)
 }
 
-func hasNonASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return true
-		}
-	}
-	return false
-}
-
 func winName(part string) string {
 	for {
 		cut := shWinTailRx.ReplaceAllString(part, "")
@@ -1182,7 +1223,7 @@ func protectedPath(path string, fileTool bool) bool {
 	}
 	p = strings.TrimPrefix(p, "file://")
 	// Windows reads `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`, and `GIT~1` is a short name for it. A
-	// name with other than ASCII may fold to a protected one where the file system ignores case: it counts as one.
+	// name with a character the file system ignores or folds to ASCII (see shFoldsRx) counts as protected.
 	parts := strings.Split(p, "/")
 	for i, part := range parts {
 		if part != "." && part != ".." {
@@ -1190,7 +1231,7 @@ func protectedPath(path string, fileTool bool) bool {
 		}
 	}
 	p = strings.Join(parts, "/")
-	if shShortNameRx.MatchString(p) || hasNonASCII(p) {
+	if shShortNameRx.MatchString(p) || shFoldsRx.MatchString(p) {
 		return true
 	}
 	if shHomeRx.MatchString(p) && !shHomeBinRx.MatchString(p) {
@@ -1199,8 +1240,13 @@ func protectedPath(path string, fileTool bool) bool {
 	for strings.HasPrefix(p, "./") {
 		p = p[2:]
 	}
-	return shProtectedRx.MatchString(p)
+	return shProtectedRx.MatchString(asciiOnly(p)) // Go's (?i) would fold the Kelvin sign
 }
+
+// Characters a file system ignores in a name (HFS+: zero-width and direction marks, `.g\u200cit` is `.git`) or folds to
+// ASCII where it ignores case (`ſ` is `s`, `ı` is `i`, the Kelvin sign is `k`), and fullwidth letters, which Windows
+// maps to ASCII: git's own checks for `.git`. Other letters (`/Users/José`) name other files, and are judged as such.
+var shFoldsRx = regexp.MustCompile("[\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u017f\u0130\u0131\u212a\u212b\uff01-\uff5e]")
 
 var (
 	// A patch names its files in its text (Codex apply_patch, unified diffs), to the end of the line: a name can have
@@ -1768,7 +1814,16 @@ func redirects(command string) []string {
 }
 
 // protectedIn: whether inline code may write a file it doesn't name in writing, or names a protected one.
+// A writer that isn't called where it is named (`o = open`, `io.FileIO`) can't be followed: its file is never known.
+// Python's strings (also triple-quoted, with escapes) and comments: text, not code.
+var pyTextRx = regexp.MustCompile("'''[\\s\\S]*?'''|\"\"\"[\\s\\S]*?\"\"\"|'(?:[^'\\\\\\n]|\\\\.)*'|\"(?:[^\"\\\\\\n]|\\\\.)*\"|#[^\\n]*")
+
+var shHiddenWriterRx = regexp.MustCompile(`FileIO|\bopen\b(?:[^ \t(]|[ \t]+[^ \t(]|[ \t]*$)`)
+
 func protectedIn(code, start string) bool {
+	if shHiddenWriterRx.MatchString(pyTextRx.ReplaceAllString(code, "''")) {
+		return true
+	}
 	return shWritesRx.MatchString(code) && (shLooseProtectedRx.MatchString(asciiOnly(code)) || !writtenPathsOk(code, start))
 }
 

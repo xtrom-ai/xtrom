@@ -193,6 +193,32 @@ def cleanup_stale(p: LocalPaths, now: float | None = None) -> None:
             continue
 
 
+def claim_root(session_id: str, folder: str, p: LocalPaths) -> str:
+    """The session's project folder: the first `folder` any of its calls claims (a call that names none claims
+    nothing, and gets `folder` back if none is claimed yet). Linking a finished file into place either makes it the
+    session's or fails because another call's is there, so concurrent calls agree on one."""
+    _ensure_private_dirs(p)
+    path = p.sessions / _session_key(session_id).replace(".json", ".root.json")
+    if not folder.strip():
+        if not path.exists():
+            return folder
+    else:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.new")
+        try:
+            tmp.write_text(json.dumps({"root": folder}))
+            tmp.chmod(0o600)
+            os.link(tmp, path)
+        except FileExistsError:
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
+    root = json.loads(path.read_text()).get("root")
+    os.utime(path)  # kept as long as the session is: cleanup_stale goes by when a file was last used
+    if not isinstance(root, str) or not root:
+        raise ValueError("no project folder")
+    return root
+
+
 def load_state(session_id: str, p: LocalPaths) -> tuple[dict[str, Any], bool]:
     _ensure_private_dirs(p)
     cleanup_stale(p)

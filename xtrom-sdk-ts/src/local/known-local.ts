@@ -284,6 +284,8 @@ const PROTECTED_RE = new RegExp("(?:^|/)\\.git(?:/|$)|(?:^|/)\\.gitconfig$|(?:^|
   + "|vimrc|gvimrc|exrc|emacs)$|(?:^|/)\\.(?:oh-my-zsh|vim|emacs\\.d)(?:/|$)|(?:^|/)Library/Launch(?:Agents|Daemons)(?:/|$)"
   + "|(?:^|/)\\.gradle/init\\.d(?:/|$)|(?:^|/)\\.gradle/init\\.gradle(?:\\.kts)?$|(?:^|/)uv\\.toml$"
   + "|(?:^|/)\\.claude/(?:settings(?:\\.local)?\\.json|hooks|commands|agents|skills|plugins)(?:/|$)|(?:^|/)\\.mcp\\.json$"
+  + "|(?:^|/)\\.claude\\.json$|(?:^|/)\\.(?:husky|githooks)(?:/|$)|(?:^|/)\\.?lefthook(?:-local)?\\.ya?ml$"
+  + "|(?:^|/)\\.pre-commit-config\\.ya?ml$"
   + "|(?:^|/)\\.(?:codex|gemini|cursor|windsurf|codeium)/(?:config\\.toml|settings\\.json|mcp\\.json|hooks(?:\\.json)?)(?:/|$)"
   + "|(?:^|/)\\.vscode/(?:settings|tasks|launch|extensions)\\.json$|(?:^|/)\\.envrc$"
   + "|(?:^|/)bunfig\\.toml$|(?:^|/)\\.cargo/config(?:\\.toml)?$|(?:^|/)rust-toolchain(?:\\.toml)?$"
@@ -295,7 +297,8 @@ const PROTECTED_RE = new RegExp("(?:^|/)\\.git(?:/|$)|(?:^|/)\\.gitconfig$|(?:^|
   + "|^/s?bin(?:/|$)|^/(?:Users|home)/[^/]+/s?bin(?:/|$)|^(?:~[^/]*|\\$HOME|\\$\\{HOME\\})/s?bin(?:/|$)", "i");
 /** Inline code that builds a file name: the code names something on that list. */
 const LOOSE_PROTECTED_RE = new RegExp("git|ssh|\\.[A-Za-z0-9_]*rc\\b|\\brc\\b|profile|zsh|bash|bin\\b|venv|bunfig|cargo|pip|packages|\\.pth"
-  + "|customize|config|head|hook|shim|toolchain|tool-versions|mise|alias|/env\\b|launch|systemd|autostart|vim|emacs|gradle|docker", "i");
+  + "|customize|config|head|hook|husky|claude|pre-commit|shim|toolchain|tool-versions|mise|alias|/env\\b|launch|systemd"
+  + "|autostart|vim|emacs|gradle|docker", "i");
 /** Names that are protected only inside a particular folder (`~/.config` + `fish`, `node_modules` + `.bin`): what
  * copying or moving a folder's contents into that folder can create. Names protected anywhere are checked when made. */
 const CHILD_NAMES = ("git gh fish systemd autostart nvim uv pnpm .bin bin sbin shims LaunchAgents LaunchDaemons init.d init.gradle "
@@ -338,15 +341,20 @@ const winName = (part: string) => {
   }
 };
 
+/** Characters a file system ignores in a name (HFS+: zero-width and direction marks, `.g\u200cit` is `.git`) or folds to
+ *  ASCII where it ignores case (`ſ` is `s`, `ı` is `i`, the Kelvin sign is `k`), and fullwidth letters, which Windows
+ *  maps to ASCII: git's own checks for `.git`. Other letters (`/Users/José`) name other files, and are judged as such. */
+const FOLDS_RE = /[\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u017f\u0130\u0131\u212a\u212b\uff01-\uff5e]/;
+
 /** Whether writing this file or folder changes what trusted programs run (see PROTECTED_RE). `fileTool`: the path
  * comes from a file tool, not a shell word, so a backslash separates folders (Windows) instead of escaping. */
 export function protectedPath(path: string, fileTool = false): boolean {
   let p = fileTool || /^[A-Za-z]:\\/.test(path) ? path.replaceAll("\\", "/") : path.replace(/["'\\]/g, "");
   if (p.startsWith("file://")) p = p.slice(7);
   // Windows reads `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`, and `GIT~1` is a short name for it. A
-  // name with other than ASCII may fold to a protected one where the file system ignores case: it counts as one.
+  // name with a character the file system ignores or folds to ASCII (see FOLDS_RE) counts as protected.
   p = p.split("/").map((part) => (part === "." || part === ".." ? part : winName(part))).join("/");
-  if (/(?:^|\/)[^/]*~[0-9]+(?:\/|$)|[^\x00-\x7f]/.test(p)) return true;
+  if (/(?:^|\/)[^/]*~[0-9]+(?:\/|$)/.test(p) || FOLDS_RE.test(p)) return true;
   if (/^(?:~[^/]*|\$HOME|\$\{HOME\})\//.test(p) && !/^(?:~[^/]*|\$HOME|\$\{HOME\})\/s?bin(?:\/|$)/i.test(p)) p = p.slice(p.indexOf("/") + 1);
   while (p.startsWith("./")) p = p.slice(2);
   return PROTECTED_RE.test(p);
@@ -666,7 +674,13 @@ function redirects(command: string): string[] {
 }
 
 /** Whether inline code may write a file it doesn't name in writing, or names a protected one. */
-const protectedIn = (code: string) => WRITES_RE.test(code) && (LOOSE_PROTECTED_RE.test(code) || !writtenPathsOk(code));
+/** Whether inline code may write a file it doesn't name in writing, or names a protected one. A writer that isn't
+ *  called where it is named (`o = open`, `io.FileIO`) can't be followed: its file is never known. */
+const protectedIn = (code: string) => HIDDEN_WRITER_RE.test(code.replace(PY_TEXT_RE, "''"))
+  || (WRITES_RE.test(code) && (LOOSE_PROTECTED_RE.test(code) || !writtenPathsOk(code)));
+const HIDDEN_WRITER_RE = /FileIO|\bopen\b(?![ \t]*\()/;
+/** Python's strings (also triple-quoted, with escapes) and comments: text, not code. */
+const PY_TEXT_RE = /'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g;
 
 /** Calls that write a file, and where the file's name is: the first argument, or the object the method is called on. */
 const PY_WRITE_CALL_RE = new RegExp("\\b(open|io\\.open|os\\.open|codecs\\.open|os\\.(?:rename|replace|renames|link|symlink|makedirs|mkdir|mkfifo|truncate)"
@@ -952,6 +966,14 @@ function remoteArgs(args: string[]): boolean {
   });
 }
 
+/** A pull, or a fetch or ls-remote that names more than the remote: `git fetch -q origin` sends nothing chosen. */
+function gitReachesOut(args: string[]): boolean {
+  let i = 0;
+  while (i < args.length && args[i].startsWith("-")) i += args[i] === "-C" || args[i] === "-c" ? 2 : 1;
+  const sub = args[i] ?? "", rest = args.slice(i + 1);
+  return sub === "pull" || ((sub === "fetch" || sub === "ls-remote") && rest.filter((a) => !a.startsWith("-")).length > 1);
+}
+
 function git(args: string[]): boolean {
   let i = 0;
   while (i < args.length && args[i].startsWith("-")) {
@@ -975,6 +997,11 @@ function git(args: string[]): boolean {
         else if (!(rest[k] === "-q" || rest[k] === "--quiet" || rest[k].startsWith("--initial-branch=") || !rest[k].startsWith("-"))) return false;
       }
       return true;
+    }
+    case "rm": { // `-f` throws away uncommitted changes, `-r` whole folders: asked about, as `rm -rf` is
+      const keep = rest.includes("--cached"); // only the index changes: `git rm -r --cached build` keeps the files
+      return rest.every((a) => !a.startsWith("-") || ["--cached", "-n", "--dry-run", "-q", "--quiet", "--ignore-unmatch", "--"].includes(a)
+        || (keep && /^(?:-[rfnq]+|--force|--recursive)$/.test(a)));
     }
     case "rebase": return !rest.some((a) => /^(?:-[A-Za-z]*x|--ex)/.test(a)); // `-x cmd`, also bundled: `-rx cmd`
     case "grep": return !rest.some((a) => /^(?:-[A-Za-z]*O|--op)/.test(a));
@@ -1100,7 +1127,12 @@ function judge(all: string[], texts: string[], verbatim: boolean): "local" | "re
   else if (head === "printf") ok = args[0] !== "-v" || namesOk(args.slice(1, 2));
   else if (NAMED.has(head)) ok = namesOk(args);
   else if (head === "source" || head === ".") ok = args.length === 1 && ACTIVATE_RE.test(args[0]);
-  else if (head === "git") ok = git(args);
+  else if (head === "git") {
+    ok = git(args);
+    // Its arguments reach the server (a pull also changes the files): where the session has read outside content, a
+    // person sees it first (the secret checks see it everywhere).
+    if (ok && gitReachesOut(args)) return START === ANYWHERE ? "read" : null;
+  }
   else if (head === "sed") ok = sed(args);
   else if (head === "awk") ok = awk(args);
   else if (/^python[0-9.]*$/.test(head)) ok = python(args, texts, verbatim);

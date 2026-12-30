@@ -54,12 +54,21 @@ PATHS = (
     "~/.pyenv/shims/x .g[i]t/config .{g,}it/config $(printf .git)/x $HOME/.zlogin $TMPDIR/x {a,b}.txt src/*.py config "
     "~/.config/go/env rust-toolchain.toml git/config .bin/jest hooks/pre-commit /Users/u/repo/a.txt ../other/a "
     "~/notes.txt /tmp/y ~/Library/LaunchAgents/x.plist .claude/settings.json .git./config GIT~1/config caf\u00e9.md "
-    "app/[slug]/page.tsx .vscode/tasks.json ~/.config/fish/ $OLDPWD/x weights.pth"
+    "app/[slug]/page.tsx .vscode/tasks.json ~/.config/fish/ $OLDPWD/x weights.pth /Users/Jos\u00e9/app/a.py "
+    ".gi\u200ct/config .\u017fsh/x .\uff47it/config .husky/pre-commit .githooks/x ~/.claude.json lefthook.yml "
+    ".pre-commit-config.yaml"
 ).split()
-# Lines shaped like the second review's findings: writes hidden in substitutions, options and folders.
+# Lines shaped like ways around the rules: writes hidden in substitutions, options and folders.
 SHAPES = (
     "x=$(cat a > {p})",
     "ln -s {p} cfg && printf x > cfg/git/config",
+    "git rm -r --cached {p}",
+    "git rm -f {p}",
+    "git -C {p} fetch origin main",
+    "git pull --rebase origin main",
+    "git ls-remote origin {p}",
+    "python3 -c \"import io; io.FileIO('{p}','w')\"",
+    "python3 -c \"o=open; o('{p}','w')\"",
     "mv d {p}",
     "cp -R tmpl/ {p}",
     "git -C {p} worktree add wt",
@@ -205,7 +214,7 @@ PATH_PARTS = (
 ).split()
 DIRS = (
     "src .git/hooks .git ~/.ssh /tmp/x ./build . .. it's ~/bin /usr/local/bin node_modules/.bin .github ~/.config "
-    "node_modules .GIT /Users/u/repo /home/u/repo/.git /Users/u/repo/src /Users/u/other ~/proj"
+    "node_modules .GIT /Users/u/repo /home/u/repo/.git /Users/u/repo/src /Users/u/other ~/proj /Users/Jos\u00e9/app"
 ).split()
 DIR_KEYS = "cwd Cwd directory workdir WorkingDirectory working_dir path folder".split()
 

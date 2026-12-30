@@ -648,8 +648,12 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// host (posting private data to a trusted host is the canonical exfil), but a read-style call to
 	// an allowlisted host is exempt; a non-sink call with no destination is unaffected.
 	// High risk is never softened to a hold: it falls through to the block below (engine parity).
+	// A tool that runs what it is given (`zsh`, `evaluate_snippet`) is a sink whatever its name's verb, unless the
+	// policy rates it.
+	_, rated := pol.sens["mcp:"+tool]
+	runsCode := sensitive || (!rated && isCodeTool(tool))
 	if ctxTainted && risk < 0.75 && !pol.planned && !knownRead {
-		if sensitive {
+		if runsCode {
 			return d("STEP_UP", "L3:context-taint", "session ingested steering/secret content; sink needs approval", rcContextTaintStep)
 		}
 		if dest != "" && !allAllowed {
@@ -657,7 +661,7 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 		}
 	}
 	// Outside content can steer a command without looking like instructions or being copied into it.
-	if pol.readOutside && sensitive && risk < 0.75 && !pol.planned && !knownRead && unknownCode(tool, args) {
+	if pol.readOutside && runsCode && risk < 0.75 && !pol.planned && !knownRead && unknownCode(tool, args) {
 		return d("STEP_UP", "L3:context-taint", outsideCodeReason, rcContextTaintStep)
 	}
 	// A file that decides what runs next (git hooks and config, shell startup, PATH): asked about even when planned.

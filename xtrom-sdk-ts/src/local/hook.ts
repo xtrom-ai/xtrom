@@ -5,8 +5,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import {
-  appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
-  unlinkSync, writeFileSync,
+  appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
+  unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -31,6 +31,19 @@ const SAFE_ID = /[^A-Za-z0-9_.-]/g;
 const OUTBOUND_RE = /(^|[;&|()\s])(curl|wget|nc|netcat|ssh|scp|rsync|ftp|sftp)\b|(^|[;&|()\s])git\s+push\b/i;
 // Matched against mcpWords(toolName): camelCase and kebab-case become snake_case first.
 const WRITE_MCP_RE = /(^|_)(send|post|create|update|write|delete|remove|publish|push|merge|invite|upload|edit|add|set|put|patch|insert|execute|exec|run|comment|reply|transfer|share|assign|close|approve|submit|deploy|trigger|move|rename|archive|drop|revoke|grant)(_|$)/i;
+// A tool that runs what it is given (the gateway's isCodeTool): `zsh`, `run_code`, `evaluate_snippet`. Not when its
+// name starts by saying it reads (`get_command_history`).
+const CODE_WORDS = new Set(("bash sh zsh shell terminal powershell pwsh cmd command exec eval repl python ipython interpreter jupyter ssh "
+  + "script javascript nodejs kubectl").split(" "));
+const RUN_WORDS = new Set(["run", "execute", "evaluate"]), RUN_WHAT = new Set(["code", "program", "snippet", "cell"]);
+const READ_FIRST = new Set("get list read search describe find show view lookup count".split(" "));
+
+/** Whether an MCP tool's name says it runs what it is given. */
+export function codeTool(name: string): boolean {
+  const words = mcpWords(name).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length || READ_FIRST.has(words[0])) return false;
+  return words.some((w) => CODE_WORDS.has(w)) || (words.some((w) => RUN_WORDS.has(w)) && words.some((w) => RUN_WHAT.has(w)));
+}
 export const mcpWords = (toolName: string) => toolName.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replaceAll("-", "_");
 const DESTRUCTIVE_RE = /(^|[;&|()\s])(rm\s+-[A-Za-z]*[rf]|sudo\b|chmod\b|chown\b|dd\b|mkfs|git\s+(reset\s+--hard|clean\s+-[A-Za-z]*f|push\s+.*--force))/i;
 // Context taint gates what can LEAVE the machine or destroy state. Local edits and benign shell stay
@@ -497,7 +510,7 @@ export function classifyTool(toolName: string, input: Json): [string, boolean] {
     return [action, !BROWSER_NON_SINK.has(action)];
   }
   if (toolName.startsWith("mcp__")) {
-    const write = WRITE_MCP_RE.test(mcpWords(toolName));
+    const write = codeTool(toolName.split("__").slice(2).join("__") || (toolName.split("__").pop() ?? "")) || WRITE_MCP_RE.test(mcpWords(toolName));
     if (write && protectedWriteIn(input)) return ["write_config", true];
     return [write ? "mcp_write" : "mcp_read", write];
   }
@@ -769,16 +782,35 @@ export async function evaluate(payload: Json, p: LocalPaths = paths(), client = 
 function projectRoot(payload: Json, cwd: string, p: LocalPaths): string {
   const env = process.env.CLAUDE_PROJECT_DIR ?? "";
   if (env.startsWith("/")) return env;
-  const sessionId = String(payload.session_id || "unknown");
-  try {
-    const [state, ok] = loadState(sessionId, p);
-    if (typeof state.root === "string" && state.root) return state.root;
-    if (cwd.trim() && ok) { // a corrupt state stays as it is: it fails closed
-      state.root = cwd;
-      saveState(sessionId, state, p);
+  try { // its own file, claimed once: writing it into the session's state could undo another call's update
+    return claimRoot(String(payload.session_id || "unknown"), cwd, p);
+  } catch { return cwd; } // the folder is still judged, as the project
+}
+
+/** The session's project folder: the first `folder` any of its calls claims (a call that names none claims nothing,
+ *  and gets `folder` back if none is claimed yet). Linking a finished file into place either makes it the session's or
+ *  fails because another call's is there, so concurrent calls agree on one. */
+export function claimRoot(sessionId: string, folder: string, p: LocalPaths): string {
+  ensurePrivateDirs(p);
+  const file = join(p.sessions, sessionKey(sessionId).replace(".json", ".root.json"));
+  if (!folder.trim()) {
+    if (!existsSync(file)) return folder;
+  } else {
+    const tmp = `${file}.${process.pid}.${process.hrtime.bigint()}.new`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ root: folder }), { mode: 0o600 });
+      linkSync(tmp, file);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    } finally {
+      try { unlinkSync(tmp); } catch { /* not made */ }
     }
-  } catch { /* the folder is still judged, as the project */ }
-  return cwd;
+  }
+  const root = JSON.parse(readFileSync(file, "utf8")).root;
+  const now = new Date();
+  utimesSync(file, now, now); // kept as long as the session is: cleanupStale goes by when a file was last used
+  if (typeof root !== "string" || !root) throw new Error("no project folder");
+  return root;
 }
 
 async function evaluateHere(payload: Json, p: LocalPaths, client: string,

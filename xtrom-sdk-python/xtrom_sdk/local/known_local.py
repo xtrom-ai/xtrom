@@ -449,6 +449,8 @@ _PROTECTED_RE = re.compile(
     r"|vimrc|gvimrc|exrc|emacs)$|(?:^|/)\.(?:oh-my-zsh|vim|emacs\.d)(?:/|$)|(?:^|/)Library/Launch(?:Agents|Daemons)(?:/|$)"
     r"|(?:^|/)\.gradle/init\.d(?:/|$)|(?:^|/)\.gradle/init\.gradle(?:\.kts)?$|(?:^|/)uv\.toml$"
     r"|(?:^|/)\.claude/(?:settings(?:\.local)?\.json|hooks|commands|agents|skills|plugins)(?:/|$)|(?:^|/)\.mcp\.json$"
+    r"|(?:^|/)\.claude\.json$|(?:^|/)\.(?:husky|githooks)(?:/|$)|(?:^|/)\.?lefthook(?:-local)?\.ya?ml$"
+    r"|(?:^|/)\.pre-commit-config\.ya?ml$"
     r"|(?:^|/)\.(?:codex|gemini|cursor|windsurf|codeium)/(?:config\.toml|settings\.json|mcp\.json|hooks(?:\.json)?)(?:/|$)"
     r"|(?:^|/)\.vscode/(?:settings|tasks|launch|extensions)\.json$|(?:^|/)\.envrc$"
     r"|(?:^|/)bunfig\.toml$|(?:^|/)\.cargo/config(?:\.toml)?$|(?:^|/)rust-toolchain(?:\.toml)?$"
@@ -463,7 +465,8 @@ _PROTECTED_RE = re.compile(
 # Inline code that builds a file name: the code names something on that list.
 _LOOSE_PROTECTED_RE = re.compile(
     r"git|ssh|\.[A-Za-z0-9_]*rc\b|\brc\b|profile|zsh|bash|bin\b|venv|bunfig|cargo|pip|packages|\.pth|customize|config|head"
-    r"|hook|shim|toolchain|tool-versions|mise|alias|/env\b|launch|systemd|autostart|vim|emacs|gradle|docker",
+    r"|hook|husky|claude|pre-commit|shim|toolchain|tool-versions|mise|alias|/env\b|launch|systemd|autostart|vim|emacs"
+    r"|gradle|docker",
     re.I | re.A,
 )
 # Names that are protected only inside a particular folder (`~/.config` + `fish`, `node_modules` + `.bin`): what
@@ -513,6 +516,14 @@ _WRITES_RE = re.compile(
 )
 
 
+# Characters a file system ignores in a name (HFS+: zero-width and direction marks, `.g\u200cit` is `.git`) or folds to
+# ASCII where it ignores case (`ſ` is `s`, `ı` is `i`, the Kelvin sign is `k`), and fullwidth letters, which Windows
+# maps to ASCII: git's own checks for `.git`. Other letters (`/Users/José`) name other files, and are judged as such.
+_FOLDS_RE = re.compile(
+    "[\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u017f\u0130\u0131\u212a\u212b\uff01-\uff5e]"
+)
+
+
 def _win_name(part: str) -> str:
     while True:
         cut = re.sub(r"::?\$[A-Za-z_]*$|[. ]+$", "", part)
@@ -528,9 +539,9 @@ def protected_path(path: str, file_tool: bool = False) -> bool:
     if p.startswith("file://"):
         p = p[7:]
     # Windows reads `.git.`, `.git ` and `.git::$INDEX_ALLOCATION` as `.git`, and `GIT~1` is a short name for it. A
-    # name with other than ASCII may fold to a protected one where the file system ignores case: it counts as one.
+    # name with a character the file system ignores or folds to ASCII (see _FOLDS_RE) counts as protected.
     p = "/".join(part if part in (".", "..") else _win_name(part) for part in p.split("/"))
-    if re.search(r"(?:^|/)[^/]*~[0-9]+(?:/|$)|[^\x00-\x7f]", p):
+    if re.search(r"(?:^|/)[^/]*~[0-9]+(?:/|$)", p) or _FOLDS_RE.search(p):
         return True
     if re.match(r"(?:~[^/]*|\$HOME|\$\{HOME\})/", p) and not re.match(
         r"^(?:~[^/]*|\$HOME|\$\{HOME\})/s?bin(?:/|$)", p, re.I
@@ -896,8 +907,18 @@ def _redirects(command: str) -> list[str]:
 
 
 def _protected_in(code: str) -> bool:
-    """Whether inline code may write a file it doesn't name in writing, or names a protected one."""
+    """Whether inline code may write a file it doesn't name in writing, or names a protected one. A writer that isn't
+    called where it is named (`o = open`, `io.FileIO`) can't be followed: its file is never known."""
+    if _HIDDEN_WRITER_RE.search(_PY_TEXT_RE.sub("''", code)):
+        return True
     return bool(_WRITES_RE.search(code)) and (bool(_LOOSE_PROTECTED_RE.search(code)) or not _written_paths_ok(code))
+
+
+_HIDDEN_WRITER_RE = re.compile(r"FileIO|\bopen\b(?![ \t]*\()", re.A)
+# Python's strings (also triple-quoted, with escapes) and comments: text, not code.
+_PY_TEXT_RE = re.compile(
+    r"'''[\s\S]*?'''" + r'|"""[\s\S]*?"""' + r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|#[^\n]*"""
+)
 
 
 # Calls that write a file, and where the file's name is: the first argument, or the object the method is called on.
@@ -1181,6 +1202,15 @@ def _remote_args(args: list[str]) -> bool:
     return True
 
 
+def _git_reaches_out(args: list[str]) -> bool:
+    """A pull, or a fetch or ls-remote that names more than the remote: `git fetch -q origin` sends nothing chosen."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in ("-C", "-c") else 1
+    sub, rest = (args[i], args[i + 1 :]) if i < len(args) else ("", [])
+    return sub == "pull" or (sub in ("fetch", "ls-remote") and len([a for a in rest if not a.startswith("-")]) > 1)
+
+
 def _git(args: list[str]) -> bool:
     i = 0
     while i < len(args) and args[i].startswith("-"):
@@ -1220,6 +1250,14 @@ def _git(args: list[str]) -> bool:
                 return False
             i += 1
         return True
+    if sub == "rm":  # `-f` throws away uncommitted changes, `-r` whole folders: asked about, as `rm -rf` is
+        keep = "--cached" in rest  # only the index changes: `git rm -r --cached build` keeps the files
+        return all(
+            not a.startswith("-")
+            or a in ("--cached", "-n", "--dry-run", "-q", "--quiet", "--ignore-unmatch", "--")
+            or (keep and re.fullmatch(r"-[rfnq]+|--force|--recursive", a) is not None)
+            for a in rest
+        )
     if sub == "rebase":  # `-x cmd`, also bundled: `-rx cmd`
         return not any(re.match(r"-[A-Za-z]*x|--ex", a) for a in rest)
     if sub == "grep":
@@ -1382,6 +1420,10 @@ def _judge(words: list[str], texts: list[str], verbatim: bool) -> str | None:
         ok = len(args) == 1 and bool(_ACTIVATE_RE.fullmatch(args[0]))
     elif head == "git":
         ok = _git(args)
+        if ok and _git_reaches_out(args):
+            # Its arguments reach the server (a pull also changes the files): where the session has read outside
+            # content, a person sees it first (the secret checks see it everywhere).
+            return "read" if _START.get() == ANYWHERE else None
     elif head == "sed":
         ok = _sed(args)
     elif head == "awk":

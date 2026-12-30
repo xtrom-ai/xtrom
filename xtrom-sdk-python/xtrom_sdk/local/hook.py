@@ -41,6 +41,7 @@ from xtrom_sdk.local.state import (  # noqa: F401
     _SAFE_ID,
     LocalPaths,
     _ensure_private_dirs,
+    claim_root,
     cleanup_stale,
     load_state,
     paths,
@@ -59,6 +60,26 @@ _WRITE_MCP_RE = re.compile(
     r"(^|_)(send|post|create|update|write|delete|remove|publish|push|merge|invite|upload|edit|add|set|put|patch|insert|execute|exec|run|comment|reply|transfer|share|assign|close|approve|submit|deploy|trigger|move|rename|archive|drop|revoke|grant)(_|$)",
     re.I,
 )
+# A tool that runs what it is given (the gateway's isCodeTool): `zsh`, `run_code`, `evaluate_snippet`. Not when its
+# name starts by saying it reads (`get_command_history`).
+_CODE_WORDS = frozenset(
+    "bash sh zsh shell terminal powershell pwsh cmd command exec eval repl python ipython interpreter jupyter ssh "
+    "script javascript nodejs kubectl".split(" ")
+)
+_RUN_WORDS, _RUN_WHAT = frozenset(("run", "execute", "evaluate")), frozenset(("code", "program", "snippet", "cell"))
+_READ_FIRST = frozenset("get list read search describe find show view lookup count".split(" "))
+
+
+def code_tool(name: str) -> bool:
+    """Whether an MCP tool's name says it runs what it is given."""
+    words = [w for w in re.split(r"[^a-z0-9]+", mcp_words(name).lower()) if w]
+    if not words or words[0] in _READ_FIRST:
+        return False
+    return bool(_CODE_WORDS.intersection(words)) or bool(
+        _RUN_WORDS.intersection(words) and _RUN_WHAT.intersection(words)
+    )
+
+
 _DESTRUCTIVE_RE = re.compile(
     r"(^|[;&|()\s])(rm\s+-[A-Za-z]*[rf]|sudo\b|chmod\b|chown\b|dd\b|mkfs|git\s+(reset\s+--hard|clean\s+-[A-Za-z]*f|push\s+.*--force))",
     re.I,
@@ -329,7 +350,7 @@ def classify_tool(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, bool
         action = _BROWSER_ACTION[op.kind]
         return action, action not in {"browser_observe", "browser_input", "browser_interact"}
     if tool_name.startswith("mcp__"):
-        write = bool(_WRITE_MCP_RE.search(mcp_words(tool_name)))
+        write = code_tool(tool_name.split("__", 2)[-1]) or bool(_WRITE_MCP_RE.search(mcp_words(tool_name)))
         if write and protected_write_in(tool_input):
             return "write_config", True
         return ("mcp_write" if write else "mcp_read"), write
@@ -914,17 +935,10 @@ def _project_root(payload: dict[str, Any], cwd: str, p: LocalPaths) -> str:
     env = os.environ.get("CLAUDE_PROJECT_DIR", "")
     if env.startswith("/"):
         return env
-    session_id = str(payload.get("session_id") or "unknown")
-    try:
-        state, ok = load_state(session_id, p)
-        if isinstance(state.get("root"), str) and state["root"]:
-            return str(state["root"])
-        if cwd.strip() and ok:  # a corrupt state stays as it is: it fails closed
-            state["root"] = cwd
-            save_state(session_id, state, p)
-    except Exception:  # noqa: S110 — the folder is still judged, as the project
-        pass
-    return cwd
+    try:  # its own file, claimed once: writing it into the session's state could undo another call's update
+        return claim_root(str(payload.get("session_id") or "unknown"), cwd, p)
+    except Exception:  # noqa: BLE001 — the folder is still judged, as the project
+        return cwd
 
 
 def _evaluate(payload: dict[str, Any], p: LocalPaths, client: str, can_ask: bool) -> tuple[str | None, str]:
