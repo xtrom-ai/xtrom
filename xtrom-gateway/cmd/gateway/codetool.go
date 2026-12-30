@@ -152,7 +152,8 @@ func localCall(tool string, args map[string]any) string {
 		return ""
 	}
 	slices.Sort(folders)
-	return judgeLocalWithin(withShellDir(command, folders), judgeBudget)
+	// The gateway doesn't know the agent's folder: the file system counts as the project (see shellWritesUnsafe).
+	return judgeLocalWithin(withShellDir(command, folders), "/", judgeBudget)
 }
 
 // withShellDir: the line a shell would run in that folder, `cd '<dir>' && <command>`, so the command is judged where it
@@ -169,10 +170,11 @@ func withShellDir(command string, folders []string) string {
 // checks are linear and the line is capped at shellMaxLen, so this is a backstop, the hooks' time budget's equal.
 const judgeBudget = 2 * time.Second
 
-// judgeLocalWithin: judgeLocal, or "" when it hasn't finished in d. A late judgement finishes on its own and is dropped.
-func judgeLocalWithin(command string, d time.Duration) string {
+// judgeLocalWithin: judgeLocalIn, or "" when it hasn't finished in d. A late judgement finishes on its own and is
+// dropped.
+func judgeLocalWithin(command, start string, d time.Duration) string {
 	done := make(chan string, 1)
-	go func() { done <- judgeLocal(command) }()
+	go func() { done <- judgeLocalIn(command, start) }()
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {

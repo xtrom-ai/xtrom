@@ -299,7 +299,10 @@ const LOOSE_PROTECTED_RE = new RegExp("git|ssh|\\.[A-Za-z0-9_]*rc\\b|\\brc\\b|pr
 /** Names that are protected only inside a particular folder (`~/.config` + `fish`, `node_modules` + `.bin`): what
  * copying or moving a folder's contents into that folder can create. Names protected anywhere are checked when made. */
 const CHILD_NAMES = ("git gh fish systemd autostart nvim uv pnpm .bin bin sbin shims LaunchAgents LaunchDaemons init.d init.gradle "
-  + "config config.toml credentials config.json env site-packages dist-packages hooks").split(" ");
+  + "config config.toml credentials config.json env site-packages dist-packages hooks settings.json "
+  + "settings.local.json tasks.json launch.json extensions.json mcp.json commands agents skills plugins").split(" ");
+/** `judgeLocal(command, ANYWHERE)`: no folder is outside the project (only the protected files count). */
+export const ANYWHERE = "*";
 const WRITERS = set("cp mv ln install tee touch mkdir");
 /** Where the line's later relative writes land. */
 const ENTERS = set("cd pushd popd");
@@ -307,7 +310,9 @@ const ENTERS = set("cd pushd popd");
  * options that name a file, a folder or a report are write targets (`--junitxml=`, `--outputFile f`, `-coverprofile`). */
 const WRITE_CAPABLE = set("tsc eslint ruff mypy black pytest jest vitest gofmt gitleaks shellcheck actionlint go cargo npm pnpm yarn bun "
   + "make prettier git sort tree base64 xxd uniq mktemp node tee cp mv ln install mkdir touch sed");
-const OUT_NAME_RE = /^-?-[A-Za-z0-9-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file|dir|path|prefix)[A-Za-z0-9-]*$/i;
+const OUT_NAME_RE = /^-?-[A-Za-z0-9.-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file|dir|path|prefix)[A-Za-z0-9.-]*$/i;
+/** `--cov-report=xml:PATH`: a report type, then the file (not `C:\…`, one letter). */
+const TYPED_VALUE_RE = /^[A-Za-z][A-Za-z0-9_-]+:([^]+)$/;
 const FIND_WRITES = set("-fprint -fprint0 -fprintf -fls");
 /** Options with those words that take a setting, not a file (`--output-format json`, `--report-level 2`). */
 const NOT_A_FILE_RE = /format|level|style|mode|type|kind|colou?r|encoding|limit|max|min|only|size|count|name$/i;
@@ -393,9 +398,11 @@ function setPaths(command: string, commands: { words: string[] }[]): [Map<string
     }
   }
   const known = new Map<string, string>();
+  // An assignment counts only where the shell reads one: not `';F='` in quotes (their `=` is made plain here).
+  const bare = mask(command, "=", true);
   for (const [name, v] of values) {
     if (v.size !== 1 || other.has(name)) { other.add(name); continue; }
-    const assigned = new RegExp(`(?:^|[;&|\\n]|&&|\\|\\|)[ \\t]*${name}=`).exec(command);
+    const assigned = bare === null ? null : new RegExp(`(?:^|[;&|\\n]|&&|\\|\\|)[ \\t]*${name}=`).exec(bare);
     const used = new RegExp(`\\$(?:${name}|\\{${name}\\})(?![A-Za-z0-9_])`).exec(command);
     if (assigned && (!used || used.index > assigned.index)) known.set(name, [...v][0]);
     else other.add(name);
@@ -445,6 +452,7 @@ const resolve = (base: string, path: string) =>
 
 /** Whether a resolved path is outside the project (the agent's folder, `start`) and outside the temp folders. */
 function outsideProject(path: string, start: string): boolean {
+  if (start === ANYWHERE) return false;
   if (path.startsWith("~")) return true;
   if (path.startsWith("/")) {
     if (TEMP_RE.test(path)) return false;
@@ -470,7 +478,7 @@ class Writes {
     // The shell expands `*?[` and `{` only where they aren't quoted: `mkdir -p "app/[slug]"` names one folder.
     this.globs = masked === null || /[*?[]/.test(masked);
     this.braces = masked === null || masked.includes("{");
-    this.bases = [start];
+    this.bases = [start === ANYWHERE ? "" : start]; // the sentinel is no folder
   }
   dynamic(path: string): boolean {
     return /[$`\x01]/.test(path) || (this.globs && /[*?[]/.test(path)) || (this.braces && path.includes("{"));
@@ -479,6 +487,7 @@ class Writes {
     target = putKnown(target, this.known, this.reset);
     for (const p of this.braces ? braces(target) : [target]) {
       if (this.dynamic(p) || protectedPath(p)) return true;
+      if (this.start !== ANYWHERE && !p.startsWith("/") && !p.startsWith("~") && norm(p).split("/")[0] === "..") return true; // above whichever folder it is written from
       for (const base of this.bases) {
         if (this.dynamic(base)) return true;
         const r = resolve(base, p);
@@ -487,16 +496,23 @@ class Writes {
     }
     return false;
   }
-  /** `ln`'s target is not written, but a link to a protected folder makes a second name for it. */
+  /** `ln`'s target is not written, but a link to a protected folder, to one outside the project, or to a folder that
+   *  holds protected files (`~/.config`, `node_modules`) makes a second name for them. */
   linkSource(source: string): boolean {
-    return braces(putKnown(source, this.known, this.reset)).some((p) => this.dynamic(p) || protectedPath(p));
+    return braces(putKnown(source, this.known, this.reset))
+      .some((p) => this.dynamic(p) || protectedPath(p) || this.unsafe(p) || this.holdsProtected(p));
+  }
+  holdsProtected(folder: string): boolean {
+    const f = folder.replace(/\/+$/, "") || "/";
+    return CHILD_NAMES.some((n) => this.unsafe(f + "/" + n) && !protectedPath(n));
   }
   /** Copying or moving `source` into the folder `dest` creates `dest/<name>`: `mv fish ~/.config/`. */
   into(dest: string, source: string): boolean {
     const name = source.replace(/\/+$/, "").split("/").pop()!;
     const folder = dest.replace(/\/+$/, "");
-    if (name && name !== "." && name !== ".." && !this.dynamic(name)) return this.unsafe(folder + "/" + name);
-    return CHILD_NAMES.some((n) => this.unsafe(folder + "/" + n) && !protectedPath(n)); // the folder's contents: any name
+    if (name && name !== "." && name !== ".." && !this.dynamic(name) && this.unsafe(folder + "/" + name)) return true;
+    // Or its contents land there: `mv d .claude` when there is no .claude yet, `cp -T`, BSD `cp -R d/ dest`.
+    return this.holdsProtected(dest);
   }
 }
 
@@ -523,7 +539,8 @@ function outTargets(head: string, args: string[]): string[] {
     const eq = a.indexOf("="), name = eq < 0 ? a : a.slice(0, eq);
     const long = a.startsWith("--") || (SINGLE_DASH_LONG.has(head) && a.startsWith("-") && name.length > 2);
     if (long && OUT_NAME_RE.test(name) && !NOT_A_FILE_RE.test(name)) {
-      out.push(...(eq >= 0 ? [a.slice(eq + 1)] : args.slice(i + 1, i + 2).filter((n) => !n.startsWith("-"))));
+      const values = eq >= 0 ? [a.slice(eq + 1)] : args.slice(i + 1, i + 2).filter((n) => !n.startsWith("-"));
+      out.push(...values, ...values.flatMap((v) => TYPED_VALUE_RE.exec(v)?.slice(1, 2) ?? []));
     } else if (DASH_O_WRITES.has(head) && a === "-o") out.push(...args.slice(i + 1, i + 2));
     else if (DASH_O_WRITES.has(head) && a.startsWith("-o") && !a.startsWith("--")) out.push(a.slice(2));
     else if ((head === "gitleaks" && a === "-r") || (head === "find" && FIND_WRITES.has(a))) out.push(...args.slice(i + 1, i + 2));
@@ -550,6 +567,18 @@ function sedFiles(args: string[], bsd = true): string[] {
     }
   }
   return files;
+}
+
+/** The folder git works in, from its `-C` options (each relative to the one before). */
+function gitDir(args: string[]): string {
+  let here = "";
+  for (let i = 0; i < args.length && args[i].startsWith("-"); i += args[i] === "-C" || args[i] === "-c" ? 2 : 1) {
+    if (args[i] === "-C" && i + 1 < args.length) {
+      const d = args[i + 1];
+      here = !here || d.startsWith("/") || d.startsWith("~") ? d : here.replace(/\/+$/, "") + "/" + d;
+    }
+  }
+  return here;
 }
 
 /** git's arguments past its own options (`-C dir`, `-c name=value`, `--no-pager`). */
@@ -586,14 +615,9 @@ function rawSubstitutions(command: string): string[] {
   const n = command.length;
   while (i < n) {
     if (command.startsWith("$(", i) && !command.startsWith("$((", i)) {
-      let depth = 1, j = i + 2;
-      while (j < n && depth) {
-        if (command[j] === "(") depth++;
-        else if (command[j] === ")") depth--;
-        j++;
-      }
+      const j = rawClose(command, i + 2);
       out.push(command.slice(i + 2, j - 1));
-      i += 2;
+      i = j;
     } else if (command[i] === "`") {
       const j = command.indexOf("`", i + 1);
       if (j < 0) break;
@@ -604,10 +628,40 @@ function rawSubstitutions(command: string): string[] {
   return out;
 }
 
-function redirects(command: string, depth = 0): string[] {
-  const text = mask(command, "<>") ?? command;
-  const found = [...text.matchAll(OUT_RE)].map((m) => m[1]).filter((t) => t !== "/dev/null" && t !== "-" && !/^[0-9]+$/.test(t));
-  if (depth < 4) for (const inner of substitutions(command).slice(0, 32)) found.push(...redirects(inner, depth + 1)); // masked away above
+/** Past the `)` that closes a `$(` whose body starts at j, skipping quoted text; the line's end if none. */
+function rawClose(command: string, j: number): number {
+  let depth = 1;
+  const n = command.length;
+  while (j < n && depth) {
+    const c = command[j];
+    if (c === "'" || c === '"') {
+      const k = command.indexOf(c, j + 1);
+      j = k < 0 ? n : k + 1;
+      continue;
+    }
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    j++;
+  }
+  return j;
+}
+
+/** Redirect targets: the line's own, and those in every substitution it runs, however deep. Past a budget of work the
+ *  answer is a target that is never safe (`$`), not a partial list. */
+function redirects(command: string): string[] {
+  const found: string[] = [];
+  const todo = [command], seen = new Set<string>();
+  let work = 0;
+  while (todo.length) {
+    const line = todo.pop()!;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    work += line.length;
+    if (seen.size > 256 || work > 8 * command.length + 4096) return [...found, "$"];
+    const text = mask(line, "<>") ?? line;
+    found.push(...[...text.matchAll(OUT_RE)].map((m) => m[1]).filter((t) => t !== "/dev/null" && t !== "-" && !/^[0-9]+$/.test(t)));
+    todo.push(...substitutions(line)); // their text is masked away above
+  }
   return found;
 }
 
@@ -714,7 +768,10 @@ function writesProtected(command: string, commands: { words: string[] }[], start
     let found = outTargets(head, args);
     if (head === "git") {
       const rest = gitRest(args).filter((a) => !a.startsWith("-"));
-      if (rest[0] === "mv" || rest[0] === "worktree") found.push(...rest.slice(1));
+      if (rest[0] === "mv" || rest[0] === "worktree") { // `git -C ../other worktree add wt` writes ../other/wt
+        const here = gitDir(args);
+        found.push(...rest.slice(1).map((t) => (!here || t.startsWith("/") || t.startsWith("~") ? t : here + "/" + t)));
+      }
     }
     if (WRITERS.has(head)) {
       const plain: string[] = [];
@@ -744,7 +801,8 @@ function writesProtected(command: string, commands: { words: string[] }[], start
     if (found.some((t) => w.unsafe(t))) return true;
   }
   if (targets.some((t) => w.unsafe(t))) return true;
-  return writes && w.bases.slice(1).some((b) => w.dynamic(b) || protectedPath(b));
+  // A program that names its own files (inline Python, a build) writes where the line has gone.
+  return writes && w.bases.slice(1).some((b) => w.dynamic(b) || protectedPath(b) || outsideProject(b, start));
 }
 
 const wordChar = (c: string | undefined) => c !== undefined && /^[A-Za-z0-9_]$/.test(c);
@@ -890,7 +948,7 @@ function remoteArgs(args: string[]): boolean {
   return args.every((a) => {
     if (a.startsWith("-")) return GIT_REMOTE_OPTIONS.has(a) || /^--depth=[0-9]+$/.test(a);
     if (!(++names === 1 ? /^[A-Za-z0-9][A-Za-z0-9_-]*$/ : /^\+?[A-Za-z0-9][A-Za-z0-9_./*:-]*$/).test(a)) return false;
-    return names === 1 || !/(?:^|[/:+])(?:pull|merge-requests|pr)\//i.test(a); // someone else's change (`pull/123/head`)
+    return names === 1 || !/(?:^|[/:+])(?:pull|pull-requests|merge-requests|pr|changes)\//i.test(a); // someone else's change (`pull/123/head`)
   });
 }
 

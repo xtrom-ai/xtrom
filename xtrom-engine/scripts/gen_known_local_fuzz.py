@@ -59,6 +59,15 @@ PATHS = (
 # Lines shaped like the second review's findings: writes hidden in substitutions, options and folders.
 SHAPES = (
     "x=$(cat a > {p})",
+    "ln -s {p} cfg && printf x > cfg/git/config",
+    "mv d {p}",
+    "cp -R tmpl/ {p}",
+    "git -C {p} worktree add wt",
+    "pytest --cov-report=xml:{p}",
+    "vitest run --outputFile.junit={p}",
+    "cd {p} && python3 -c \"open('x','w')\"",
+    "echo ';F=' >/dev/null; echo x > $F; F={p}",
+    "echo $(true) $($(echo $(cat a > {p})))",
     'echo "$F" "${HOME}x" $(cat a > {p})',
     'echo "$id$id" $(cat a > {p}) "${n}"',
     'echo "$(cat a > {p})"',
@@ -104,6 +113,8 @@ OTHER_LINES = (
     "set -k; git status",
     "set -euo pipefail",
     "set -o noclobber",
+    "git fetch origin refs/pull-requests/7/from",
+    "git fetch origin refs/changes/01/1/1",
     "typeset -n x=y",
     "local -rn z=w",
     "ruff check --output-format concise .",
@@ -208,7 +219,7 @@ def shell_dir(r: random.Random) -> list:
     """[command, {folder arguments}, the agent's folder, verdict]."""
     folders = r.sample(DIRS, r.randint(0, 2))
     args = dict(zip(r.sample(DIR_KEYS, len(folders)), folders, strict=True))
-    start = r.choice(["", "", "/Users/u/repo", "/Users/u/repo", "/home/u/repo/.git", "/Users/u/.config", "/tmp/w"])
+    start = r.choice(["", "", "/Users/u/repo", "/Users/u/repo", "/home/u/repo/.git", "/Users/u/.config", "/tmp/w", "*"])
     command = line(r)
     judged = with_shell_dir("Bash", {"command": command, **args})["command"]
     return [command, args, start, judge_local(judged, start) or "other"]

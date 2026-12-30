@@ -204,3 +204,41 @@ def test_fetching_someone_elses_change_marks_the_session(home):
         None,
     )
     assert not H.load_state("own", H.paths())[0].get("origins")
+
+
+def test_the_project_doesnt_move_with_the_shell(monkeypatch, home):
+    """A shell that keeps its folder would take the project with it: a bare `cd ~/other` writes nothing, and the next
+    call's writes there would count as inside. The project is the first folder seen, or CLAUDE_PROJECT_DIR."""
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+
+    def decision(command, cwd, session="p"):
+        out = H.handle_agent(
+            {**_BASH, "session_id": session, "tool_input": {"command": command}, "cwd": cwd}, "claude", None
+        ).stdout
+        return (out.get("hookSpecificOutput") or {}).get("permissionDecision") if out else None
+
+    assert decision("ls", "/Users/u/repo") is None  # the session's first folder is its project
+    tainted = {**_BASH, "session_id": "p", "hook_event_name": "PostToolUse", "tool_name": "WebFetch"}
+    H.handle_agent(dict(tainted, tool_input={"url": "https://e"}, tool_response="x"), "claude", None)
+    assert decision("echo x > notes.txt", "/Users/u/repo/src") is None
+    assert decision("echo x > Makefile", "/Users/u/other") == "ask"
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/Users/u/other")
+    assert decision("echo x > Makefile", "/Users/u/other") is None
+
+
+def test_writes_outside_the_project_count_only_after_outside_content(home):
+    """A session that has read nothing untrusted runs a write to the home folder as before, and naming curl in such
+    a command doesn't mark the session."""
+    post = {**_BASH, "session_id": "c", "hook_event_name": "PostToolUse", "tool_response": "x", "cwd": "/Users/u/repo"}
+    H.handle_agent({**post, "tool_input": {"command": "grep -rn curl src > ~/review/notes.txt"}}, "claude", None)
+    assert not H.load_state("c", H.paths())[0].get("origins")
+    pre = {**_BASH, "session_id": "c", "cwd": "/Users/u/repo"}
+    out = H.handle_agent({**pre, "tool_input": {"command": "cp .env.example ~/backup/"}}, "claude", None).stdout
+    assert not out or not (out.get("hookSpecificOutput") or {}).get("permissionDecision")
+
+
+def test_fetching_a_bitbucket_or_gerrit_change_marks_the_session(home):
+    for i, command in enumerate(["git fetch origin refs/pull-requests/7/from", "git fetch origin refs/changes/01/1/1"]):
+        post = {**_BASH, "session_id": f"b{i}", "hook_event_name": "PostToolUse", "tool_response": "x"}
+        H.handle_agent({**post, "tool_input": {"command": command}}, "claude", None)
+        assert H.load_state(f"b{i}", H.paths())[0]["origins"], command

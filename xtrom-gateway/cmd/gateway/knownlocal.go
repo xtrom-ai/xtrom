@@ -127,7 +127,7 @@ var (
 	shPythonRx    = regexp.MustCompile(`^python[0-9.]*$`)
 	// Only these: `set -k` makes `NAME=value` anywhere on a line an environment variable for the command.
 	shSetOptRx     = regexp.MustCompile(`^(?:[-+][eEuxvfCo]+|pipefail|errexit|nounset|xtrace|noglob|noclobber)$`)
-	shPullRefRx    = regexp.MustCompile(`(?i)(?:^|[/:+])(?:pull|merge-requests|pr)/`)
+	shPullRefRx    = regexp.MustCompile(`(?i)(?:^|[/:+])(?:pull|pull-requests|merge-requests|pr|changes)/`)
 	shNameRefRx    = regexp.MustCompile(`^[-+][A-Za-z]*n[A-Za-z]*$`)
 	shTimeRx       = regexp.MustCompile(`^[0-9.]+[smhd]?$`)
 	shXargsOptRx   = regexp.MustCompile(`^(?:-0|-r|-[nPL][0-9]*)$`)
@@ -1095,15 +1095,18 @@ var (
 	// Names that are protected only inside a particular folder (`~/.config` + `fish`, `node_modules` + `.bin`): what
 	// copying or moving a folder's contents into that folder can create. Names protected anywhere are checked when made.
 	shChildNames = strings.Fields("git gh fish systemd autostart nvim uv pnpm .bin bin sbin shims LaunchAgents LaunchDaemons init.d init.gradle " +
-		"config config.toml credentials config.json env site-packages dist-packages hooks")
+		"config config.toml credentials config.json env site-packages dist-packages hooks settings.json " +
+		"settings.local.json tasks.json launch.json extensions.json mcp.json commands agents skills plugins")
 	shWriters = wordSet("cp mv ln install tee touch mkdir")
 	shEnters  = wordSet("cd pushd popd") // where the line's later relative writes land
 	// Programs that can write a file through an option or an argument (the rest of the local programs only read):
 	// their options that name a file, a folder or a report are write targets (`--junitxml=`, `--outputFile f`).
 	shWriteCapable = wordSet("tsc eslint ruff mypy black pytest jest vitest gofmt gitleaks shellcheck actionlint go cargo npm pnpm yarn bun " +
 		"make prettier git sort tree base64 xxd uniq mktemp node tee cp mv ln install mkdir touch sed")
-	shOutNameRx  = regexp.MustCompile(`(?i)^-?-[A-Za-z0-9-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file|dir|path|prefix)[A-Za-z0-9-]*$`)
-	shFindWrites = wordSet("-fprint -fprint0 -fprintf -fls")
+	shOutNameRx = regexp.MustCompile(`(?i)^-?-[A-Za-z0-9.-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file|dir|path|prefix)[A-Za-z0-9.-]*$`)
+	// `--cov-report=xml:PATH`: a report type, then the file (not `C:\…`, one letter).
+	shTypedValueRx = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]+:([\s\S]+)$`)
+	shFindWrites   = wordSet("-fprint -fprint0 -fprintf -fls")
 	// Options with those words that take a setting, not a file (`--output-format json`, `--report-level 2`).
 	shNotAFileRx = regexp.MustCompile(`(?i)format|level|style|mode|type|kind|colou?r|encoding|limit|max|min|only|size|count|name$`)
 	// Programs whose single-dash words are long options (`go test -coverprofile=c.out`).
@@ -1134,6 +1137,9 @@ var (
 	shGlobRx       = regexp.MustCompile(`[*?\[]`)
 	shDynamicRx    = regexp.MustCompile("[$`\x01]")
 )
+
+// shAnywhere: judgeLocalIn(command, shAnywhere) counts no folder as outside the project (only protected files count).
+const shAnywhere = "*"
 
 // asciiOnly: s with every byte outside ASCII made \x7f, which no rule matches, for the (?i) rules (see shLooseProtectedRx).
 func asciiOnly(s string) string {
@@ -1295,12 +1301,17 @@ func setPaths(command string, commands []*shellCmd) (map[string]string, map[stri
 		}
 	}
 	known := map[string]string{}
+	// An assignment counts only where the shell reads one: not `';F='` in quotes (their `=` is made plain here).
+	bare, bareOk := maskShellMode(command, "=", true)
 	for name, v := range values {
 		if len(v) != 1 || other[name] {
 			other[name] = true
 			continue
 		}
-		assigned := regexp.MustCompile(`(?:^|[;&|\n]|&&|\|\|)[ \t]*` + name + `=`).FindStringIndex(command)
+		var assigned []int
+		if bareOk {
+			assigned = regexp.MustCompile(`(?:^|[;&|\n]|&&|\|\|)[ \t]*` + name + `=`).FindStringIndex(bare)
+		}
 		used := firstVarUse(command, name)
 		if assigned != nil && (used < 0 || used > assigned[0]) {
 			for value := range v {
@@ -1412,6 +1423,9 @@ func resolvePath(base, path string) string {
 
 // outsideProject: whether a resolved path is outside the project (the agent's folder, start) and the temp folders.
 func outsideProject(path, start string) bool {
+	if start == shAnywhere {
+		return false
+	}
 	if strings.HasPrefix(path, "~") {
 		return true
 	}
@@ -1440,6 +1454,9 @@ type lineWrites struct {
 
 func newLineWrites(command string, commands []*shellCmd, start string) *lineWrites {
 	w := &lineWrites{start: start, bases: []string{start}}
+	if start == shAnywhere {
+		w.bases[0] = "" // the sentinel is no folder
+	}
 	w.known, w.reset = setPaths(command, commands)
 	// The shell expands `*?[` and `{` only where they aren't quoted: `mkdir -p "app/[slug]"` names one folder.
 	masked, ok := maskShell(command, "<>")
@@ -1462,6 +1479,9 @@ func (w *lineWrites) unsafe(target string) bool {
 		if w.dynamic(p) || protectedPath(p, false) {
 			return true
 		}
+		if w.start != shAnywhere && !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~") && strings.Split(normPath(p), "/")[0] == ".." {
+			return true // above whichever folder it is written from
+		}
 		for _, base := range w.bases {
 			if w.dynamic(base) {
 				return true
@@ -1474,10 +1494,24 @@ func (w *lineWrites) unsafe(target string) bool {
 	return false
 }
 
-// linkSource: `ln`'s target is not written, but a link to a protected folder makes a second name for it.
+// linkSource: `ln`'s target is not written, but a link to a protected folder, to one outside the project, or to a
+// folder that holds protected files (`~/.config`, `node_modules`) makes a second name for them.
 func (w *lineWrites) linkSource(source string) bool {
 	for _, p := range braces(putKnown(source, w.known, w.reset)) {
-		if w.dynamic(p) || protectedPath(p, false) {
+		if w.dynamic(p) || protectedPath(p, false) || w.unsafe(p) || w.holdsProtected(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *lineWrites) holdsProtected(folder string) bool {
+	f := strings.TrimRight(folder, "/")
+	if f == "" {
+		f = "/"
+	}
+	for _, n := range shChildNames {
+		if w.unsafe(f+"/"+n) && !protectedPath(n, false) {
 			return true
 		}
 	}
@@ -1489,15 +1523,11 @@ func (w *lineWrites) into(dest, source string) bool {
 	trimmed := strings.TrimRight(source, "/")
 	name := trimmed[strings.LastIndexByte(trimmed, '/')+1:]
 	folder := strings.TrimRight(dest, "/")
-	if name != "" && name != "." && name != ".." && !w.dynamic(name) {
-		return w.unsafe(folder + "/" + name)
+	if name != "" && name != "." && name != ".." && !w.dynamic(name) && w.unsafe(folder+"/"+name) {
+		return true
 	}
-	for _, n := range shChildNames { // the folder's contents: any name
-		if w.unsafe(folder+"/"+n) && !protectedPath(n, false) {
-			return true
-		}
-	}
-	return false
+	// Or its contents land there: `mv d .claude` when there is no .claude yet, `cp -T`, BSD `cp -R d/ dest`.
+	return w.holdsProtected(dest)
 }
 
 // commandHead: a command's program and arguments as judgeShellCmd reads them: past assignments, `time`, `nohup`,
@@ -1538,10 +1568,17 @@ func outTargets(head string, args []string) []string {
 		long := strings.HasPrefix(a, "--") || (shSingleDashLong[head] && strings.HasPrefix(a, "-") && len(name) > 2)
 		switch {
 		case long && shOutNameRx.MatchString(asciiOnly(name)) && !shNotAFileRx.MatchString(asciiOnly(name)):
+			var values []string
 			if eq {
-				out = append(out, value)
+				values = []string{value}
 			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				out = append(out, args[i+1])
+				values = []string{args[i+1]}
+			}
+			out = append(out, values...)
+			for _, v := range values {
+				if m := shTypedValueRx.FindStringSubmatch(v); m != nil {
+					out = append(out, m[1])
+				}
 			}
 		case shDashOWrites[head] && a == "-o":
 			if i+1 < len(args) {
@@ -1592,6 +1629,27 @@ func sedFiles(args []string, bsd bool) []string {
 	return files
 }
 
+// gitDir: the folder git works in, from its `-C` options (each relative to the one before).
+func gitDir(args []string) string {
+	here := ""
+	for i := 0; i < len(args) && strings.HasPrefix(args[i], "-"); {
+		if args[i] == "-C" && i+1 < len(args) {
+			d := args[i+1]
+			if here == "" || strings.HasPrefix(d, "/") || strings.HasPrefix(d, "~") {
+				here = d
+			} else {
+				here = strings.TrimRight(here, "/") + "/" + d
+			}
+		}
+		if args[i] == "-C" || args[i] == "-c" {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	return here
+}
+
 // gitRest: git's arguments past its own options (`-C dir`, `-c name=value`, `--no-pager`).
 func gitRest(args []string) []string {
 	i := 0
@@ -1638,18 +1696,9 @@ func rawSubstitutions(command string) []string {
 	for i, n := 0, len(command); i < n; {
 		switch {
 		case strings.HasPrefix(command[i:], "$(") && !strings.HasPrefix(command[i:], "$(("):
-			depth, j := 1, i+2
-			for j < n && depth > 0 {
-				switch command[j] {
-				case '(':
-					depth++
-				case ')':
-					depth--
-				}
-				j++
-			}
+			j := rawClose(command, i+2)
 			out = append(out, command[i+2:j-1])
-			i += 2
+			i = j
 		case command[i] == '`':
 			j := strings.IndexByte(command[i+1:], '`')
 			if j < 0 {
@@ -1664,22 +1713,56 @@ func rawSubstitutions(command string) []string {
 	return out
 }
 
-func redirects(command string, depth int) []string {
-	text, ok := maskShell(command, "<>")
-	if !ok {
-		text = command
+// rawClose: past the `)` that closes a `$(` whose body starts at j, skipping quoted text; the line's end if none.
+func rawClose(command string, j int) int {
+	depth, n := 1, len(command)
+	for j < n && depth > 0 {
+		c := command[j]
+		if c == '\'' || c == '"' {
+			if k := strings.IndexByte(command[j+1:], c); k >= 0 {
+				j += k + 2
+			} else {
+				j = n
+			}
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		j++
 	}
+	return j
+}
+
+// redirects: redirect targets: the line's own, and those in every substitution it runs, however deep. Past a budget
+// of work the answer is a target that is never safe (`$`), not a partial list.
+func redirects(command string) []string {
 	var found []string
-	for _, m := range shOutRx.FindAllStringSubmatch(text, -1) {
-		if t := m[1]; t != "/dev/null" && t != "-" && !allDigits(t) {
-			found = append(found, t)
+	todo, seen, work := []string{command}, map[string]bool{}, 0
+	for len(todo) > 0 {
+		line := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if seen[line] {
+			continue
 		}
-	}
-	if depth < 4 {
-		subs := substitutions(command)
-		for _, inner := range subs[:min(len(subs), 32)] { // their text is masked away above
-			found = append(found, redirects(inner, depth+1)...)
+		seen[line] = true
+		work += len(line)
+		if len(seen) > 256 || work > 8*len(command)+4096 {
+			return append(found, "$")
 		}
+		text, ok := maskShell(line, "<>")
+		if !ok {
+			text = line
+		}
+		for _, m := range shOutRx.FindAllStringSubmatch(text, -1) {
+			if t := m[1]; t != "/dev/null" && t != "-" && !allDigits(t) {
+				found = append(found, t)
+			}
+		}
+		todo = append(todo, substitutions(line)...) // their text is masked away above
 	}
 	return found
 }
@@ -1814,7 +1897,7 @@ func writtenPathsOk(code, start string) bool {
 // it doesn't name in writing.
 func writesProtected(command string, commands []*shellCmd, start string) bool {
 	w := newLineWrites(command, commands, start)
-	targets := redirects(command, 0)
+	targets := redirects(command)
 	writes := len(targets) > 0
 	for _, c := range commands {
 		head, args := commandHead(c.words)
@@ -1854,7 +1937,13 @@ func writesProtected(command string, commands []*shellCmd, start string) bool {
 				}
 			}
 			if len(rest) > 0 && (rest[0] == "mv" || rest[0] == "worktree") {
-				found = append(found, rest[1:]...)
+				here := gitDir(args) // `git -C ../other worktree add wt` writes ../other/wt
+				for _, t := range rest[1:] {
+					if here != "" && !strings.HasPrefix(t, "/") && !strings.HasPrefix(t, "~") {
+						t = here + "/" + t
+					}
+					found = append(found, t)
+				}
 			}
 		}
 		if shWriters[head] {
@@ -1923,7 +2012,10 @@ func writesProtected(command string, commands []*shellCmd, start string) bool {
 	if anyArg(targets, w.unsafe) {
 		return true
 	}
-	return writes && anyArg(w.bases[1:], func(b string) bool { return w.dynamic(b) || protectedPath(b, false) })
+	// A program that names its own files (inline Python, a build) writes where the line has gone.
+	return writes && anyArg(w.bases[1:], func(b string) bool {
+		return w.dynamic(b) || protectedPath(b, false) || outsideProject(b, start)
+	})
 }
 
 // ---------------------------------------------------------------- test runners and checkers

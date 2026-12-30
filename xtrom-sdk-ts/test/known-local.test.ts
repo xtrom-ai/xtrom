@@ -172,3 +172,43 @@ test("fetching someone else's change marks the session (parity: test_hook_strict
   await call("PostToolUse", "Bash", { command: "git fetch origin main" }, { tool_response: "x" });
   assert.deepEqual(loadState("s", p)[0].origins, []);
 });
+
+test("the project doesn't move with the shell (parity: test_hook_strict)", async () => {
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  delete process.env.CLAUDE_PROJECT_DIR;
+  try {
+    const { call } = session();
+    const decision = async (command: string, cwd: string) => (await call("PreToolUse", "Bash", { command }, { cwd }))[0];
+    assert.equal(await decision("ls", "/Users/u/repo"), null); // the session's first folder is its project
+    await call("PostToolUse", "WebFetch", { url: "https://e" }, { tool_response: "x" });
+    assert.equal(await decision("echo x > notes.txt", "/Users/u/repo/src"), null);
+    assert.equal(await decision("echo x > Makefile", "/Users/u/other"), "ask");
+    process.env.CLAUDE_PROJECT_DIR = "/Users/u/other";
+    assert.equal(await decision("echo x > Makefile", "/Users/u/other"), null);
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved;
+  }
+});
+
+test("writes outside the project count only after outside content (parity: test_hook_strict)", async () => {
+  const { p, call } = session();
+  await call("PostToolUse", "Bash", { command: "grep -rn curl src > ~/review/notes.txt" }, { tool_response: "x", cwd: "/Users/u/repo" });
+  assert.deepEqual(loadState("s", p)[0].origins, []);
+  assert.equal((await call("PreToolUse", "Bash", { command: "cp .env.example ~/backup/" }, { cwd: "/Users/u/repo" }))[0], null);
+});
+
+test("fetching a Bitbucket or Gerrit change marks the session", async () => {
+  for (const command of ["git fetch origin refs/pull-requests/7/from", "git fetch origin refs/changes/01/1/1"]) {
+    const { p, call } = session();
+    await call("PostToolUse", "Bash", { command }, { tool_response: "x" });
+    assert.ok(loadState("s", p)[0].origins.length, command);
+  }
+});
+
+test("substitutions are judged fast and never cut short (parity: test_known_local)", () => {
+  const started = performance.now();
+  judgeLocal("echo " + '$(echo "((") '.repeat(120) + "; cat <<E\nx\nE\n", "/r");
+  assert.ok(performance.now() - started < 1000);
+  const many = Array.from({ length: 300 }, (_, i) => `$(echo ${i})`).join(" ");
+  assert.equal(judgeLocal(`echo ${many} $(cat p > notes.txt)`, "/r"), null);
+});

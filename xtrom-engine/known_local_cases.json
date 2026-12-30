@@ -68,7 +68,7 @@
   "source ../x/.venv/bin/activate",
   ". ~/x/.venv/bin/activate",
   "/tmp/x/.venv/bin/pytest",
-  "cd /w/p/sub && source ../../.venv/bin/activate && python -m pytest -q tests",
+  "cd sub && source ../.venv/bin/activate && python -m pytest -q tests",
   "cd $JOB/tmp/staging/sdk-ts && sed -n 165,200p src/enforce.ts",
   "cd /w/xtrom; grep -rn '=> x' src | head",
   "cat > notes.md <<'EOF'\na > .git/config\nEOF",
@@ -112,7 +112,12 @@
   "cat > f.md <<'EOF'\nuse `a > b` and `x > .git/config`\nEOF",
   "F=notes.txt; echo x > $F",
   "eslint -o report.json .",
-  "go test -coverprofile=c.out ./..."
+  "go test -coverprofile=c.out ./...",
+  "ln -s src/a.py b.py",
+  "pytest --cov-report=xml:cov.xml",
+  "git -C sub mv a b",
+  "vitest run --outputFile.junit=r.xml",
+  "cd sub && make"
  ],
  "read": [
   "gh pr view 12 --json title -q .title",
@@ -493,6 +498,21 @@
   "python3 -c \"open('.'+'npm'+chr(114)+'c','w')\"",
   "python3 -c \"open('../other/a','w').write('x')\"",
   "cp -r tmpl/* node_modules/",
-  "cd sub && echo x > ../x"
+  "cd sub && echo x > ../x",
+  "cd /w/p/sub && source ../../.venv/bin/activate && python -m pytest -q tests",
+  "ln -s ~/.config cfg && mkdir -p cfg/git && printf x > cfg/git/config",
+  "ln -s node_modules nm",
+  "echo $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(true) $(cat p > .git/hooks/pre-commit)",
+  "echo $($($($($(cat a > ~/.bashrc)))))",
+  "mkdir d && echo x > d/settings.json && mv d .claude",
+  "cp -R tmpl/ node_modules",
+  "cp -rT tmpl node_modules",
+  "cd .. && python3 -c \"open('x.txt','w').write('y')\"",
+  "git -C ../other worktree add wt",
+  "vitest run --outputFile.junit=.git/hooks/pre-commit",
+  "pytest --cov-report=xml:../other/x.xml",
+  "git fetch origin refs/pull-requests/7/from",
+  "git fetch origin refs/changes/01/1/1",
+  "echo ';F=' >/dev/null; echo x > $F; F=notes.txt"
  ]
 }

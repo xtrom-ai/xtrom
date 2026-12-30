@@ -23,7 +23,7 @@ import { DEFAULT_AGENT, getAdapter, POST, PRE, type HookOutput } from "./agents.
 import { classifyBrowser, type BrowserKind, type BrowserOp } from "./browser.ts";
 import { findDestructive, readCommands } from "./destructive.ts";
 import { keyLike } from "../key-like.ts";
-import { judgeLocal, protectedWriteIn } from "./known-local.ts";
+import { ANYWHERE, judgeLocal, protectedWriteIn } from "./known-local.ts";
 
 export const STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_ORIGINS = 64;
@@ -77,20 +77,24 @@ const AGENT_SETTINGS_RE = new RegExp([
 const ENV_PREFIX_RE = /^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
 const GH_RE = /(^|[;&|()\s])gh\s+\S/i;
 /** Fetching someone else's change (`git fetch origin pull/1/head`): its files are outside content once read. */
-const OTHERS_CHANGE_RE = /\bgit\b[^;&|\n]*\b(?:fetch|pull)\b[^;&|\n]*[ \t/:+](?:pull|merge-requests|pr)\//i;
+const OTHERS_CHANGE_RE = /\bgit\b[^;&|\n]*\b(?:fetch|pull)\b[^;&|\n]*[ \t/:+](?:pull|pull-requests|merge-requests|pr|changes)\//i;
 
-/** The call being decided: the folders its shell call names (`cd '<dir>' && `) and the folder the agent's shell is in.
- *  They are judged with the command, but never become part of it: the secret checks would read a folder's name. */
+/** The call being decided: where its shell runs (`cd '<cwd>' && cd '<dir>' && `, the agent's current folder and the
+ *  folders the call names) and the project's folder, which doesn't move when the shell does (see projectRoot). They
+ *  are judged with the command, but never become part of it: the secret checks would read a folder's name. */
 const SHELL_PLACE = new AsyncLocalStorage<[string, string]>();
 
-/** judgeLocal for the call being decided, where its shell runs. */
+/** judgeLocal for the call being decided, where its shell runs: after outside content, a write outside the project
+ *  is not local work. */
 export function judgeCommand(command: string): "local" | "read" | null {
   const [prefix, start] = SHELL_PLACE.getStore() ?? ["", ""];
   return judgeLocal(prefix + command, start);
 }
 
-/** Whether every command in the line is recognised local development work (known-local.ts). */
-export const isKnownLocal = (command: string): boolean => judgeCommand(command) === "local";
+/** Whether every command in the line is recognised local development work (known-local.ts), wherever it writes: what
+ *  a session that has read nothing untrusted runs, and what output marks it. */
+export const isKnownLocal = (command: string): boolean =>
+  judgeLocal((SHELL_PLACE.getStore() ?? ["", ""])[0] + command, ANYWHERE) === "local";
 
 /** Whether text carries or names a secret. `code`: it is a command or script, so its parts are judged one by one. */
 export function secretHint(text: string, code = false): boolean {
@@ -752,9 +756,29 @@ export function shellPrefix(toolName: string, input: Json): string {
 export async function evaluate(payload: Json, p: LocalPaths = paths(), client = "claude-code",
   canAsk = true): Promise<["deny" | "ask" | null, string]> {
   const raw = payload.tool_input;
-  const prefix = raw && typeof raw === "object" && !Array.isArray(raw) ? shellPrefix(String(payload.tool_name ?? ""), raw as Json) : "";
-  const start = typeof payload.cwd === "string" ? payload.cwd : "";
-  return SHELL_PLACE.run([prefix, start], () => evaluateHere(payload, p, client, canAsk));
+  let prefix = raw && typeof raw === "object" && !Array.isArray(raw) ? shellPrefix(String(payload.tool_name ?? ""), raw as Json) : "";
+  const cwd = typeof payload.cwd === "string" ? payload.cwd : "";
+  const root = projectRoot(payload, cwd, p);
+  if (cwd.trim() && cwd !== root) prefix = `cd '${cwd.replaceAll("'", "'\\''")}' && ` + prefix;
+  return SHELL_PLACE.run([prefix, root], () => evaluateHere(payload, p, client, canAsk));
+}
+
+/** The project's folder: the agent's (`CLAUDE_PROJECT_DIR`), else the first folder the session's shell was seen in,
+ *  kept with the session. A shell that keeps its folder between calls would otherwise take the project with it: a
+ *  bare `cd ~/other` writes nothing, and the next call's writes there would be inside. */
+function projectRoot(payload: Json, cwd: string, p: LocalPaths): string {
+  const env = process.env.CLAUDE_PROJECT_DIR ?? "";
+  if (env.startsWith("/")) return env;
+  const sessionId = String(payload.session_id || "unknown");
+  try {
+    const [state, ok] = loadState(sessionId, p);
+    if (typeof state.root === "string" && state.root) return state.root;
+    if (cwd.trim() && ok) { // a corrupt state stays as it is: it fails closed
+      state.root = cwd;
+      saveState(sessionId, state, p);
+    }
+  } catch { /* the folder is still judged, as the project */ }
+  return cwd;
 }
 
 async function evaluateHere(payload: Json, p: LocalPaths, client: string,

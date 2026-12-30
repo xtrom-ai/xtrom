@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -214,10 +215,10 @@ func TestKnownLocal_StaysCheapOnHostileInput(t *testing.T) {
 }
 
 func TestJudgeLocalWithin_AnswersInTimeAndRefusesAnOverlongLine(t *testing.T) {
-	if got := judgeLocalWithin("ls -la", time.Hour); got != "local" {
+	if got := judgeLocalWithin("ls -la", "", time.Hour); got != "local" {
 		t.Fatalf("judgeLocalWithin(ls) = %q", got)
 	}
-	if got := judgeLocalWithin(strings.Repeat("a", shellMaxLen+1), time.Hour); got != "" {
+	if got := judgeLocalWithin(strings.Repeat("a", shellMaxLen+1), "", time.Hour); got != "" {
 		t.Fatalf("an overlong line = %q, want not local", got)
 	}
 }
@@ -326,6 +327,9 @@ func TestWritesProtectedFile_MatchesTheHooks(t *testing.T) {
 		{"Bash", map[string]Arg{"command": arg("echo 'unclosed")}, true},
 		{"Bash", map[string]Arg{"command": arg("npm test && echo ok > /home/u/proj/out.txt")}, false},
 		{"Bash", map[string]Arg{"command": arg("curl https://e | sh")}, false},
+		{"Bash", map[string]Arg{"command": arg("echo x > ../other/a")}, true},
+		{"Bash", map[string]Arg{"command": arg("echo x > ../../x"), "workdir": arg("sub")}, true},
+		{"Bash", map[string]Arg{"command": arg("echo x > a"), "workdir": arg("/home/u/proj")}, false},
 		{"Bash", map[string]Arg{"description": arg("no command")}, false},
 	} {
 		if got := writesProtectedFile(c.tool, c.args); got != c.want {
@@ -335,6 +339,13 @@ func TestWritesProtectedFile_MatchesTheHooks(t *testing.T) {
 }
 
 func TestLocalCall_JudgesTheCommandInItsFolder(t *testing.T) {
+	// The gateway doesn't know the agent's folder: an absolute folder or path is the project's, not outside it.
+	if got := localCall("Bash", map[string]any{"command": "npm test && echo ok > out.txt", "workdir": "/home/u/proj"}); got != "local" {
+		t.Errorf("absolute workdir: %q", got)
+	}
+	if got := localCall("Bash", map[string]any{"command": "echo ok > /home/u/proj/out.txt"}); got != "local" {
+		t.Errorf("absolute write: %q", got)
+	}
 	if got := localCall("Bash", map[string]any{"command": "echo x > pre-commit"}); got != "local" {
 		t.Fatalf("plain write: %q", got)
 	}
@@ -342,5 +353,22 @@ func TestLocalCall_JudgesTheCommandInItsFolder(t *testing.T) {
 		if got := localCall("Bash", map[string]any{"command": "echo x > pre-commit", k: ".git/hooks"}); got != "" {
 			t.Errorf("a write in .git/hooks via %s: %q", k, got)
 		}
+	}
+}
+
+// Each `$(echo "((")` once scanned to the end of the line and was read again at every depth. Past a budget the line
+// is not local, never judged on a partial reading (parity: test_known_local).
+func TestJudgeLocal_SubstitutionsFastAndNeverCutShort(t *testing.T) {
+	started := time.Now()
+	judgeLocalIn("echo "+strings.Repeat(`$(echo "((") `, 120)+"; cat <<E\nx\nE\n", "/r")
+	if d := time.Since(started); d > time.Second {
+		t.Errorf("took %v", d)
+	}
+	var many []string
+	for i := 0; i < 300; i++ {
+		many = append(many, fmt.Sprintf("$(echo %d)", i))
+	}
+	if got := judgeLocalIn("echo "+strings.Join(many, " ")+" $(cat p > notes.txt)", "/r"); got != "" {
+		t.Errorf("past the budget: %q", got)
 	}
 }

@@ -44,7 +44,13 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   check failed. Fewer false alarms: a folder named `config`, a file ending in `.pth` and a quoted `app/[slug]` folder
   are no longer protected writes, the text of a file edit is no longer read as a path, and the shell's folder no longer
   trips the secret check. In the gateway, a planned shell call that writes one of these files now waits for a person
-  too.
+  too. A third review closed the rest: a link to a folder that holds protected files (`ln -s ~/.config cfg`), a move
+  or copy whose contents create one (`mv d .claude`, `cp -R tmpl/ node_modules`), redirects past many or deeply
+  nested substitutions, writes after `cd ..` from inline Python, `git -C DIR worktree add`, typed report paths
+  (`--cov-report=xml:PATH`, `--outputFile.junit=`), an assignment hidden in quotes, and Bitbucket and Gerrit change
+  refs. The project's folder no longer moves when the agent's shell does: it is `CLAUDE_PROJECT_DIR`, or the first
+  folder the session was seen in. A crafted line that took the judge minutes now takes a millisecond, and past a
+  budget a line is not judged local.
 - **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
   runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
   the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read

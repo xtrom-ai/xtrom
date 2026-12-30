@@ -129,3 +129,17 @@ def test_the_fuzz_file_is_current():
             off.append((command, folders, start))
     assert off[:10] == []
     assert [a for a, want in fuzz["writes"] if protected_write_in(a) != want][:10] == []
+
+
+def test_substitutions_are_judged_fast_and_never_cut_short():
+    """Each `$(echo "((")` once scanned to the end of the line and was read again at every depth: 2 minutes for 1.6 KB.
+    Past a budget the line is not local, never judged on a partial reading."""
+    import time
+
+    line = "echo " + '$(echo "((") ' * 120 + "; cat <<E\nx\nE\n"
+    started = time.monotonic()
+    judge_local(line, "/r")
+    assert time.monotonic() - started < 1
+    many = " ".join(f"$(echo {i})" for i in range(300))
+    assert judge_local(f"echo {many} $(cat p > notes.txt)", "/r") is None
+    assert judge_local("echo " + " ".join(f"$(echo {i})" for i in range(30)) + " $(cat p > notes.txt)", "/r") == "local"

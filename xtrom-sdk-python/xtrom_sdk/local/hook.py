@@ -32,7 +32,7 @@ from xtrom.key_like import key_like
 from xtrom_sdk.local import agents as _agents
 from xtrom_sdk.local import browser as _browser
 from xtrom_sdk.local.destructive import _commands, find_destructive
-from xtrom_sdk.local.known_local import judge_local, protected_write_in
+from xtrom_sdk.local.known_local import ANYWHERE, judge_local, protected_write_in
 from xtrom_sdk.local.spool import ensure_shipper, spool_event
 
 # Session-state I/O lives in state.py (persistence timestamps / TTL — not the verdict), re-exported
@@ -138,20 +138,24 @@ _SHELL_STARTUP_RE = re.compile(
 _ENV_PREFIX_RE = re.compile(r"^(\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
 
 
-# The call being decided: the folders its shell call names (`cd '<dir>' && `) and the folder the agent's shell is in.
-# They are judged with the command, but never become part of it: the secret checks would read a folder's name.
+# The call being decided: where its shell runs (`cd '<cwd>' && cd '<dir>' && `, the agent's current folder and the
+# folders the call names) and the project's folder, which doesn't move when the shell does (see _project_root). They
+# are judged with the command, but never become part of it: the secret checks would read a folder's name.
 _SHELL_PLACE: contextvars.ContextVar[tuple[str, str]] = contextvars.ContextVar("xtrom_shell_place", default=("", ""))
 
 
 def judge_command(command: str) -> str | None:
-    """judge_local for the call being decided, where its shell runs."""
+    """judge_local for the call being decided, where its shell runs: after outside content, a write outside the
+    project is not local work."""
     prefix, start = _SHELL_PLACE.get()
     return judge_local(prefix + command, start)
 
 
 def is_known_local(command: str) -> bool:
-    """Whether every command in the line is recognised local development work (known_local.py)."""
-    return judge_command(command) == "local"
+    """Whether every command in the line is recognised local development work (known_local.py), wherever it writes:
+    what a session that has read nothing untrusted runs, and what output marks it."""
+    prefix, _ = _SHELL_PLACE.get()
+    return judge_local(prefix + command, ANYWHERE) == "local"
 
 
 def _config(p: LocalPaths) -> dict[str, Any]:
@@ -231,7 +235,7 @@ def origin_for_event(tool_name: str, tool_input: dict[str, Any], tool_response: 
 _GH_RE = re.compile(r"(^|[;&|()\s])gh\s+\S", re.I)
 # Fetching someone else's change (`git fetch origin pull/1/head`): its files are outside content once read.
 _OTHERS_CHANGE_RE = re.compile(
-    r"\bgit\b[^;&|\n]*\b(?:fetch|pull)\b[^;&|\n]*[ \t/:+](?:pull|merge-requests|pr)/", re.I | re.A
+    r"\bgit\b[^;&|\n]*\b(?:fetch|pull)\b[^;&|\n]*[ \t/:+](?:pull|pull-requests|merge-requests|pr|changes)/", re.I | re.A
 )
 
 
@@ -892,12 +896,35 @@ def evaluate(
     p = p or paths()
     raw_input = payload.get("tool_input")
     prefix = shell_prefix(str(payload.get("tool_name") or ""), raw_input) if isinstance(raw_input, dict) else ""
-    start = cwd if isinstance(cwd := payload.get("cwd"), str) else ""
-    token = _SHELL_PLACE.set((prefix, start))
+    cwd = cwd if isinstance(cwd := payload.get("cwd"), str) else ""
+    root = _project_root(payload, cwd, p)
+    if cwd.strip() and cwd != root:
+        prefix = "cd '" + cwd.replace("'", "'\\''") + "' && " + prefix
+    token = _SHELL_PLACE.set((prefix, root))
     try:
         return _evaluate(payload, p, client, can_ask)
     finally:
         _SHELL_PLACE.reset(token)
+
+
+def _project_root(payload: dict[str, Any], cwd: str, p: LocalPaths) -> str:
+    """The project's folder: the agent's (`CLAUDE_PROJECT_DIR`), else the first folder the session's shell was seen in,
+    kept with the session. A shell that keeps its folder between calls would otherwise take the project with it: a
+    bare `cd ~/other` writes nothing, and the next call's writes there would be inside."""
+    env = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    if env.startswith("/"):
+        return env
+    session_id = str(payload.get("session_id") or "unknown")
+    try:
+        state, ok = load_state(session_id, p)
+        if isinstance(state.get("root"), str) and state["root"]:
+            return str(state["root"])
+        if cwd.strip() and ok:  # a corrupt state stays as it is: it fails closed
+            state["root"] = cwd
+            save_state(session_id, state, p)
+    except Exception:  # noqa: S110 — the folder is still judged, as the project
+        pass
+    return cwd
 
 
 def _evaluate(payload: dict[str, Any], p: LocalPaths, client: str, can_ask: bool) -> tuple[str | None, str]:

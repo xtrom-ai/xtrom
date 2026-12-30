@@ -470,8 +470,11 @@ _LOOSE_PROTECTED_RE = re.compile(
 # copying or moving a folder's contents into that folder can create. Names protected anywhere are checked when made.
 _CHILD_NAMES = (
     "git gh fish systemd autostart nvim uv pnpm .bin bin sbin shims LaunchAgents LaunchDaemons init.d init.gradle "
-    "config config.toml credentials config.json env site-packages dist-packages hooks"
+    "config config.toml credentials config.json env site-packages dist-packages hooks settings.json "
+    "settings.local.json tasks.json launch.json extensions.json mcp.json commands agents skills plugins"
 ).split(" ")
+# `judge_local(command, ANYWHERE)`: no folder is outside the project (only the protected files count).
+ANYWHERE = "*"
 _WRITERS = frozenset("cp mv ln install tee touch mkdir".split(" "))
 _ENTERS = frozenset(("cd", "pushd", "popd"))  # where the line's later relative writes land
 # Programs that can write a file through an option or an argument (the rest of the local programs only read): their
@@ -483,10 +486,12 @@ _WRITE_CAPABLE = frozenset(
     ).split(" ")
 )
 _OUT_NAME_RE = re.compile(
-    r"-?-[A-Za-z0-9-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file"
-    r"|dir|path|prefix)[A-Za-z0-9-]*",
+    r"-?-[A-Za-z0-9.-]*(?:out|report|junit|xml|cache|log-?file|dump|save|write|dest|target|basetemp|profile|trace|file"
+    r"|dir|path|prefix)[A-Za-z0-9.-]*",
     re.I,
 )
+# `--cov-report=xml:PATH`: a report type, then the file (not `C:\…`, one letter).
+_TYPED_VALUE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]+:(.+)", re.S)
 _FIND_WRITES = frozenset(("-fprint", "-fprint0", "-fprintf", "-fls"))
 # Options with those words that take a setting, not a file (`--output-format json`, `--report-level 2`).
 _NOT_A_FILE_RE = re.compile(
@@ -593,11 +598,13 @@ def _set_paths(command: str, commands: list) -> tuple[dict[str, str], set[str]]:
             elif _NAME_RE.fullmatch(w):  # `read X`, `for X in`, `printf -v X`
                 other.add(w)
     known: dict[str, str] = {}
+    # An assignment counts only where the shell reads one: not `';F='` in quotes (their `=` is made plain here).
+    bare = _mask(command, "=", True)
     for name, v in values.items():
         if len(v) != 1 or name in other:
             other.add(name)
             continue
-        assigned = re.search(rf"(?:^|[;&|\n]|&&|\|\|)[ \t]*{name}=", command)
+        assigned = re.search(rf"(?:^|[;&|\n]|&&|\|\|)[ \t]*{name}=", bare) if bare is not None else None
         used = re.search(rf"\$(?:{name}|\{{{name}\}})(?![A-Za-z0-9_])", command)
         if assigned and (used is None or used.start() > assigned.start()):
             known[name] = next(iter(v))
@@ -659,6 +666,8 @@ def _resolve(base: str, path: str) -> str:
 
 def _outside_project(path: str, start: str) -> bool:
     """Whether a resolved path is outside the project (the agent's folder, `start`) and outside the temp folders."""
+    if start == ANYWHERE:
+        return False
     if path.startswith("~"):
         return True
     if path.startswith("/"):
@@ -680,7 +689,7 @@ class _Writes:
         # The shell expands `*?[` and `{` only where they aren't quoted: `mkdir -p "app/[slug]"` names one folder.
         self.globs = masked is None or bool(re.search(r"[*?\[]", masked))
         self.braces = masked is None or "{" in masked
-        self.bases: list[str] = [start]
+        self.bases: list[str] = ["" if start == ANYWHERE else start]  # the sentinel is no folder
 
     def dynamic(self, path: str) -> bool:
         if re.search(r"[$`\x01]", path):
@@ -692,6 +701,8 @@ class _Writes:
         for p in _braces(target) if self.braces else [target]:
             if self.dynamic(p) or protected_path(p):
                 return True
+            if self.start != ANYWHERE and not p.startswith(("/", "~")) and _norm(p).split("/")[0] == "..":
+                return True  # above whichever folder it is written from
             for base in bases if bases is not None else self.bases:
                 if self.dynamic(base):
                     return True
@@ -701,18 +712,24 @@ class _Writes:
         return False
 
     def link_source(self, source: str) -> bool:
-        """`ln`'s target is not written, but a link to a protected folder makes a second name for it."""
+        """`ln`'s target is not written, but a link to a protected folder, to one outside the project, or to a folder
+        that holds protected files (`~/.config`, `node_modules`) makes a second name for them."""
         source = _put_known(source, self.known, self.reset)
-        return any(self.dynamic(p) or protected_path(p) for p in _braces(source))
+        return any(
+            self.dynamic(p) or protected_path(p) or self.unsafe(p) or self.holds_protected(p) for p in _braces(source)
+        )
+
+    def holds_protected(self, folder: str) -> bool:
+        folder = folder.rstrip("/") or "/"
+        return any(self.unsafe(folder + "/" + n) and not protected_path(n) for n in _CHILD_NAMES)
 
     def into(self, dest: str, source: str) -> bool:
         """Copying or moving `source` into the folder `dest` creates `dest/<name>`: `mv fish ~/.config/`."""
         name = source.rstrip("/").rsplit("/", 1)[-1]
-        if name and name not in (".", "..") and not self.dynamic(name):
-            return self.unsafe(dest.rstrip("/") + "/" + name)
-        return any(
-            self.unsafe(dest.rstrip("/") + "/" + n) and not protected_path(n) for n in _CHILD_NAMES
-        )  # the folder's contents: any name
+        if name and name not in (".", "..") and not self.dynamic(name) and self.unsafe(dest.rstrip("/") + "/" + name):
+            return True
+        # Or its contents land there: `mv d .claude` when there is no .claude yet, `cp -T`, BSD `cp -R d/ dest`.
+        return self.holds_protected(dest)
 
 
 def _head(words: list[str]) -> tuple[str, list[str]]:
@@ -743,7 +760,8 @@ def _out_targets(head: str, args: list[str]) -> list[str]:
         name, eq, value = a.partition("=")
         long = a.startswith("--") or (head in _SINGLE_DASH_LONG and a.startswith("-") and len(name) > 2)
         if long and _OUT_NAME_RE.fullmatch(name) and not _NOT_A_FILE_RE.search(name):
-            out += [value] if eq else [n for n in args[i + 1 : i + 2] if not n.startswith("-")]
+            values = [value] if eq else [n for n in args[i + 1 : i + 2] if not n.startswith("-")]
+            out += values + [m.group(1) for v in values if (m := _TYPED_VALUE_RE.match(v))]
         elif head in _DASH_O_WRITES and a == "-o":
             out += args[i + 1 : i + 2]
         elif head in _DASH_O_WRITES and a.startswith("-o") and not a.startswith("--"):
@@ -778,6 +796,18 @@ def _sed_files(args: list[str], bsd: bool = True) -> list[str]:
                 script = True
         i += 1
     return files
+
+
+def _git_dir(args: list[str]) -> str:
+    """The folder git works in, from its `-C` options (each relative to the one before)."""
+    here = ""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-C" and i + 1 < len(args):
+            d = args[i + 1]
+            here = d if not here or d.startswith(("/", "~")) else here.rstrip("/") + "/" + d
+        i += 2 if args[i] in ("-C", "-c") else 1
+    return here
 
 
 def _git_rest(args: list[str]) -> list[str]:
@@ -817,12 +847,9 @@ def _raw_substitutions(command: str) -> list[str]:
     i, n = 0, len(command)
     while i < n:
         if command.startswith("$(", i) and not command.startswith("$((", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                depth += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
+            j = _raw_close(command, i + 2)
             out.append(command[i + 2 : j - 1])
-            i = i + 2
+            i = j
         elif command[i] == "`":
             j = command.find("`", i + 1)
             if j < 0:
@@ -834,13 +861,37 @@ def _raw_substitutions(command: str) -> list[str]:
     return out
 
 
-def _redirects(command: str, depth: int = 0) -> list[str]:
-    text = _mask(command, "<>")
-    text = command if text is None else text
-    found = [t for t in _OUT_RE.findall(text) if t not in ("/dev/null", "-") and not t.isdigit()]
-    if depth < 4:
-        for inner in _substitutions(command)[:32]:  # their text is masked away above
-            found += _redirects(inner, depth + 1)
+def _raw_close(command: str, j: int) -> int:
+    """Past the `)` that closes a `$(` whose body starts at j, skipping quoted text; the line's end if none."""
+    depth, n = 1, len(command)
+    while j < n and depth:
+        c = command[j]
+        if c in "'\"":
+            k = command.find(c, j + 1)
+            j = n if k < 0 else k + 1
+            continue
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        j += 1
+    return j
+
+
+def _redirects(command: str) -> list[str]:
+    """Redirect targets: the line's own, and those in every substitution it runs, however deep. Past a budget of
+    work the answer is a target that is never safe (`$`), not a partial list."""
+    found: list[str] = []
+    todo, seen, work = [command], set(), 0
+    while todo:
+        line = todo.pop()
+        if line in seen:
+            continue
+        seen.add(line)
+        work += len(line)
+        if len(seen) > 256 or work > 8 * len(command) + 4096:
+            return found + ["$"]
+        text = _mask(line, "<>")
+        text = line if text is None else text
+        found += [t for t in _OUT_RE.findall(text) if t not in ("/dev/null", "-") and not t.isdigit()]
+        todo += _substitutions(line)  # their text is masked away above
     return found
 
 
@@ -965,7 +1016,8 @@ def _writes_protected(command: str, commands: list, start: str = "") -> bool:
         if head == "git":
             rest = [a for a in _git_rest(args) if not a.startswith("-")]
             if rest[:1] in (["mv"], ["worktree"]):
-                found += rest[1:]
+                here = _git_dir(args)  # `git -C ../other worktree add wt` writes ../other/wt
+                found += [t if not here or t.startswith(("/", "~")) else here + "/" + t for t in rest[1:]]
         if head in _WRITERS:
             plain: list[str] = []
             i = 0
@@ -1005,7 +1057,8 @@ def _writes_protected(command: str, commands: list, start: str = "") -> bool:
             return True
     if any(w.unsafe(t) for t in targets):
         return True
-    return writes and any(w.dynamic(b) or protected_path(b) for b in w.bases[1:])
+    # A program that names its own files (inline Python, a build) writes where the line has gone.
+    return writes and any(w.dynamic(b) or protected_path(b) or _outside_project(b, start) for b in w.bases[1:])
 
 
 def _sed_script(script: str) -> bool:
@@ -1123,7 +1176,7 @@ def _remote_args(args: list[str]) -> bool:
             names += 1
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*" if names == 1 else r"\+?[A-Za-z0-9][A-Za-z0-9_./*:-]*", a):
                 return False
-            if names > 1 and re.search(r"(?:^|[/:+])(?:pull|merge-requests|pr)/", a, re.I):
+            if names > 1 and re.search(r"(?:^|[/:+])(?:pull|pull-requests|merge-requests|pr|changes)/", a, re.I):
                 return False  # someone else's change (`pull/123/head`): outside content
     return True
 
