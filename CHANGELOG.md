@@ -8,7 +8,7 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 - **After untrusted input, the coding-agent hook could run a command it should have asked about.** `xtrom-sdk` and
-  `xtrom` 0.11.3, `@xtrom-ai/sdk` 0.13.4. Commands that run something else counted as local work: a redirect to
+  `xtrom` 0.11.3, `@xtrom-ai/sdk` 0.13.5. Commands that run something else counted as local work: a redirect to
   `/dev/tcp` spelled with quotes or a variable, options that make a listed tool run another program (`git rebase -x`,
   `rg --pre`, `sort --compress-program`, `make SHELL=`), options or file names the shell works out (`rg $X`, braces,
   globs), an array index holding a command, and variables such as `PATH`, `XDG_CONFIG_HOME`, `SSH_ASKPASS` or `GOPROXY`
