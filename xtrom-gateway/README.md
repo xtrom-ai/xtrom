@@ -30,6 +30,9 @@ curl localhost:8080/v1/authorize -H 'X-Xtrom-API-Version: 1' \
 - **Changed or suspicious tools:** a tool whose definition changes, or that hides instructions for the model, is removed and
   blocked until someone approves it. A new tool that has side effects needs approval first.
   `XTROM_MCP_TOOL_INTEGRITY` is `enforce` (default), `monitor` or `off`.
+- **Tools that run commands or code** (`bash`, `python`, `ssh`…, by name): once a session has read outside content, a call
+  needs approval unless its command only does ordinary local work, such as `git status` or `npm test`. The approval covers
+  that exact call. A command that runs your project's own scripts, such as `npm test`, counts as local work.
 - **Review a change:** set `XTROM_ADMIN_TOKEN` (24 characters or more), then from inside your network:
 
   ```sh

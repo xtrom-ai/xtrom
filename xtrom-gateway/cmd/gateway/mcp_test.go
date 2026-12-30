@@ -28,7 +28,7 @@ func fakeUpstream(calls *atomic.Int32, resultText string) *httptest.Server {
 		}
 		// The tools this suite calls are advertised, so tool integrity can verify them (an
 		// unadvertised tool is blocked as tool.unverified — see toolintegrity_test.go).
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fetch"},{"name":"read_notes"},{"name":"send_message"},{"name":"http_request"}]}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fetch"},{"name":"read_notes"},{"name":"send_message"},{"name":"http_request"},{"name":"bash"}]}}`))
 	}))
 }
 

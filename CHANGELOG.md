@@ -6,6 +6,57 @@ release. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **After untrusted input, the coding-agent hook could run a command it should have asked about.** `xtrom-sdk` and
+  `xtrom` 0.11.3, `@xtrom-ai/sdk` 0.13.4. Commands that run something else counted as local work: a redirect to
+  `/dev/tcp` spelled with quotes or a variable, options that make a listed tool run another program (`git rebase -x`,
+  `rg --pre`, `sort --compress-program`, `make SHELL=`), options or file names the shell works out (`rg $X`, braces,
+  globs), an array index holding a command, and variables such as `PATH`, `XDG_CONFIG_HOME`, `SSH_ASKPASS` or `GOPROXY`
+  set in front of a command. So did writes to the files that decide what trusted tools run next: git's own files and
+  hooks (including `.husky`, `.githooks`, lefthook and pre-commit configs), shell startup files, `~/.ssh`, virtual
+  environments, folders on `PATH`, version-manager shims, and agent, editor and Docker settings (including
+  `~/.claude.json`). Now every command in a line is read the way a shell reads it, and all of them must be recognised.
+  After untrusted input:
+  - a command may write only files it names in writing, inside the project or a temp folder. A write to the home folder,
+    outside the project, to a path the line works out, or through a link, move or copy that creates a protected file
+    asks. So does inline Python that writes a file whose name it builds, or through a writer it renames
+    (`o = open`, `io.FileIO`);
+  - `git rm -f` and `git rm -r` ask (they throw away work), and so do `git pull`, and a `git fetch` or `git ls-remote`
+    that names more than the remote (its arguments reach the server). `git rm --cached` and `git fetch origin` still
+    run;
+  - the agent's own file edits to protected files ask too;
+  - fetching someone else's change (`git fetch origin pull/1/head`, and Bitbucket and Gerrit refs) counts as reading
+    untrusted content, and so does output whose check failed.
+
+  The project is `CLAUDE_PROJECT_DIR`, or the first folder the session was seen in: it doesn't move when the agent's
+  shell does. A session that has read nothing untrusted runs writes outside the project as before. Names are compared
+  the way macOS and Windows compare them (case, `.git.`, `GIT~1`, characters they ignore or fold to ASCII), and a
+  project in a folder with accents (`/Users/José`) works normally. The hook has a time budget: a call it can't finish
+  checking in 6 seconds asks (or is blocked in strict mode), and its output counts as untrusted. A command line over
+  64 KB is never judged local. A shell call that names its folder (`cwd`, `directory`, `workdir`) is judged as run there.
+  Fewer false alarms: a folder named `config`, a `.pth` file or a quoted `app/[slug]` folder is no longer a protected
+  write, the text of a file edit is no longer read as a path, and the shell's folder no longer trips the secret check.
+  The gateway has the same rules: after outside content, a file tool's or a planned shell call's write to one of these
+  files waits for a person.
+- **After outside content, the gateway could run a command nobody asked about** (gateway image and Helm chart). A tool that
+  runs commands or code was held only when the content looked like instructions, or the command was copied from it. On
+  the MCP proxy, the AgentCore hook and the LLM guard such a call now waits for approval once the session has read
+  anything but the output of its own local commands. Ordinary local commands (`ls`, `git status`, `npm test`) still run.
+- **MCP tools named like an interpreter count as sensitive**: `python`, `ipython`, `jupyter`, `javascript`, `nodejs`, `repl`,
+  `interpreter`, `script`, `command`, `ssh`, `kubectl`, `sql` (gateway, and `xtrom scan` in both SDKs). The rules for untrusted
+  data skipped them. After untrusted input, the coding-agent hook asks before an MCP tool named for a shell or an
+  interpreter (`bash`, `zsh`, `sh`, `pwsh`, `evaluate_code`) runs, and the gateway holds one, unless your policy rates it. A gateway that pins tools on first use asks you to approve such a tool. If one of yours only reads, set
+  `mcp:<tool>` to `LOW` in your policy's `sensitivity_overrides`.
+
+### Changed
+- **The coding-agent hook interrupts ordinary work far less.** Quoted text, loops, `sed`, `awk`, read-only `git` and `gh`
+  commands, and inline Python that only computes or edits files run without asking after untrusted input. So do web
+  searches and the agent's own task lists. Code and file paths in a command are no longer mistaken for keys. A password
+  of mixed symbols, or an unlabelled hex or letters-only key, inside a command is less likely to be noticed than before.
+- **Commands and scripts given to a tool are no longer mistaken for keys** in the SDKs and the gateway (`xtrom-engine` 0.6.8).
+  The `command`, `script` or `code` argument of a tool that runs code gets the coding-agent hook's key check, with the same
+  limit. Other arguments and tools are checked as before.
+
 ## [0.40.0] - 2026-12-29
 
 ### Changed

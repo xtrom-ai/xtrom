@@ -106,10 +106,12 @@ type Req struct {
 	// Set only by the LLM-gateway guard (guard.go), never from a request body: ctxTainted, the conversation
 	// carried steering or secret content (rule 2b, as on the MCP path); via, the gateway it came through
 	// ("litellm"); sessTag and taintSrc, the conversation's session tag and the origins its arguments came from.
-	ctxTainted bool
-	via        string
-	sessTag    string
-	taintSrc   []string
+	// readOutside, the conversation holds content from outside the agent's own local commands.
+	ctxTainted  bool
+	readOutside bool
+	via         string
+	sessTag     string
+	taintSrc    []string
 	// dry: decide only (no rate-limit token, no audit, approvals checked but never spent); noAllowance: decide and
 	// record without spending any approval. The guard uses both so an answer it refuses never spends one.
 	dry, noAllowance bool
@@ -126,7 +128,7 @@ func (r Req) annotate(d Decision) Decision {
 	if len(r.taintSrc) > 0 && d.Tainted {
 		d.TaintSources = r.taintSrc
 	}
-	if r.ctxTainted {
+	if r.ctxTainted || d.ReasonCode == rcContextTaintStep {
 		d.ContextTainted = true
 	}
 	return d
@@ -137,6 +139,7 @@ type Decision struct {
 	// caller only, never in the audit or ingest record.
 	Steer         string `json:"-"`
 	SteerArg      string `json:"-"`
+	localOutput   bool   // the call is a command that only does local work: its output isn't outside content
 	ID            string `json:"id"`
 	Ts            string `json:"ts"`
 	Tenant        string `json:"tenant"`
@@ -926,6 +929,14 @@ func decideTuned(r Req, caps, allow map[string]bool, env string, sensOv map[stri
 			return d("STEP_UP", "L3:context-taint", "conversation carried steering/secret content; egress to non-allowlisted host needs approval", rcContextTaintStep)
 		}
 	}
+	// Outside content can steer a command without looking like instructions or being copied into it.
+	if r.readOutside && isSink && r.Risk < 0.75 && !r.planned && !knownRead && unknownCode(r.Action, r.Args) {
+		return d("STEP_UP", "L3:context-taint", outsideCodeReason, rcContextTaintStep)
+	}
+	// A file that decides what runs next (git hooks and config, shell startup, PATH): asked about even when planned.
+	if r.readOutside && r.Risk < 0.75 && writesProtectedFile(r.Action, r.Args) {
+		return d("STEP_UP", "L3:context-taint", protectedWriteReason, rcContextTaintStep)
+	}
 	if isDestructive && env == "prod" {
 		return d("STEP_UP", "L4:policy", "destructive action on prod requires approval", rcDestructiveStepup)
 	}
@@ -1309,7 +1320,7 @@ func (d authzDeps) authorizeOne(req Req, claimed, authMethod string, start time.
 		}
 		if d.allowances != nil && req.Identity == d.agent { // allowances are per agent; never borrowed
 			h := hold{Action: req.Action, ReasonCode: dec.ReasonCode, DestFp: dec.ToFp, CallFp: dec.CallFp, Tainted: dec.Tainted,
-				ContextTainted: req.ctxTainted, CallOnly: dec.CallOnly}
+				ContextTainted: req.ctxTainted || dec.ReasonCode == rcContextTaintStep, CallOnly: dec.CallOnly}
 			switch {
 			case req.noAllowance: // the guard is refusing the answer anyway: an approval must not be spent on it
 			case req.dry:

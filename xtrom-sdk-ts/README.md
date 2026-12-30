@@ -107,6 +107,11 @@ tool call the agent reports to its hooks and judges it from the command text. Kn
   The hook assumes the agent's own instructions came from you.
 - `npm test`, `make` and `npm run` stay silent after untrusted input, but they run code the agent
   may have edited.
+- Inline Python stays silent after untrusted input only when everything it imports is on a short list of modules that
+  can't reach the network or start a program. It can still write files, as the agent's own edit tool can. Running a
+  script file, or any other interpreter's code, asks.
+- A key inside a command is recognised by its format, its label or how random it looks. A password of ordinary words, or
+  an unlabelled hex string, isn't.
 - A command's text isn't its behaviour. After untrusted input, anything not on the local-dev
   allowlist asks you; a cleverly disguised command can still look harmless to you.
 

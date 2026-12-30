@@ -31,6 +31,10 @@ For every tool call that goes through an Xtrom SDK, hook or gateway:
 - Secrets that have been split up or rewritten, or that Xtrom doesn't recognise. Keep the destination allowlist short.
 - What an approver decides. A held call is only as safe as the person's review.
 - What a script or program does after an agent is allowed to run it. Pair the coding-agent hook with your agent's sandbox.
+- The project's own code, including its `node_modules` packages and any git repository checked into it. After outside
+  content the hook asks before writes outside the project and to the files that decide what trusted tools run (git's
+  files, shell startup files, PATH folders, virtual environments, agent and editor settings), but code the project
+  already holds runs as the project's.
 - Quarantining one agent doesn't reach the coding-agent hook. Use Stop all agents for those.
 - Policies written in OPA or Rego.
 

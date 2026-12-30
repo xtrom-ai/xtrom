@@ -58,7 +58,7 @@ _OP_TABLE: tuple[tuple[str, re.Pattern[str]], ...] = (
         "observe",
         re.compile(
             r"^(snapshot|take_snapshot|screenshot|take_screenshot|\w*console_messages?|\w*network_requests?"
-            r"|tabs|tabs_context(_mcp)?|list_pages|select_page|close(_page)?|resize(_page|_window)?|wait(_for)?"
+            r"|tabs|tabs_context(_mcp)?|tabs_close(_mcp)?|list_pages|select_page|close(_page)?|resize(_page|_window)?|wait(_for)?"
             r"|find|read_page|get_page_text|get_text|extract|observe|navigate_back|navigate_forward|go_back"
             r"|go_forward|emulate(_media)?|pdf_save|get_config|lighthouse_audit|get_css_styles|performance_\w+"
             r"|\w*heapsnapshot\w*|screencast_\w+|list_\w+|get_\w+|install|session_create|session_close)$"

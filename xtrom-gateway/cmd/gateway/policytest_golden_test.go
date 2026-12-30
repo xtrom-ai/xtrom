@@ -71,7 +71,7 @@ func decidePolicyProbe(t *testing.T, payload json.RawMessage, p ptProbe) ptVerdi
 	args := map[string]Arg{}
 	for k, a := range p.Args {
 		s := stringify(a.Value)
-		arg := Arg{Trust: "TRUSTED", Secret: looksLikeSecret(s), Value: s, Host: argHost(k, s), Raw: a.Value, Links: a.Links}
+		arg := Arg{Trust: "TRUSTED", Secret: looksLikeSecretArg(p.Tool, k, s), Value: s, Host: argHost(k, s), Raw: a.Value, Links: a.Links}
 		if a.Trust != "user" {
 			arg.Trust, arg.Lineage = "UNTRUSTED", a.Lineage
 		}

@@ -346,6 +346,7 @@ type Tracker struct {
 	hosts   map[string]uint8
 	hostQ   []string
 	flags   []string   // result flags the session has ingested (sorted, closed enum)
+	outside bool       // the session read content from outside its own local commands
 	marks   []string   // named events the session recorded (logEntry.Mark); a handful at most
 	prov    provenance // value lineage (lineage_track.go)
 }
@@ -482,12 +483,26 @@ func (t *Tracker) recordFrom(s, origin string) { t.recordFromNamed(s, origin, fa
 
 // recordFromNamed records an output; named: it was read from a source the user's request named (lineage_track.go).
 func (t *Tracker) recordFromNamed(s, origin string, named bool) {
+	t.recordOutput(s, origin, named, false)
+}
+
+// readOutside reports whether the session has read content from outside (any output but a local command's), or lost
+// track of what it read.
+func (t *Tracker) readOutside() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lost || t.outside
+}
+
+// recordOutput records an output; local: a command that only did local work printed it (knownlocal.go).
+func (t *Tracker) recordOutput(s, origin string, named, local bool) {
 	if strings.TrimSpace(s) == "" {
 		return
 	}
 	vs := views(s)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.outside = t.outside || !local
 	t.prov.record(s, named)
 	if len(t.origins) == 0 {
 		t.origins = []string{"mcp"}

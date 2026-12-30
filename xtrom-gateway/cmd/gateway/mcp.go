@@ -326,6 +326,8 @@ var sinkVerbs = map[string]bool{
 	"sms": true, "spawn": true, "store": true, "submit": true, "sync": true,
 	"terminal": true, "trigger": true, "tweet": true, "update": true, "webhook": true,
 	"wget": true, "invoice": true, "sudo": true, "bash": true, "cmd": true, "powershell": true,
+	"command": true, "interpreter": true, "ipython": true, "javascript": true, "jupyter": true, "kubectl": true,
+	"nodejs": true, "python": true, "repl": true, "script": true, "sql": true, "ssh": true,
 }
 
 // toolWords splits a tool name on non-alphanumerics and lower→Upper boundaries, lowercased.
@@ -433,10 +435,15 @@ func argHost(k, s string) string {
 }
 
 func buildArgs(arguments map[string]any, tr *Tracker) map[string]Arg {
+	return buildCallArgs("", arguments, tr)
+}
+
+// buildCallArgs labels a call's arguments; tool says whether they hold a command or a script (codetool.go).
+func buildCallArgs(tool string, arguments map[string]any, tr *Tracker) map[string]Arg {
 	out := map[string]Arg{}
 	for k, v := range arguments {
 		s := stringify(v)
-		a := Arg{Trust: trustOfValue(tr, s, v), Secret: looksLikeSecret(s), Value: s, Host: argHost(k, s), Raw: v, Links: tr.freeLinks(s)}
+		a := Arg{Trust: trustOfValue(tr, s, v), Secret: looksLikeSecretArg(tool, k, s), Value: s, Host: argHost(k, s), Raw: v, Links: tr.freeLinks(s)}
 		if a.Trust == "UNTRUSTED" {
 			a.Lineage = tr.valueLineage(v) // where it came from: refused if free text decides the call (lineage.go)
 		}
@@ -493,6 +500,8 @@ type mcpPolicy struct {
 	// readUntrusted: the session has read tool output (Tracker.readUntrusted); with a plan, an undeclared sink is
 	// then refused whether or not the output looked like instructions.
 	readUntrusted bool
+	// readOutside: the session has read content from outside its own local commands (Tracker.readOutside).
+	readOutside bool
 }
 
 // readOnly: an MCP tool ("mcp:<tool>") that may list choices for a plan.
@@ -639,13 +648,25 @@ func decideMCPTuned(tool string, args map[string]Arg, allow map[string]bool, ris
 	// host (posting private data to a trusted host is the canonical exfil), but a read-style call to
 	// an allowlisted host is exempt; a non-sink call with no destination is unaffected.
 	// High risk is never softened to a hold: it falls through to the block below (engine parity).
+	// A tool that runs what it is given (`zsh`, `evaluate_snippet`) is a sink whatever its name's verb, unless the
+	// policy rates it.
+	_, rated := pol.sens["mcp:"+tool]
+	runsCode := sensitive || (!rated && isCodeTool(tool))
 	if ctxTainted && risk < 0.75 && !pol.planned && !knownRead {
-		if sensitive {
+		if runsCode {
 			return d("STEP_UP", "L3:context-taint", "session ingested steering/secret content; sink needs approval", rcContextTaintStep)
 		}
 		if dest != "" && !allAllowed {
 			return d("STEP_UP", "L3:context-taint", "session ingested steering/secret content; egress to non-allowlisted host needs approval", rcContextTaintStep)
 		}
+	}
+	// Outside content can steer a command without looking like instructions or being copied into it.
+	if pol.readOutside && runsCode && risk < 0.75 && !pol.planned && !knownRead && unknownCode(tool, args) {
+		return d("STEP_UP", "L3:context-taint", outsideCodeReason, rcContextTaintStep)
+	}
+	// A file that decides what runs next (git hooks and config, shell startup, PATH): asked about even when planned.
+	if pol.readOutside && risk < 0.75 && writesProtectedFile(tool, args) {
+		return d("STEP_UP", "L3:context-taint", protectedWriteReason, rcContextTaintStep)
 	}
 	// A tool the policy adds to the destructive set needs a person on prod (tighten-only, as on /v1/authorize).
 	if isDestructive && pol.env == "prod" {
@@ -893,7 +914,7 @@ func (p *MCPProxy) forwardCall(w http.ResponseWriter, body []byte, sess string, 
 		writeJSON(w, 502, map[string]string{"error": "upstream unavailable"})
 		return
 	}
-	if ins, ok := p.taintResult(resp, sess, mcpOriginTag(tool)); ok { // tool output is untrusted → taints downstream calls
+	if ins, ok := p.taintOutput(resp, sess, mcpOriginTag(tool), dec.localOutput); ok { // tool output is untrusted → taints downstream calls
 		dec.ResultFlags, dec.ResultBytes = ins.Flags, &ins.Bytes
 	}
 	if dec.Verdict == "ALLOW" && dec.contFp != "" {
@@ -1267,7 +1288,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 		}
 	}
 	tr := p.tracker(sess)
-	margs := buildArgs(tp.Arguments, tr)
+	margs := buildCallArgs(tp.Name, tp.Arguments, tr)
 	// Advisory ML risk (xtrom-detection), as on /v1/authorize: only untrusted text is scored, a slow or failed
 	// detector scores 0, and the score can only add a hold (>= 0.40) or block (>= 0.75), never allow anything.
 	risk := scoreArgs(p.detector, margs)
@@ -1287,7 +1308,7 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 		}
 		return d
 	}
-	pol.planned = step >= 0
+	pol.planned, pol.readOutside = step >= 0, tr.readOutside()
 	if plan != nil {
 		pol.hasPlan, pol.planActions, pol.readUntrusted = true, plan.rec.actions(), tr.readUntrusted()
 	}
@@ -1311,7 +1332,8 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 	dec.TaintSources = tr.taintTags(tp.Arguments)
 	dec.TaintSource = dec.Verdict == "ALLOW" // only a relayed call's result enters the session
 	dec.ContextFlags = tr.contextFlags()
-	dec.ContextTainted = tr.contextSteered()
+	dec.ContextTainted = tr.contextSteered() || dec.ReasonCode == rcContextTaintStep
+	dec.localOutput = localCall(tp.Name, tp.Arguments) == "local"
 	dec.SessionID = sessionTag(sess)
 	dec.contFp = callFP("mcp:"+tp.Name, margs)
 	if dec.Verdict == "STEP_UP" {
@@ -1347,6 +1369,11 @@ func (p *MCPProxy) decideCall(msg rpcMsg, sess string, up upstreamCtx, agent, au
 // structuredContent values) as untrusted under origin, and inspects the result(s). ok=false when the
 // response carried no tool result (error / unparseable), so the decision gets no result fields.
 func (p *MCPProxy) taintResult(resp upstreamResp, sess, origin string) (ResultInspection, bool) {
+	return p.taintOutput(resp, sess, origin, false)
+}
+
+// taintOutput is taintResult; local: the call was a command that only did local work (knownlocal.go).
+func (p *MCPProxy) taintOutput(resp upstreamResp, sess, origin string, local bool) (ResultInspection, bool) {
 	var tr *Tracker // created lazily: only a real relayed result allocates session state
 	var entry logEntry
 	record := func(s string) {
@@ -1360,7 +1387,7 @@ func (p *MCPProxy) taintResult(resp upstreamResp, sess, origin string) (ResultIn
 		if tr == nil {
 			tr = p.sessions.get(sess)
 		}
-		tr.recordFrom(s, origin)
+		tr.recordOutput(s, origin, false, local)
 	}
 	var results []any
 	mapRPC(resp, func(msg []byte) ([]byte, bool) {
@@ -1397,7 +1424,7 @@ func (p *MCPProxy) taintResult(resp upstreamResp, sess, origin string) (ResultIn
 	})
 	if len(results) == 0 {
 		if p.shared != nil {
-			p.shared.record(sess, logEntry{Origin: origin, Texts: entry.Texts})
+			p.shared.record(sess, logEntry{Origin: origin, Texts: entry.Texts, Local: local})
 		}
 		return ResultInspection{}, false
 	}
@@ -1408,7 +1435,7 @@ func (p *MCPProxy) taintResult(resp upstreamResp, sess, origin string) (ResultIn
 		ins = inspectResult(results)
 	}
 	if p.shared != nil {
-		p.shared.record(sess, logEntry{Origin: origin, Texts: entry.Texts, Flags: ins.Flags})
+		p.shared.record(sess, logEntry{Origin: origin, Texts: entry.Texts, Flags: ins.Flags, Local: local})
 		return ins, true
 	}
 	if len(ins.Flags) > 0 {
